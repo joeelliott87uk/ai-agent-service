@@ -1,1 +1,49 @@
-:root{font-family:system-ui,sans-serif;color:#e7e9ee;background:#101217;color-scheme:dark}*{box-sizing:border-box}body{margin:0}header{display:flex;justify-content:space-between;align-items:center;padding:22px 32px;border-bottom:1px solid #303641;background:#191d25}header span,p{color:#a0aabd}main{max-width:1100px;margin:auto;padding:48px 32px}h1{font-size:36px;letter-spacing:-1px}.eyebrow{font-size:12px;letter-spacing:2px;color:#91b3f5}section{margin-top:32px;padding:24px;border:1px solid #303641;border-radius:8px;background:#191d25}h2{font-size:18px}
+@import url('https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700&display=swap');
+
+*{
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+:root{
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 1rem;
+    Background: #ffffff;
+    color: #111111;
+    color-scheme: light;
+}
+
+/* Header Styles */
+
+.header-inner{
+    max-width: 80rem;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 1rem 2rem;
+}
+
+.logo {
+    width: 12rem;
+    height: auto;
+    display: block;
+}
+
+.header-inner nav ul{
+    display: flex;
+    list-style: none;
+    gap: 2rem;
+}
+
+.header-inner nav a{
+    text-decoration: none;
+    color: inherit;
+    font-weight: 400;
+    padding: 0.5rem 1rem;
+}
+
+.header-inner nav a:hover{
+    background-color: #f2f2f2;
+}
