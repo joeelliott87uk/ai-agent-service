@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import AppLayout from './layout/AppLayout';
 import { getHealth } from './api';
-import Header from './components/Header';
+import Home from './pages/Home';
+import Agents from './pages/Agents';
 
 export default function App() {
   const [status, setStatus] = useState('Checking API');
@@ -10,7 +13,15 @@ export default function App() {
     const timer = setInterval(check, 5000);
     return () => clearInterval(timer);
   }, []);
-  return <>
-    <Header />
-  </>;
+
+  return (
+      <BrowserRouter>
+          <Routes>
+              <Route path="/" element={<AppLayout />}>
+                <Route index element={<Home />} />
+                <Route path='agents' element={<Agents />} />
+              </Route>
+          </Routes>
+      </BrowserRouter>
+  );
 }

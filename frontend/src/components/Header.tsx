@@ -1,4 +1,3 @@
-import logo from '../assets/logo.svg';
 
 
 export default function Header() {
@@ -7,14 +6,13 @@ export default function Header() {
     
     return(
         <header>
-            <div className="header-inner">
-                <img src={logo} alt="AI Agent Service" className="logo" />
-                <nav>
-                    <ul>
-                        <li><a href="">Home</a></li>
-                        <li><a href="">Agents</a></li>
-                    </ul>
-                </nav>
+            <div className='headerLeft'>
+                <button className="sidebarCollapse">Collapse</button>
+                <p className="breadcrumb">Where You Are</p>
+            </div>
+            <div className='headerRight'>
+                <button className="notifications">Notifications</button>
+                <button className="profile">Profile</button>
             </div>
         </header>
     );
