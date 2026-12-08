@@ -1,5 +1,32 @@
 import asyncio
-from app.runtime.agents import agent_loop
-from app.tools.file_tools import tools
+import base64
 
-asyncio.run(agent_loop("gpt-6-luna", tools))
+from app.providers.openai_provider import OpenAIProvider
+from app.runtime.loop import run_loop
+from app.tools.file_tools import TOOLS
+
+
+async def main():
+    provider = OpenAIProvider()
+    messages = []
+
+    while True:
+        text = input("Me: ")
+
+        if text == "quit":
+            break
+
+        messages.append({"role": "user", "content": text})
+        result = await run_loop(provider, messages, TOOLS)
+
+        for step in result.steps:
+            print("  [tool]", step["tool"], step["arguments"])
+        print("AI:", result.text)
+
+        if result.image:
+            with open("image.png", "wb") as f:
+                f.write(base64.b64decode(result.image))
+            print("(image saved to image.png)")
+
+
+asyncio.run(main())

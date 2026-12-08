@@ -12,6 +12,7 @@ class AgentResult:
 async def run_loop(provider, messages, tools, max_steps=8):
     tool_map = {tool.name: tool for tool in tools}
     steps = []
+    image = None
 
     for _ in range(max_steps):
         reply = await provider.complete(messages, tools)
@@ -22,8 +23,11 @@ async def run_loop(provider, messages, tools, max_steps=8):
             "raw": reply.raw,
         })
 
+        if reply.image:
+            image = reply.image
+
         if not reply.tool_calls:
-            return AgentResult(text=reply.message, image=reply.image, steps=steps)
+            return AgentResult(text=reply.message, image=image, steps=steps)
 
         for call in reply.tool_calls:
             tool = tool_map.get(call.name)
@@ -38,4 +42,4 @@ async def run_loop(provider, messages, tools, max_steps=8):
             steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
 
-    return AgentResult(text="Stopped: the agent reached its step limit.", steps=steps, stopped_early=True)
+    return AgentResult(text="Stopped: the agent reached its step limit.", image=image, steps=steps, stopped_early=True)

@@ -10,6 +10,6 @@ class ChatRequest(BaseModel):
 
 @router.post("/chat")
 async def chat(request: ChatRequest):
-    text, image = await run_agent(request.message, request.history)
+    result = await run_agent(request.message, request.history)
 
-    return {"response": text, "image":image}
+    return {"response": result.text or "", "image": result.image, "steps": result.steps}
