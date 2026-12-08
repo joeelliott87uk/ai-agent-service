@@ -13,11 +13,10 @@ Most agent demos are a prompt wrapped in a framework. I wanted to build the loop
 ## What works today
 
 - **Agent loop with tool calling.** The model can ask for a tool, the runtime executes it, feeds the result back and continues until it has an answer. Tool errors are returned to the model as text, so a bad file path becomes a recoverable event, not a crash.
-- **Tools:** a file reader and image generation.
+- **Tools:** a sandboxed file reader (restricted to a workspace folder, with tests for path-escape attempts) and image generation.
 - **Chat API (FastAPI)** with conversation history sent per request, and generated images returned alongside text.
 - **React and TypeScript workspace** with a chat UI that renders generated images, and an application shell inspired by the ElevenLabs dashboard.
 - **Terminal runner** (`cli_agent.py`) that uses the same loop as the web API.
-- **Tools:** a sandboxed file reader (restricted to a workspace folder, with tests for path-escape attempts) and image generation.
 
 ## Architecture
 
