@@ -10,3 +10,5 @@ dist/
 *.log
 coding-challenge.py
 *.db
+backend/notes.txt
+*.png
