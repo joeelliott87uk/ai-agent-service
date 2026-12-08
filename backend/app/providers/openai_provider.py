@@ -1,15 +1,20 @@
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
+from app.runtime.types import ModelReply
+
 
 # Load environment variables and initialise the client.
 
 load_dotenv()
 client = AsyncOpenAI()
 
-async def send_request(model, message):
-    response = await client.responses.create(model=model, input=message)
+MODEL = "gpt-6-luna"
 
-    output = response.output_text
+async def complete(messages, tools):
+    response = await client.responses.create(model=MODEL, input=messages)
 
-    return output
+    return ModelReply(message=response.output_text)
 
+
+async def create_response(model, tools, messages):
+    return await client.responses.create(model=model, tools=tools, input=messages, reasoning={"effort": "low"})
