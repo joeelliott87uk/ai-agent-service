@@ -6,10 +6,10 @@ router = APIRouter()
 
 class ChatRequest(BaseModel):
     message: str
-    
+    history: list[dict] = []
+
 @router.post("/chat")
 async def chat(request: ChatRequest):
-    message = request.message
-    result = await run_agent(message)
+    text, image = await run_agent(request.message, request.history)
 
-    return {"response": result}
+    return {"response": text, "image":image}

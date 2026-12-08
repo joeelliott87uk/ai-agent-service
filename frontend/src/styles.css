@@ -14,36 +14,189 @@
     color-scheme: light;
 }
 
-/* Header Styles */
+/* Layout Styles */
 
-.header-inner{
-    max-width: 80rem;
-    margin: 0 auto;
+.wrapperMain{
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.mainSidebar{
+    width: 16rem;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 1rem 0.75rem;
+    background-color: #fafafa;
+    border-right: 1px solid #e5e5e5;
+}
+
+.mainSidebar .logo{
+    width: 9rem;
+}
+
+.mainSidebar div.logo{
+    margin: 0 0.5rem 1.5rem;
+}
+
+.mainNav ul{
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+}
+
+.mainNav a{
+    display: block;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.5rem;
+    color: #555555;
+    text-decoration: none;
+    font-size: 0.9rem;
+}
+
+.mainNav a:hover{
+    background-color: #f2f2f2;
+    color: #111111;
+}
+
+.mainNav a.active{
+    background-color: #f2f2f2;
+    color: #111111;
+    font-weight: 500;
+}
+
+/* Workspace Styles */
+
+.mainWorkspace{
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.mainWorkspace header{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 1rem 2rem;
+    height: 3.25rem;
+    flex-shrink: 0;
+    padding: 0 1rem;
+    border-bottom: 1px solid #e5e5e5;
 }
 
-.logo {
-    width: 12rem;
-    height: auto;
-    display: block;
-}
-
-.header-inner nav ul{
+.headerLeft,
+.headerRight{
     display: flex;
-    list-style: none;
-    gap: 2rem;
+    align-items: center;
+    gap: 0.75rem;
 }
 
-.header-inner nav a{
-    text-decoration: none;
-    color: inherit;
-    font-weight: 400;
-    padding: 0.5rem 1rem;
+.breadcrumb{
+    font-size: 0.9rem;
+    font-weight: 500;
 }
 
-.header-inner nav a:hover{
+.headerLeft button,
+.headerRight button{
+    padding: 0.375rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    background-color: #ffffff;
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.headerLeft button:hover,
+.headerRight button:hover{
     background-color: #f2f2f2;
+}
+
+.mainContent{
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 1.5rem 2rem;
+    overflow-y: auto;
+}
+
+
+/* Chat Styles */
+
+.chat{
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 50rem;
+    margin: 0 auto;
+    gap: 0.75rem;
+}
+
+.chatMessages{
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.chatMessage{
+    max-width: 70%;
+    padding: 0.625rem 0.875rem;
+    border-radius: 0.75rem;
+    white-space: pre-wrap;
+}
+
+.chatMessage.user{
+    align-self: flex-end;
+    background-color: #2563eb;
+    color: #ffffff;
+}
+
+.chatMessage.assistant{
+    align-self: flex-start;
+    background-color: #f2f2f2;
+    color: #111111;
+}
+
+.chatForm{
+    display: flex;
+    gap: 0.5rem;
+}
+
+.chatForm input{
+    flex: 1;
+    padding: 0.625rem;
+    border-radius: 0.5rem;
+    border: 1px solid #cccccc;
+    font: inherit;
+}
+
+.chatForm button{
+    padding: 0.625rem 1rem;
+    border-radius: 0.5rem;
+    border: none;
+    background-color: #2563eb;
+    color: #ffffff;
+    font: inherit;
+    cursor: pointer;
+}
+
+.chatForm button:disabled{
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.chatImage{
+    display: block;
+    width: 100%;
+    max-width: 28rem;
+    height: auto;
+    margin-top: 0.5rem;
+    border-radius: 0.5rem;
 }
