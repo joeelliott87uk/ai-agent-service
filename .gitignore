@@ -11,4 +11,4 @@ dist/
 coding-challenge.py
 *.db
 backend/notes.txt
-*.png
+
