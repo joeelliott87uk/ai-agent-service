@@ -1,12 +1,14 @@
-import json
+from pathlib import Path
 
+WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
+WORKSPACE.mkdir(exist_ok=True)
 
 tools = [
     {
         "type": "function", 
         "name": "read_file",
         "strict": True, 
-        "description": "Read a text file from disk and return its contents. Use this when the user asks about a file.",
+        "description": "Read a text file from the workspace folder and return its contents. Paths are relative to the workspace, for example notes.txt. Use this when the user asks about a file.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -27,7 +29,10 @@ tools = [
 ]
 
 def read_file(path):
-    with open(path, encoding="utf-8") as f:
-        content = f.read()
+    target = (WORKSPACE / path).resolve()
 
-    return content
+    if not target.is_relative_to(WORKSPACE):
+        raise PermissionError("Access denied: files must be inside the workspace folder.")
+
+    with open(target, encoding="utf-8") as f:
+        return f.read()

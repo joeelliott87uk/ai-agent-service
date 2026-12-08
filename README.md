@@ -17,6 +17,7 @@ Most agent demos are a prompt wrapped in a framework. I wanted to build the loop
 - **Chat API (FastAPI)** with conversation history sent per request, and generated images returned alongside text.
 - **React and TypeScript workspace** with a chat UI that renders generated images, and an application shell inspired by the ElevenLabs dashboard.
 - **Terminal runner** (`cli_agent.py`) that uses the same loop as the web API.
+- **Tools:** a sandboxed file reader (restricted to a workspace folder, with tests for path-escape attempts) and image generation.
 
 ## Architecture
 
@@ -77,7 +78,6 @@ Controlled synthetic records will give objectively checkable outcomes. Planned m
 ## Known limitations
 
 - The loop currently supports a single round of tool calls per turn, and has no step limit yet.
-- The file tool is being restricted to a sandbox folder.
 - The loop still reads OpenAI response objects directly. Making it provider-independent is the next piece of work.
 - Persistence and voice are not wired in yet.
 
