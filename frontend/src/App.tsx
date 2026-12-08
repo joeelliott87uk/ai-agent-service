@@ -4,6 +4,7 @@ import AppLayout from './layout/AppLayout';
 import { getHealth } from './api';
 import Home from './pages/Home';
 import Agents from './pages/Agents';
+import Training from './pages/Training';
 
 export default function App() {
   const [status, setStatus] = useState('Checking API');
@@ -20,6 +21,7 @@ export default function App() {
               <Route path="/" element={<AppLayout />}>
                 <Route index element={<Home />} />
                 <Route path='agents' element={<Agents />} />
+                <Route path='training' element={<Training />} />
               </Route>
           </Routes>
       </BrowserRouter>
