@@ -175,14 +175,42 @@ async def github_issues(repo, number=0, client=None):
 MAX_PR_FILES = 20
 MAX_PR_FILE_CHARS = 200_000
 MAX_BRANCH_TRIES = 6
-BRANCH_PREFIX = "agent/"
+BRANCH_PREFIX = "feature/"
+
+
+def branch_prefix():
+    raw = os.environ.get("GITHUB_BRANCH_PREFIX", BRANCH_PREFIX)
+    slug = re.sub(r"[^a-z0-9-]+", "", (raw or "").strip().strip("/").lower())
+
+    return f"{slug}/" if slug else BRANCH_PREFIX
 
 
 def branch_name(wanted, attempt=1):
     slug = re.sub(r"[^a-z0-9]+", "-", (wanted or "").lower()).strip("-")[:40].strip("-") or "change"
     suffix = f"-{attempt}" if attempt > 1 else ""
 
-    return f"{BRANCH_PREFIX}{slug}{suffix}"
+    return f"{branch_prefix()}{slug}{suffix}"
+
+
+async def commit_identity(client=None):
+    """Builds a privacy-safe GitHub noreply identity for the token owner without ever exposing a real email."""
+    status, user = await send("GET", "/user", client, allow=(403, 404))
+
+    if status != 200 or not isinstance(user, dict):
+        return None
+
+    login = (user.get("login") or "").strip()
+
+    if not login:
+        return None
+
+    user_id = user.get("id")
+    noreply = f"{user_id}+{login}@users.noreply.github.com" if user_id else f"{login}@users.noreply.github.com"
+
+    return {
+        "name": (user.get("name") or login).strip(),
+        "email": noreply,
+    }
 
 
 def pull_request_files(files):
@@ -209,7 +237,7 @@ def pull_request_files(files):
 
 
 async def open_pull_request(repo, title, body, branch, files, client=None):
-    """Creates a new agent/ branch, commits the files to it and opens a pull request. It never touches the default branch and never merges."""
+    """Creates a new feature branch, commits the files to it and opens a pull request. It never touches the default branch and never merges."""
     repo = check_repo(repo)
     changes = pull_request_files(files)
 
@@ -223,6 +251,7 @@ async def open_pull_request(repo, title, body, branch, files, client=None):
     base = info["default_branch"]
     _, ref = await send("GET", f"/repos/{repo}/git/ref/heads/{quote(base)}", client)
     sha = ref["object"]["sha"]
+    identity = await commit_identity(client)
 
     for attempt in range(1, MAX_BRANCH_TRIES + 1):
         name = branch_name(branch, attempt)
@@ -240,6 +269,10 @@ async def open_pull_request(repo, title, body, branch, files, client=None):
             "content": base64.b64encode(content.encode()).decode(),
             "branch": name,
         }
+
+        if identity:
+            update["author"] = identity
+            update["committer"] = identity
 
         if status == 200 and isinstance(existing, dict) and existing.get("sha"):
             update["sha"] = existing["sha"]
@@ -297,7 +330,7 @@ def open_pull_request_tool(function=open_pull_request):
                 "repo": {"type": "string", "description": "The repository as owner/name."},
                 "title": {"type": "string", "description": "A short pull request title."},
                 "body": {"type": "string", "description": "What the change does and why."},
-                "branch": {"type": "string", "description": "A short name for the new branch, such as fix-readme-typo. It is prefixed with agent/ automatically."},
+                "branch": {"type": "string", "description": "A short name for the new branch, such as fix-readme-typo. It is prefixed with feature/ by default."},
                 "files": {
                     "type": "array",
                     "description": "The files to create or replace.",
