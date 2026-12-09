@@ -27,6 +27,7 @@ TITLE_CHARS = 60
 IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
 AUTONOMOUS_STEPS = 100
 AUTONOMOUS_SECONDS = 15 * 60
+CHECKIN_EVERY = 5
 
 
 class HistoryMessage(BaseModel):
@@ -146,7 +147,10 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
     identity = with_identity(agent.system_prompt, agent.name, agent.gender, appearance)
     system = with_notes(with_autonomy(identity, agent.autonomous), notebook.prompt_block())
     history = recent_history(conversation.messages) if conversation else []
-    limits = {"max_steps": AUTONOMOUS_STEPS, "deadline_seconds": AUTONOMOUS_SECONDS} if agent.autonomous else {}
+    limits = (
+        {"max_steps": AUTONOMOUS_STEPS, "deadline_seconds": AUTONOMOUS_SECONDS, "checkin_every": CHECKIN_EVERY}
+        if agent.autonomous else {}
+    )
     run = runs.start(agent.id)
 
     try:

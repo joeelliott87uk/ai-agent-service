@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import json
 import time
 from dataclasses import dataclass, field
 
@@ -12,6 +13,16 @@ from app.runtime.types import ToolResult
 MODEL_TIMEOUT_SECONDS = 120
 TOOL_TIMEOUT_SECONDS = 30
 CLEANUP_SECONDS = 5
+MAX_SAME_RESULT = 2
+
+REPEAT_TEXT = (
+    "Error: you have already made this exact call twice and got the same result both times. "
+    "Do not repeat it: use what you already have, try something different, or tell the user you are stuck."
+)
+CHECKIN_TEXT = (
+    "Check-in: in your next turn, along with your next tool call, write one or two plain sentences telling the user "
+    "where you are against the goal and what you will do next. Do not stop to write it on its own."
+)
 
 STOPPED_TEXT = "Stopped: the run was stopped."
 INTERRUPTED_TEXT = "Stopped: you stopped the run before this finished."
@@ -80,6 +91,26 @@ async def interruptible(awaitable, stop):
     raise Stopped
 
 
+def call_key(call):
+    return call.name, json.dumps(call.arguments, sort_keys=True, default=str)
+
+
+def stuck(seen, call):
+    """True when this exact call has already come back the same way more than once, so repeating it is going nowhere."""
+    entry = seen.get(call_key(call))
+
+    return entry is not None and entry[1] >= MAX_SAME_RESULT
+
+
+def remember(seen, call, result):
+    if result == REPEAT_TEXT:
+        return
+
+    key = call_key(call)
+    last, count = seen.get(key, (None, 0))
+    seen[key] = (result, count + 1 if result == last else 1)
+
+
 def notify(progress, event):
     """Progress reporting must never be able to break a run."""
     if progress is None:
@@ -119,6 +150,7 @@ async def run_loop(
     deadline_seconds=None,
     progress=None,
     stop=None,
+    checkin_every=None,
 ):
     permissions = permissions or Permissions()
     tool_map = {tool.name: tool for tool in tools}
@@ -128,6 +160,8 @@ async def run_loop(
     image = None
 
     deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
+    seen = {}
+    quiet = 0
 
     def stopped():
         return stop is not None and stop.is_set()
@@ -179,6 +213,8 @@ async def run_loop(
         if not reply.tool_calls:
             return AgentResult(text=reply.message, image=image, steps=steps, trace=trace)
 
+        quiet = 0 if reply.message else quiet + 1
+
         if reply.message:
             notify(progress, {"kind": "say", "text": reply.message})
 
@@ -197,6 +233,9 @@ async def run_loop(
                 ok = False
             elif problem := check_arguments(tool, call.arguments):
                 result = f"Error: invalid arguments for {call.name}: {problem}"
+                ok = False
+            elif stuck(seen, call):
+                result = REPEAT_TEXT
                 ok = False
             elif tool.needs_approval and (declined := await refusal(approve, call, stop)):
                 result = declined
@@ -224,6 +263,7 @@ async def run_loop(
                     result = f"Error: {e}"
                     ok = False
 
+            remember(seen, call, result)
             notify(progress, {"kind": "result", "name": call.name, "arguments": call.arguments, "result": result})
             trace.append({"kind": "tool", "name": call.name, "seconds": time.perf_counter() - started, "ok": ok})
             steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
@@ -234,6 +274,10 @@ async def run_loop(
 
         if looked:
             messages.append({"role": "user", "content": "The screenshot you took is attached.", "images": looked})
+
+        if checkin_every and quiet >= checkin_every:
+            messages.append({"role": "user", "content": CHECKIN_TEXT})
+            quiet = 0
 
     return AgentResult(
         text="Stopped: the agent reached its step limit.",

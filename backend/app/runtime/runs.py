@@ -33,6 +33,10 @@ def shorten(text, limit):
 def detail_for(name, arguments):
     key = DETAIL_KEYS.get(name)
     value = (arguments or {}).get(key) if key and isinstance(arguments, dict) else None
+    path = arguments.get("path") if isinstance(arguments, dict) else None
+
+    if name == "github_read" and isinstance(value, str) and isinstance(path, str) and path.strip("/"):
+        value = f"{value}/{path.strip('/')}"
 
     if not isinstance(value, str) or not value.strip():
         return None
