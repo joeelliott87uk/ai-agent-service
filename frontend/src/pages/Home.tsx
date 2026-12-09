@@ -65,6 +65,15 @@ export default function Home() {
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const fileRef = useRef<HTMLInputElement>(null);
     const endRef = useRef<HTMLDivElement>(null);
+    const messagesRef = useRef<HTMLDivElement>(null);
+    const userScrolledUp = useRef<boolean>(false);
+
+    function handleScroll() {
+        const el = messagesRef.current;
+        if (!el) return;
+        const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        userScrolledUp.current = distanceToBottom > 100;
+    }
 
     useEffect(() => {
         getAgents().then(setAgents).catch(() => setLoadError('Could not load agents.'));
@@ -90,6 +99,7 @@ export default function Home() {
     // A different agent means a fresh conversation
     useEffect(() => {
         activeId.current = agent?.id ?? null;
+        userScrolledUp.current = false;
         setMessages([]);
         setChats([]);
         setConversationId(null);
@@ -143,9 +153,11 @@ export default function Home() {
         };
     }, [loading, agent?.id]);
 
-    // Keep the newest message in view
+    // Keep the newest message in view unless user scrolled up
     useEffect(() => {
-        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+        if (!userScrolledUp.current) {
+            endRef.current?.scrollIntoView({ behavior: 'auto' });
+        }
     }, [messages, loading, approvals, activity?.events?.length]);
 
     async function stopAgent() {
@@ -253,6 +265,7 @@ export default function Home() {
         const agentId = agent.id;
         const sent = attached;
 
+        userScrolledUp.current = false;
         setMessages(prev => [...prev, { role: 'user', text, images: sent.map(a => a.preview) }]);
         setInput('');
         setAttached([]);
@@ -352,7 +365,7 @@ export default function Home() {
                 {loadError && <span className="chatError">{loadError}</span>}
             </div>
 
-            <div className="chatMessages">
+            <div className="chatMessages" ref={messagesRef} onScroll={handleScroll}>
                 {agent && messages.length === 0 && !loading && (
                     <div className="chatEmpty">
                         <Avatar name={agent.name} headshot={agent.headshot} size={5} />
