@@ -114,7 +114,7 @@ export type WorkEvent =
 
 export type WorkLog = { seconds: number; steps: number; events: WorkEvent[] };
 
-export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[] };
+export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[]; running?: boolean };
 
 export async function getActivity(agentId: string): Promise<Activity> {
   const response = await fetch(`/api/agents/${agentId}/activity`);
@@ -158,6 +158,24 @@ export async function updateNote(id: number, text: string): Promise<Note> {
 export async function deleteNote(id: number): Promise<void> {
   const response = await fetch(`/api/notes/${id}`, { method: 'DELETE' });
   if (!response.ok) throw new Error('Could not delete that note');
+}
+
+export type Permissions = { change_model: boolean };
+
+export async function getPermissions(): Promise<Permissions> {
+  const response = await fetch('/api/permissions');
+  if (!response.ok) throw new Error('Could not load permissions');
+  return response.json();
+}
+
+export async function setAgentModel(id: string, modelId: string): Promise<Agent> {
+  const response = await fetch(`/api/agents/${id}/model`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model_id: modelId }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change the model');
+  return response.json();
 }
 
 export async function getModels(kind?: string): Promise<Model[]> {

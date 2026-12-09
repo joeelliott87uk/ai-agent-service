@@ -11,6 +11,10 @@ from app.runtime.types import ToolResult
 
 MODEL_TIMEOUT_SECONDS = 120
 TOOL_TIMEOUT_SECONDS = 30
+CLEANUP_SECONDS = 5
+
+STOPPED_TEXT = "Stopped: the run was stopped."
+INTERRUPTED_TEXT = "Stopped: you stopped the run before this finished."
 
 
 @dataclass
@@ -21,6 +25,10 @@ class AgentResult:
     stopped_early: bool = False
     stop_reason: str | None = None
     trace: list = field(default_factory=list)
+
+
+class Stopped(Exception):
+    """The user asked the run to stop while it was waiting on something."""
 
 
 def check_arguments(tool, arguments):
@@ -42,6 +50,36 @@ async def execute(tool, arguments):
     return await asyncio.to_thread(tool.function, **arguments)
 
 
+async def interruptible(awaitable, stop):
+    """Waits for the awaitable, but gives up the moment the user asks to stop.
+
+    Giving up cancels it, so a model request is dropped and a command is killed
+    rather than being left to finish, and be paid for, with nobody listening.
+    """
+    if stop is None:
+        return await awaitable
+
+    work = asyncio.ensure_future(awaitable)
+    halt = asyncio.ensure_future(stop.wait())
+
+    try:
+        await asyncio.wait({work, halt}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        work.cancel()
+        halt.cancel()
+        raise
+
+    halt.cancel()
+
+    if work.done():
+        return work.result()
+
+    work.cancel()
+    await asyncio.wait({work}, timeout=CLEANUP_SECONDS)
+
+    raise Stopped
+
+
 def notify(progress, event):
     """Progress reporting must never be able to break a run."""
     if progress is None:
@@ -53,13 +91,15 @@ def notify(progress, event):
         pass
 
 
-async def refusal(approve, call):
+async def refusal(approve, call, stop):
     """None when the user approved the call, otherwise the reason it must not run."""
     if approve is None:
         return f"Error: {call.name} needs the user's approval, which is not available here."
 
     try:
-        approved = await approve(call.name, call.arguments)
+        approved = await interruptible(approve(call.name, call.arguments), stop)
+    except Stopped:
+        approved = False
     except Exception as error:
         return f"Error: could not ask the user to approve {call.name}: {error}"
 
@@ -78,7 +118,7 @@ async def run_loop(
     approve=None,
     deadline_seconds=None,
     progress=None,
-    should_stop=None,
+    stop=None,
 ):
     permissions = permissions or Permissions()
     tool_map = {tool.name: tool for tool in tools}
@@ -89,12 +129,17 @@ async def run_loop(
 
     deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
 
+    def stopped():
+        return stop is not None and stop.is_set()
+
+    def halted():
+        return AgentResult(
+            text=STOPPED_TEXT, image=image, steps=steps, stopped_early=True, stop_reason="stopped", trace=trace,
+        )
+
     for _ in range(max_steps):
-        if should_stop and should_stop():
-            return AgentResult(
-                text="Stopped: the run was stopped.", image=image, steps=steps,
-                stopped_early=True, stop_reason="stopped", trace=trace,
-            )
+        if stopped():
+            return halted()
 
         if deadline and time.monotonic() > deadline:
             return AgentResult(
@@ -105,7 +150,10 @@ async def run_loop(
         notify(progress, {"kind": "model"})
         started = time.perf_counter()
         try:
-            reply = await asyncio.wait_for(provider.complete(messages, offered, system), model_timeout)
+            reply = await interruptible(asyncio.wait_for(provider.complete(messages, offered, system), model_timeout), stop)
+        except Stopped:
+            trace.append({"kind": "model", "seconds": time.perf_counter() - started, "ok": False})
+            return halted()
         except asyncio.TimeoutError:
             trace.append({"kind": "model", "seconds": time.perf_counter() - started, "ok": False})
             return AgentResult(
@@ -150,7 +198,7 @@ async def run_loop(
             elif problem := check_arguments(tool, call.arguments):
                 result = f"Error: invalid arguments for {call.name}: {problem}"
                 ok = False
-            elif tool.needs_approval and (declined := await refusal(approve, call)):
+            elif tool.needs_approval and (declined := await refusal(approve, call, stop)):
                 result = declined
                 ok = False
             else:
@@ -158,7 +206,7 @@ async def run_loop(
                 started = time.perf_counter()
                 limit = tool.timeout or tool_timeout
                 try:
-                    output = await asyncio.wait_for(execute(tool, call.arguments), limit)
+                    output = await interruptible(asyncio.wait_for(execute(tool, call.arguments), limit), stop)
                     if isinstance(output, ToolResult):
                         result = output.text
                         image = output.image or image
@@ -166,6 +214,9 @@ async def run_loop(
                             looked.append(output.image)
                     else:
                         result = str(output)
+                except Stopped:
+                    result = INTERRUPTED_TEXT
+                    ok = False
                 except asyncio.TimeoutError:
                     result = f"Error: tool {call.name} timed out after {limit:g} seconds"
                     ok = False
@@ -177,6 +228,9 @@ async def run_loop(
             trace.append({"kind": "tool", "name": call.name, "seconds": time.perf_counter() - started, "ok": ok})
             steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+
+            if stopped():
+                return halted()
 
         if looked:
             messages.append({"role": "user", "content": "The screenshot you took is attached.", "images": looked})

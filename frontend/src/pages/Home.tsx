@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUp, ImagePlus, Paperclip, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
-import ActivityLine from '../components/ActivityLine';
+import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
 import Avatar from '../components/Avatar';
 import ChatHistory from '../components/ChatHistory';
 import ImageViewer from '../components/ImageViewer';
 import Markdown from '../components/Markdown';
+import ModelPicker from '../components/ModelPicker';
 import {
     deleteConversation,
     decideApproval,
@@ -18,13 +19,16 @@ import {
     getConversation,
     getConversations,
     getModels,
+    getPermissions,
     mediaUrl,
+    setAgentModel,
     stopRun,
     type Activity,
     type Agent,
     type Approval,
     type ChatSummary,
     type Model,
+    type WorkLog,
 } from '../api';
 import { IMAGE_TYPES, MAX_IMAGES, imageProblem, readImage, type Attached } from '../images';
 
@@ -36,6 +40,7 @@ type ChatMessage = {
     image?: string | null;
     images?: string[];
     error?: boolean;
+    log?: WorkLog | null;
 };
 
 export default function Home() {
@@ -54,6 +59,7 @@ export default function Home() {
     const [loading, setLoading] = useState(false);
     const [approvals, setApprovals] = useState<Approval[]>([]);
     const [activity, setActivity] = useState<Activity | null>(null);
+    const [canChangeModel, setCanChangeModel] = useState(false);
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -63,6 +69,7 @@ export default function Home() {
     useEffect(() => {
         getAgents().then(setAgents).catch(() => setLoadError('Could not load agents.'));
         getModels('chat').then(setModels).catch(() => {});
+        getPermissions().then(p => setCanChangeModel(p.change_model)).catch(() => {});
     }, []);
 
     const wanted = searchParams.get('agent');
@@ -139,7 +146,7 @@ export default function Home() {
     // Keep the newest message in view
     useEffect(() => {
         endRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [messages, loading, approvals]);
+    }, [messages, loading, approvals, activity?.events?.length]);
 
     async function stopAgent() {
         if (!agent) return;
@@ -148,6 +155,18 @@ export default function Home() {
             await stopRun(agent.id);
         } catch {
             // It had already finished
+        }
+    }
+
+    async function changeModel(modelId: string) {
+        if (!agent || modelId === agent.model_id) return;
+
+        try {
+            const updated = await setAgentModel(agent.id, modelId);
+            setAgents(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+            setLoadError('');
+        } catch (error) {
+            setLoadError(error instanceof Error ? error.message : 'Could not change the model.');
         }
     }
 
@@ -244,7 +263,7 @@ export default function Home() {
             const reply = await getChat(text, agentId, conversationId, sent.map(a => a.data));
             if (activeId.current === agentId) {
                 setConversationId(reply.conversationId);
-                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image }]);
+                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log }]);
                 refreshChats(agentId);
             }
         } catch (error) {
@@ -317,6 +336,9 @@ export default function Home() {
                     selected={agent}
                     onSelect={a => setSearchParams({ agent: a.id })}
                 />
+                {agent && canChangeModel && models.length > 0 && (
+                    <ModelPicker models={models} value={agent.model_id} disabled={loading} onChange={changeModel} />
+                )}
                 {agent && (
                     <ChatHistory
                         chats={chats}
@@ -360,6 +382,7 @@ export default function Home() {
                                     ))}
                                 </div>
                             )}
+                            {m.role === 'assistant' && m.log && <WorkSummary log={m.log} />}
                             {m.role === 'assistant' && !m.error ? <Markdown text={m.text} /> : m.text}
                             {m.image && (
                                 <img
@@ -373,6 +396,8 @@ export default function Home() {
                     </div>
                 ))}
 
+                {loading && agent && <div className="workFeed"><WorkList events={activity?.events} /></div>}
+
                 {agent && approvals.map(approval => (
                     <div key={approval.id} className="chatRow assistant">
                         <Avatar name={agent.name} headshot={agent.headshot} size={2} />
@@ -380,7 +405,7 @@ export default function Home() {
                     </div>
                 ))}
 
-                {loading && agent && approvals.length === 0 && (
+                {loading && agent && approvals.length === 0 && !activity?.running && (
                     <div className="chatRow assistant">
                         <Avatar name={agent.name} headshot={agent.headshot} size={2} />
                         <div className="chatMessage assistant">
@@ -389,7 +414,7 @@ export default function Home() {
                     </div>
                 )}
 
-                {loading && agent && approvals.length === 0 && <ActivityLine activity={activity} onStop={stopAgent} />}
+                {loading && agent && approvals.length === 0 && activity?.running && <ActivityLine activity={activity} onStop={stopAgent} />}
 
                 <div ref={endRef} />
             </div>

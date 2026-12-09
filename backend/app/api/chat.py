@@ -153,10 +153,12 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         result = await run_agent(
             text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
             approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
-            progress=run.record, should_stop=run.stopped, **limits,
+            progress=run.record, stop=run.stop, **limits,
         )
     finally:
         runs.finish(agent.id, run)
+
+    run.report(agent.name, result)
 
     image = save_chat_image(result.image) if result.image else None
 

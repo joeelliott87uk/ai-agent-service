@@ -90,8 +90,6 @@ export default function ActivityLine({ activity, onStop }: ActivityLineProps) {
     if (!activity) return null;
 
     const phrase = activity.tool ? (PHRASES[activity.tool] ?? `Using ${activity.tool}`) : 'Thinking';
-    const detail = activity.detail ? `: ${activity.detail}` : '';
-    const progress = activity.steps > 0 ? ` · ${stepCount(activity.steps)} · ${clock(activity.seconds)}` : '';
 
     function handleStop() {
         setStopping(true);
@@ -99,11 +97,19 @@ export default function ActivityLine({ activity, onStop }: ActivityLineProps) {
     }
 
     return (
-        <div className="activityLine">
-            <span className="activityText">{phrase}{detail}…{progress}</span>
-            <button type="button" className="activityStop" onClick={handleStop} disabled={stopping}>
-                <Square size={12} />
-                {stopping ? 'Stopping' : 'Stop'}
+        <div className="runLine">
+            <span className="workDot" />
+            <span className="runLabel">{stopping ? 'Stopping' : phrase}…</span>
+            <span className="runTime">{clock(activity.seconds)}</span>
+            <button
+                type="button"
+                className="runStop"
+                onClick={handleStop}
+                disabled={stopping}
+                aria-label={stopping ? 'Stopping' : 'Stop'}
+                title="Stop"
+            >
+                <Square size={10} fill="currentColor" />
             </button>
         </div>
     );

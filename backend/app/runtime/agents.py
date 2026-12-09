@@ -68,7 +68,7 @@ async def describe_appearance(provider, portrait):
 
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
-    approve=None, max_steps=None, deadline_seconds=None, progress=None, should_stop=None,
+    approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None,
 ):
     provider = provider or default_provider()
 
@@ -83,5 +83,5 @@ async def run_agent(
 
     return await run_loop(
         provider, messages, tools, system=system, permissions=permissions, approve=approve,
-        deadline_seconds=deadline_seconds, progress=progress, should_stop=should_stop, **limits,
+        deadline_seconds=deadline_seconds, progress=progress, stop=stop, **limits,
     )

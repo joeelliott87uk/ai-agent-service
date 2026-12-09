@@ -13,7 +13,7 @@ router = APIRouter()
 async def activity(agent_id: uuid.UUID):
     run = runs.current(agent_id)
 
-    return run.snapshot() if run else {"steps": 0, "tool": None, "detail": None, "seconds": 0, "events": []}
+    return run.snapshot() if run else {"running": False, "steps": 0, "tool": None, "detail": None, "seconds": 0, "events": []}
 
 
 @router.post("/agents/{agent_id}/stop", status_code=204)
@@ -23,5 +23,5 @@ async def stop(agent_id: uuid.UUID):
     if run is None:
         raise HTTPException(status_code=404, detail="Nothing is running for that agent")
 
-    run.stop_requested = True
+    run.stop.set()
     approvals.deny_agent(agent_id)

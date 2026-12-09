@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 
@@ -44,8 +45,7 @@ async def refresh(name, provider_class):
 
 
 async def load_models():
-    for name, provider_class in PROVIDERS.items():
-        await refresh(name, provider_class)
+    await asyncio.gather(*(refresh(name, provider_class) for name, provider_class in PROVIDERS.items()))
 
     return [model for name in PROVIDERS for model in _state[name]["models"]]
 

@@ -1,5 +1,10 @@
+import asyncio
+import logging
 import re
 import time
+
+# uvicorn's own logger, so these lines show in the terminal the server runs in
+LOG = logging.getLogger("uvicorn.error")
 
 DETAIL_CHARS = 80
 SAY_CHARS = 600
@@ -48,14 +53,14 @@ def outcome_for(name, result):
 
         return False, None
 
+    if text.startswith("Stopped:"):
+        return False, "stopped"
+
     if name == "run_command":
         code = EXIT_CODE.match(text)
 
         if code and code.group(1) != "0":
             return False, f"exit {code.group(1)}"
-
-        if text.startswith("Stopped:"):
-            return False, "stopped"
 
     return True, None
 
@@ -72,7 +77,7 @@ class Run:
         self.steps = 0
         self.tool = None
         self.detail = None
-        self.stop_requested = False
+        self.stop = asyncio.Event()
         self.events = []
         self.began = None
 
@@ -120,17 +125,26 @@ class Run:
         self.tool = None
         self.detail = None
 
-    def stopped(self):
-        return self.stop_requested
-
     def snapshot(self):
         return {
+            "running": True,
             "steps": self.steps,
             "tool": self.tool,
             "detail": self.detail,
             "seconds": int(time.monotonic() - self.started),
             "events": [dict(item) for item in self.events[-LIVE_EVENTS:]],
         }
+
+    def report(self, name, result):
+        """One line saying where the time went, for the terminal the server runs in. Never worth failing a chat over."""
+        trace = getattr(result, "trace", None) or []
+        model = [item["seconds"] for item in trace if item["kind"] == "model"]
+        tools = [item["seconds"] for item in trace if item["kind"] == "tool"]
+
+        LOG.info(
+            "%s finished in %.1fs: %d model calls took %.1fs, %d tool calls took %.1fs",
+            name, time.monotonic() - self.started, len(model), sum(model), len(tools), sum(tools),
+        )
 
     def log(self):
         """Everything this run did, kept with the reply so it can be looked at afterwards."""

@@ -36,6 +36,23 @@ def sandbox_args(command, network, workspace, name, image):
     ]
 
 
+def stop_container(name):
+    """Kills a sandbox that is still running, best effort."""
+    try:
+        subprocess.run(["docker", "kill", name], capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+async def run_killing_on_cancel(name, function, *args):
+    """Runs the blocking docker call in a thread. A thread cannot be cancelled, so if the run is stopped, kill the container it waits on."""
+    try:
+        return await asyncio.to_thread(function, *args)
+    except asyncio.CancelledError:
+        await asyncio.to_thread(stop_container, name)
+        raise
+
+
 def run_docker(args, timeout, name=None, limit=MAX_CAPTURE_BYTES):
     """Runs the docker command. Returns (exit code, output text, why it was stopped or None)."""
     try:
@@ -66,7 +83,7 @@ def run_docker(args, timeout, name=None, limit=MAX_CAPTURE_BYTES):
 
     if why:
         if name:
-            subprocess.run(["docker", "kill", name], capture_output=True)
+            stop_container(name)
 
         process.kill()
 
@@ -113,7 +130,8 @@ async def run_command(command, network=False, runner=run_docker):
     name = f"agent-sandbox-{uuid.uuid4().hex[:12]}"
 
     await asyncio.to_thread(ensure_image, image, runner)
-    code, output, why = await asyncio.to_thread(
+    code, output, why = await run_killing_on_cancel(
+        name,
         runner, sandbox_args(command, bool(network), workspace, name, image), RUN_TIMEOUT_SECONDS, name,
     )
 
