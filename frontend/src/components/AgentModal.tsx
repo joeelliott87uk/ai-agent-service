@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { generateHeadshot, mediaUrl } from '../api';
-import type { Agent, Gender, HeadshotRequest, Model, NewAgent } from '../api';
+import { generateHeadshot, getTools, mediaUrl } from '../api';
+import type { Agent, Gender, HeadshotRequest, Model, NewAgent, ToolInfo } from '../api';
 
 const DATED = /-\d{4}-\d{2}-\d{2}$/;
 const MAX_PROMPT_TRIES = 3;
@@ -28,6 +28,8 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
     const [headshotError, setHeadshotError] = useState('');
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
+    const [toolList, setToolList] = useState<ToolInfo[]>([]);
+    const [chosenTools, setChosenTools] = useState<string[] | null>(agent?.tools ?? null);
 
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
@@ -36,6 +38,21 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
         window.addEventListener('keydown', handleKey);
         return () => window.removeEventListener('keydown', handleKey);
     }, [onClose]);
+
+    useEffect(() => {
+        getTools().then(setToolList).catch(() => setToolList([]));
+    }, []);
+
+    const enabledTools = chosenTools ?? toolList.map(t => t.name);
+    const modelCapabilities = models.find(m => m.id === modelId)?.capabilities ?? null;
+
+    function toolSupported(tool: ToolInfo) {
+        return !modelCapabilities || modelCapabilities.includes(tool.requires);
+    }
+
+    function toggleTool(name: string) {
+        setChosenTools(enabledTools.includes(name) ? enabledTools.filter(n => n !== name) : [...enabledTools, name]);
+    }
 
     const visibleModels = models.filter(m => showAll || !DATED.test(m.id) || m.id === modelId);
     const providers = [...new Set(visibleModels.map(m => m.provider))];
@@ -85,6 +102,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                 voice_id: agent?.voice_id ?? null,
                 headshot: headshot,
                 system_prompt: systemPrompt.trim(),
+                tools: chosenTools ?? undefined,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save agent.');
@@ -139,6 +157,24 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                         <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} />
                         Show dated versions
                     </label>
+
+                    {toolList.length > 0 && (
+                        <div>
+                            <div className="headshotHint">Tools this agent may use</div>
+                            {toolList.map(tool => (
+                                <label key={tool.name} className="checkRow">
+                                    <input
+                                        type="checkbox"
+                                        checked={enabledTools.includes(tool.name)}
+                                        disabled={!toolSupported(tool)}
+                                        onChange={() => toggleTool(tool.name)}
+                                    />
+                                    {tool.name}: {tool.description}
+                                    {!toolSupported(tool) && ' (not supported by this model)'}
+                                </label>
+                            ))}
+                        </div>
+                    )}
 
                     <div className="headshotSection">
                         <div className="headshotPreview">

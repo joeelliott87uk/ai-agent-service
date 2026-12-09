@@ -5,6 +5,7 @@ import AgentPicker from '../components/AgentPicker';
 import Avatar from '../components/Avatar';
 import Markdown from '../components/Markdown';
 import { getAgents, getChat, type Agent } from '../api';
+import { trimHistory } from '../history';
 
 type ChatMessage = { role: 'user' | 'assistant'; text: string; image?: string | null; error?: boolean };
 
@@ -53,9 +54,11 @@ export default function Home() {
 
         const agentId = agent.id;
         // Failed exchanges are shown but never sent back to the model
-        const history = messages
-            .filter(m => m.text && !m.error)
-            .map(m => ({ role: m.role, content: m.text }));
+        const history = trimHistory(
+            messages
+                .filter(m => m.text && !m.error)
+                .map(m => ({ role: m.role, content: m.text })),
+        );
 
         setMessages(prev => [...prev, { role: 'user', text }]);
         setInput('');

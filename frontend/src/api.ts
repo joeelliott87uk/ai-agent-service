@@ -1,6 +1,8 @@
 export type Gender = 'female' | 'male' | 'non-binary';
 
-export type Model = { id: string; provider: string; kind: string };
+export type Model = { id: string; provider: string; kind: string; capabilities: string[] };
+
+export type ToolInfo = { name: string; description: string; requires: string };
 
 export type Agent = {
   id: string;
@@ -11,9 +13,10 @@ export type Agent = {
   voice_id: string | null;
   headshot: string;
   system_prompt: string;
+  tools: string[];
 };
 
-export type NewAgent = Omit<Agent, 'id'>;
+export type NewAgent = Omit<Agent, 'id' | 'tools'> & { tools?: string[] };
 
 export type HeadshotRequest =
   | { mode: 'random'; name: string; description: string; gender: Gender }
@@ -57,6 +60,12 @@ export async function getModels(kind?: string): Promise<Model[]> {
   const query = kind ? `?kind=${kind}` : '';
   const response = await fetch(`/api/models${query}`);
   if (!response.ok) throw new Error('Could not load models');
+  return response.json();
+}
+
+export async function getTools(): Promise<ToolInfo[]> {
+  const response = await fetch('/api/tools');
+  if (!response.ok) throw new Error('Could not load tools');
   return response.json();
 }
 

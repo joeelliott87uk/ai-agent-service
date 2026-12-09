@@ -15,7 +15,7 @@ vi.mock('../api', async importOriginal => ({
 function agent(id: string, name: string): Agent {
   return {
     id, name, description: `${name} description`, gender: 'female',
-    model_id: 'm', voice_id: null, headshot: '', system_prompt: 'x',
+    model_id: 'm', voice_id: null, headshot: '', system_prompt: 'x', tools: [],
   };
 }
 

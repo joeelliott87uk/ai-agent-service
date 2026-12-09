@@ -6,7 +6,7 @@ import type { Agent } from '../api';
 
 function agent(id: string, name: string, description: string): Agent {
   return {
-    id, name, description, gender: 'female', model_id: 'm', voice_id: null, headshot: '', system_prompt: 'x',
+    id, name, description, gender: 'female', model_id: 'm', voice_id: null, headshot: '', system_prompt: 'x', tools: [],
   };
 }
 
