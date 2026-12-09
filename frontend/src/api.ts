@@ -23,11 +23,21 @@ export function mediaUrl(path: string): string {
   return path.startsWith('/media/') ? `/api${path}` : path;
 }
 
+async function readError(response: Response, fallback: string): Promise<Error> {
+  const data = await response.json().catch(() => null);
+  if (typeof data?.detail === 'string') return new Error(data.detail);
+  if (Array.isArray(data?.detail) && data.detail.some((item: { type?: string }) => item.type === 'string_too_long')) {
+    return new Error('That message is too long to send.');
+  }
+  return new Error(fallback);
+}
+
 export async function getHealth(): Promise<{ status: string }> {
   const response = await fetch('/api/health');
   if (!response.ok) throw new Error('API unavailable');
   return response.json();
 }
+
 export async function getChat(
   message: string,
   history: { role: string; content: string }[],
@@ -38,14 +48,9 @@ export async function getChat(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: message, history: history, agent_id: agentId }),
   });
-  if (!response.ok) throw new Error('Chat request failed');
+  if (!response.ok) throw await readError(response, 'Chat request failed');
   const data = await response.json();
   return { text: data.response, image: data.image };
-}
-
-async function readError(response: Response, fallback: string): Promise<Error> {
-  const data = await response.json().catch(() => null);
-  return new Error(typeof data?.detail === 'string' ? data.detail : fallback);
 }
 
 export async function getModels(kind?: string): Promise<Model[]> {

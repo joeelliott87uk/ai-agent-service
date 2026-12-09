@@ -994,3 +994,8 @@
         transform: translateY(-0.25rem);
     }
 }
+
+/* Chat Errors */
+.chatMessage.assistant:has(+ .nothing){
+    color: inherit;
+}

@@ -6,7 +6,7 @@ import Avatar from '../components/Avatar';
 import Markdown from '../components/Markdown';
 import { getAgents, getChat, type Agent } from '../api';
 
-type ChatMessage = { role: 'user' | 'assistant'; text: string; image?: string | null };
+type ChatMessage = { role: 'user' | 'assistant'; text: string; image?: string | null; error?: boolean };
 
 export default function Home() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -52,7 +52,10 @@ export default function Home() {
         if (!text || loading || !agent) return;
 
         const agentId = agent.id;
-        const history = messages.filter(m => m.text).map(m => ({ role: m.role, content: m.text }));
+        // Failed exchanges are shown but never sent back to the model
+        const history = messages
+            .filter(m => m.text && !m.error)
+            .map(m => ({ role: m.role, content: m.text }));
 
         setMessages(prev => [...prev, { role: 'user', text }]);
         setInput('');
@@ -63,9 +66,13 @@ export default function Home() {
             if (activeId.current === agentId) {
                 setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image }]);
             }
-        } catch {
+        } catch (error) {
             if (activeId.current === agentId) {
-                setMessages(prev => [...prev, { role: 'assistant', text: 'Something went wrong.' }]);
+                const reason = error instanceof Error ? error.message : 'Something went wrong.';
+                setMessages(prev => [
+                    ...prev.map((m, i) => (i === prev.length - 1 ? { ...m, error: true } : m)),
+                    { role: 'assistant', text: reason, error: true },
+                ]);
             }
         } finally {
             setLoading(false);
@@ -105,7 +112,7 @@ export default function Home() {
                             <Avatar name={agent.name} headshot={agent.headshot} size={2} />
                         )}
                         <div className={`chatMessage ${m.role}`}>
-                            {m.role === 'assistant' ? <Markdown text={m.text} /> : m.text}
+                            {m.role === 'assistant' && !m.error ? <Markdown text={m.text} /> : m.text}
                             {m.image && <img className="chatImage" src={`data:image/png;base64,${m.image}`} alt="Generated" />}
                         </div>
                     </div>

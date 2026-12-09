@@ -4,7 +4,6 @@ import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 const titles: Record<string, string> = {
     '/': 'Home',
     '/agents': 'Agents',
-    '/training': 'Training',
 };
 
 export default function Header({ collapsed, onToggleSidebar }: { collapsed: boolean; onToggleSidebar: () => void }) {
