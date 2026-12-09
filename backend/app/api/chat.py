@@ -15,6 +15,7 @@ from app.providers.registry import get_provider
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
+from app.runtime.loop import env_int
 from app.runtime.runs import runs
 
 router = APIRouter()
@@ -25,8 +26,8 @@ MAX_HISTORY_MESSAGES = 100
 MAX_HISTORY_CHARS = 24_000
 TITLE_CHARS = 60
 IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
-AUTONOMOUS_STEPS = 100
-AUTONOMOUS_SECONDS = 15 * 60
+AUTONOMOUS_STEPS = env_int("AUTONOMOUS_STEPS", 200)
+AUTONOMOUS_SECONDS = env_int("AUTONOMOUS_SECONDS", 60 * 60)
 CHECKIN_EVERY = 5
 
 
