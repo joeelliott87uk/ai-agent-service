@@ -12,4 +12,5 @@ coding-challenge.py
 *.db
 backend/notes.txt
 backend/workspace/
+backend/media/
 image.png

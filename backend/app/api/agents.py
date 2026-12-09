@@ -1,0 +1,107 @@
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.media.headshots import client_key, random_headshot_url, remove_headshot_file
+from app.persistence.database import get_session
+from app.persistence.models import Agent
+from app.providers.registry import find_model
+
+router = APIRouter(prefix="/agents")
+
+
+class AgentCreate(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    gender: Literal["female", "male", "non-binary"]
+    model_id: str
+    voice_id: str | None = None
+    headshot: str = ""
+    system_prompt: str = Field(min_length=1)
+
+
+class AgentOut(AgentCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+
+
+async def check_model(model_id):
+    try:
+        model = await find_model(model_id)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    if model.kind != "chat":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{model_id} is a {model.kind} model and cannot run an agent",
+        )
+
+
+def find_agent(session, agent_id):
+    agent = session.get(Agent, agent_id)
+
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    return agent
+
+
+@router.get("", response_model=list[AgentOut])
+def list_agents(session: Session = Depends(get_session)):
+    return session.scalars(select(Agent).order_by(Agent.name)).all()
+
+
+@router.post("", response_model=AgentOut, status_code=201)
+async def create_agent(request: AgentCreate, http_request: Request, session: Session = Depends(get_session)):
+    await check_model(request.model_id)
+
+    data = request.model_dump()
+    if not data["headshot"]:
+        data["headshot"] = await random_headshot_url(
+            data["name"], data["description"], data["gender"], client_key(http_request)
+        )
+
+    agent = Agent(**data)
+    session.add(agent)
+    session.commit()
+    session.refresh(agent)
+
+    return agent
+
+
+@router.get("/{agent_id}", response_model=AgentOut)
+def get_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
+    return find_agent(session, agent_id)
+
+
+@router.put("/{agent_id}", response_model=AgentOut)
+async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Session = Depends(get_session)):
+    agent = find_agent(session, agent_id)
+    await check_model(request.model_id)
+
+    for field, value in request.model_dump().items():
+        setattr(agent, field, value)
+
+    session.commit()
+    session.refresh(agent)
+
+    return agent
+
+
+@router.delete("/{agent_id}", status_code=204)
+def delete_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
+    agent = find_agent(session, agent_id)
+    headshot = agent.headshot
+
+    session.delete(agent)
+    session.commit()
+
+    remove_headshot_file(headshot)
