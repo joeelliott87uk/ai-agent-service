@@ -9,7 +9,7 @@ class Permissions:
         if self.allowed_tools is None:
             return list(tools)
 
-        return [tool for tool in tools if tool.name in self.allowed_tools]
+        return [tool for tool in tools if (tool.permission or tool.name) in self.allowed_tools]
 
     def check(self, tool_name):
         if self.allowed_tools is None or tool_name in self.allowed_tools:

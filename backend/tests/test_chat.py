@@ -150,7 +150,7 @@ def test_an_agent_with_the_default_tools_is_shown_the_ones_its_model_supports(fa
 
     TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
 
-    assert fake_agent_provider.tool_names == [["read_file", "write_file", "web_fetch", "remember", "recall", "github_read", "github_issues", "open_pull_request", "run_command"]]
+    assert fake_agent_provider.tool_names == [["web_fetch", "remember", "recall", "github_read", "github_issues", "open_pull_request", "read_file", "write_file", "edit_file", "list_files", "search_files", "run_command", "pull_request_from_workspace"]]
 
 
 def test_a_tool_call_the_agent_is_not_allowed_to_make_is_denied(fake_agent_provider, session):

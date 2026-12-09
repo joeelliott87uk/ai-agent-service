@@ -15,6 +15,10 @@ const PHRASES: Record<string, string> = {
     open_pull_request: 'Opening a pull request',
     screenshot: 'Looking at a page',
     run_command: 'Running a command',
+    edit_file: 'Editing a file',
+    list_files: 'Looking through files',
+    search_files: 'Searching files',
+    pull_request_from_workspace: 'Opening a pull request',
 };
 
 // How a finished call reads in the work log, with its detail (a path, a command, a URL) after it
@@ -31,6 +35,10 @@ const LABELS: Record<string, string> = {
     open_pull_request: 'Opened pull request',
     screenshot: 'Looked at',
     run_command: 'Ran',
+    edit_file: 'Edited',
+    list_files: 'Listed',
+    search_files: 'Searched',
+    pull_request_from_workspace: 'Opened pull request',
 };
 
 const STATUS_TITLES = { running: 'Running', ok: 'Done', failed: 'Failed' };

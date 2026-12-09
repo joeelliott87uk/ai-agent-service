@@ -33,7 +33,8 @@ class Tool:
     parameters: dict
     function: Callable
     timeout: float | None = None
-    needs_approval: bool = False
+    needs_approval: bool | Callable = False  # or a function of the call's arguments, for a tool that only sometimes asks
+    permission: str | None = None  # the catalog tool that allows this one, when it is a part of a bigger tool
 
     def __post_init__(self):
         Draft202012Validator.check_schema(self.parameters)

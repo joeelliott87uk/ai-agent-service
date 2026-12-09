@@ -20,6 +20,10 @@ DETAIL_KEYS = {
     "open_pull_request": "title",
     "screenshot": "url",
     "run_command": "command",
+    "edit_file": "path",
+    "list_files": "path",
+    "search_files": "pattern",
+    "pull_request_from_workspace": "title",
 }
 EXIT_CODE = re.compile(r"^Exit code (\d+)\.")
 

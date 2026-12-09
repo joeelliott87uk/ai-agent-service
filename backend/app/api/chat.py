@@ -15,7 +15,8 @@ from app.providers.registry import get_provider
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
-from app.runtime.runs import runs
+from app.runtime.runs import detail_for, runs
+from app.tools.workspace_tools import agent_workspace
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -28,6 +29,20 @@ IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
 AUTONOMOUS_STEPS = 100
 AUTONOMOUS_SECONDS = 15 * 60
 CHECKIN_EVERY = 5
+RECAP_STEPS = 15
+TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
+
+
+def saved_reply(result):
+    """What goes into the history. A run cut short keeps a note of its work, so the next turn does not start blind."""
+    text = result.text or ""
+
+    if not getattr(result, "stopped_early", False) or not result.steps:
+        return text
+
+    done = [f"- {step['tool']} {detail_for(step['tool'], step['arguments']) or ''}".rstrip() for step in result.steps[-RECAP_STEPS:]]
+
+    return f"{text}\n\nBefore this stopped, these steps had been done:\n" + "\n".join(done)
 
 
 class HistoryMessage(BaseModel):
@@ -158,6 +173,7 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
             text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
             approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
             progress=run.record, stop=run.stop, **limits,
+            workspace=agent_workspace(agent.id), trusted=agent.autonomous and TRUST_AUTONOMOUS,
         )
     finally:
         runs.finish(agent.id, run)
@@ -172,7 +188,7 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
 
     attachments = [Attachment(url=save_chat_image(image)) for image in images]
     conversation.messages.append(Message(role="user", content=text, attachments=attachments))
-    conversation.messages.append(Message(role="assistant", content=result.text or "", image=image))
+    conversation.messages.append(Message(role="assistant", content=saved_reply(result), image=image))
     conversation.updated_at = now()
     session.commit()
 

@@ -9,6 +9,9 @@ from app.tools import file_tools
 
 DEFAULT_IMAGE = "python:3.12-slim"
 RUN_TIMEOUT_SECONDS = 60
+DEV_DEFAULT_SECONDS = 180
+DEV_MAX_SECONDS = 900
+DEV_LIMITS = {"memory": "2g", "cpus": "2", "tmp": "1g", "pids": "1024"}
 PULL_TIMEOUT_SECONDS = 300
 MAX_CAPTURE_BYTES = 1_000_000
 MAX_OUTPUT_CHARS = 20_000
@@ -21,14 +24,14 @@ def image_name():
     return os.environ.get("SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
 
 
-def sandbox_args(command, network, workspace, name, image):
+def sandbox_args(command, network, workspace, name, image, memory="512m", cpus="1", tmp="256m", pids="256"):
     """Everything the container is allowed to have. Nothing from the host is shared except the workspace folder."""
     return [
         "run", "--rm", "--name", name,
         "--network", "bridge" if network else "none",
-        "--memory", "512m", "--memory-swap", "512m", "--cpus", "1", "--pids-limit", "256",
+        "--memory", memory, "--memory-swap", memory, "--cpus", cpus, "--pids-limit", pids,
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--read-only", "--tmpfs", "/tmp:rw,size=256m",
+        "--read-only", "--tmpfs", f"/tmp:rw,size={tmp}",
         "--user", "1000:1000", "-e", "HOME=/tmp",
         "--mount", f"type=bind,source={workspace},target=/workspace",
         "-w", "/workspace",
@@ -116,7 +119,7 @@ def ensure_image(image, runner):
         raise RuntimeError(f"Docker could not download the sandbox image {image}: {shorten(output)[:500]}")
 
 
-async def run_command(command, network=False, runner=run_docker):
+async def run_command(command, network=False, runner=run_docker, workspace=None, timeout=None, dev=False):
     command = command or ""
 
     if not command.strip():
@@ -126,17 +129,19 @@ async def run_command(command, network=False, runner=run_docker):
         raise ValueError(f"The command is too long: the limit is {MAX_COMMAND_CHARS} characters.")
 
     image = image_name()
-    workspace = file_tools.WORKSPACE.resolve()
+    workspace = (workspace or file_tools.WORKSPACE).resolve()
     name = f"agent-sandbox-{uuid.uuid4().hex[:12]}"
+    default, ceiling = (DEV_DEFAULT_SECONDS, DEV_MAX_SECONDS) if dev else (RUN_TIMEOUT_SECONDS, RUN_TIMEOUT_SECONDS)
+    limit = min(timeout or default, ceiling)
 
     await asyncio.to_thread(ensure_image, image, runner)
     code, output, why = await run_killing_on_cancel(
         name,
-        runner, sandbox_args(command, bool(network), workspace, name, image), RUN_TIMEOUT_SECONDS, name,
+        runner, sandbox_args(command, bool(network), workspace, name, image, **(DEV_LIMITS if dev else {})), limit, name,
     )
 
     if why == "time":
-        return f"Stopped: the command ran for more than {RUN_TIMEOUT_SECONDS} seconds and was killed.\nOutput so far:\n{shorten(output)}"
+        return f"Stopped: the command ran for more than {limit} seconds and was killed.\nOutput so far:\n{shorten(output)}"
 
     if why == "output":
         return f"Stopped: the command printed too much and was killed.\nStart of the output:\n{shorten(output)}"

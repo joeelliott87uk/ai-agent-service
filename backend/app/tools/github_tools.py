@@ -7,6 +7,7 @@ import httpx
 from dotenv import load_dotenv
 
 from app.runtime.types import Tool
+from app.tools.github_edit import apply_edits, edit_list, file_text
 
 load_dotenv()
 
@@ -108,7 +109,7 @@ def listing(items):
     return "\n".join(lines)
 
 
-async def github_read(repo, path="", client=None):
+async def github_read(repo, path="", client=None, start_line=0, end_line=0):
     repo = check_repo(repo)
     path = check_path(path)
     lines = [f"GitHub {repo}/{path}".rstrip("/") + ". " + UNTRUSTED, ""]
@@ -138,7 +139,7 @@ async def github_read(repo, path="", client=None):
         except UnicodeDecodeError:
             lines.append(f"This looks like a binary file ({found.get('size')} bytes), so it cannot be shown as text.")
         else:
-            lines.append(cut(text, MAX_FILE_CHARS))
+            lines.append(file_text(text, start_line, end_line, MAX_FILE_CHARS))
 
     return "\n".join(lines)
 
@@ -213,7 +214,7 @@ async def commit_identity(client=None):
     }
 
 
-def pull_request_files(files):
+def pull_request_files(files, limit=MAX_PR_FILE_CHARS):
     if not files:
         raise ValueError("Include at least one file to change.")
 
@@ -228,18 +229,46 @@ def pull_request_files(files):
         if not path:
             raise ValueError("Every file needs a path.")
 
-        if len(item["content"]) > MAX_PR_FILE_CHARS:
-            raise ValueError(f"{path} is too long: the limit is {MAX_PR_FILE_CHARS} characters per file.")
+        if item.get("edits"):
+            cleaned[path] = edit_list(path, item["edits"])
+            continue
+
+        if len(item["content"]) > limit:
+            raise ValueError(f"{path} is too long: the limit is {limit} characters per file.")
 
         cleaned[path] = item["content"]
 
     return cleaned
 
 
-async def open_pull_request(repo, title, body, branch, files, client=None):
+async def resolve_edits(repo, changes, base, client):
+    """Turns each file given as edits into its full new text, starting from the current file on the default branch."""
+    resolved = {}
+
+    for path, change in changes.items():
+        if not isinstance(change, list):
+            resolved[path] = change
+            continue
+
+        status, found = await send("GET", f"/repos/{repo}/contents/{quote(path)}", client, params={"ref": base}, allow=(404,))
+
+        if status == 404 or not isinstance(found, dict) or not found.get("content"):
+            raise ValueError(f"{path} could not be read to edit it. It must be an existing file under 1 MB. To create a file, give its whole content instead.")
+
+        try:
+            current = base64.b64decode(found["content"]).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"{path} is not a text file, so it cannot be edited.")
+
+        resolved[path] = apply_edits(path, current, change)
+
+    return resolved
+
+
+async def open_pull_request(repo, title, body, branch, files, client=None, limit=MAX_PR_FILE_CHARS):
     """Creates a new feature branch, commits the files to it and opens a pull request. It never touches the default branch and never merges."""
     repo = check_repo(repo)
-    changes = pull_request_files(files)
+    changes = pull_request_files(files, limit)
 
     if not os.environ.get("GITHUB_TOKEN", "").strip():
         raise RuntimeError("open_pull_request needs a GITHUB_TOKEN with write access in the .env file.")
@@ -251,6 +280,7 @@ async def open_pull_request(repo, title, body, branch, files, client=None):
     base = info["default_branch"]
     _, ref = await send("GET", f"/repos/{repo}/git/ref/heads/{quote(base)}", client)
     sha = ref["object"]["sha"]
+    changes = await resolve_edits(repo, changes, base, client)
     identity = await commit_identity(client)
 
     for attempt in range(1, MAX_BRANCH_TRIES + 1):
@@ -287,14 +317,16 @@ async def open_pull_request(repo, title, body, branch, files, client=None):
 def github_read_tool(function=github_read):
     return Tool(
         name="github_read",
-        description="Read a GitHub repository: its overview, a folder listing or a file. Works on public repos, and on private ones the owner has allowed.",
+        description="Read a GitHub repository: its overview, a folder listing or a file. Works on public repos, and on private ones the owner has allowed. Long files come back in parts: use start_line and end_line to read a range, or 0 for both to start at the top.",
         parameters={
             "type": "object",
             "properties": {
                 "repo": {"type": "string", "description": "The repository as owner/name, for example octocat/Hello-World."},
                 "path": {"type": "string", "description": "A file or folder inside the repo. Use an empty string for the top level."},
+                "start_line": {"type": "integer", "description": "The first line to read, or 0 to start at the top."},
+                "end_line": {"type": "integer", "description": "The last line to read, or 0 to read as much as fits."},
             },
-            "required": ["repo", "path"],
+            "required": ["repo", "path", "start_line", "end_line"],
             "additionalProperties": False,
         },
         function=function,
@@ -323,7 +355,7 @@ def github_issues_tool(function=github_issues):
 def open_pull_request_tool(function=open_pull_request):
     return Tool(
         name="open_pull_request",
-        description="Propose changes to a GitHub repository as a pull request. It creates a new branch, commits the files you give (whole new contents for each path) and opens the pull request. It cannot change the main branch or merge: the owner reviews and decides. The user is asked to approve before it runs.",
+        description="Propose changes to a GitHub repository as a pull request. It creates a new branch, commits your changes and opens the pull request. For an existing file, prefer edits: leave content empty and list find/replace pairs, where each find is exact text that appears once in the current file. Give whole content only for new files or full rewrites. It cannot change the main branch or merge: the owner reviews and decides. The user is asked to approve before it runs.",
         parameters={
             "type": "object",
             "properties": {
@@ -338,9 +370,22 @@ def open_pull_request_tool(function=open_pull_request):
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "description": "The file path inside the repo."},
-                            "content": {"type": "string", "description": "The complete new contents of the file."},
+                            "content": {"type": "string", "description": "The complete new contents of the file, or an empty string when using edits."},
+                            "edits": {
+                                "type": "array",
+                                "description": "Small changes to an existing file, applied in order. Use an empty list when giving whole content.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "find": {"type": "string", "description": "Exact text from the current file that appears once."},
+                                        "replace": {"type": "string", "description": "What to put in its place."},
+                                    },
+                                    "required": ["find", "replace"],
+                                    "additionalProperties": False,
+                                },
+                            },
                         },
-                        "required": ["path", "content"],
+                        "required": ["path", "content", "edits"],
                         "additionalProperties": False,
                     },
                 },

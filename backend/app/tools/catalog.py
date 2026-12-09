@@ -9,6 +9,7 @@ from app.tools.image_tools import generate_image_tool
 from app.tools.memory_tools import recall_tool, remember_tool
 from app.tools.sandbox_tools import run_command_tool
 from app.tools.web_tools import web_fetch_tool, web_search_tool
+from app.tools.workspace_tools import with_workspace
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,13 @@ def tool_names():
     return [spec.name for spec in CATALOG]
 
 
-def build_tools(provider, notebook=None, portrait=None):
+def build_tools(provider, notebook=None, portrait=None, workspace=None, trusted=False):
+    tools = catalog_tools(provider, notebook, portrait)
+
+    return tools if workspace is None else with_workspace(tools, workspace, trusted)
+
+
+def catalog_tools(provider, notebook=None, portrait=None):
     capabilities = capabilities_for("chat", getattr(provider, "capabilities", ()))
 
     return [

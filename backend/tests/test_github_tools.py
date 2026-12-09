@@ -143,7 +143,7 @@ def test_the_tools_ask_for_exactly_the_two_things_they_need():
     read = github_tools.github_read_tool()
     issues = github_tools.github_issues_tool()
 
-    assert read.name == "github_read" and read.parameters["required"] == ["repo", "path"]
+    assert read.name == "github_read" and read.parameters["required"] == ["repo", "path", "start_line", "end_line"]
     assert issues.name == "github_issues" and issues.parameters["required"] == ["repo", "number"]
     assert not read.needs_approval and not issues.needs_approval
 

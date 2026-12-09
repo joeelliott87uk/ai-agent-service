@@ -69,6 +69,7 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
+    workspace=None, trusted=False,
 ):
     provider = provider or default_provider()
 
@@ -77,7 +78,7 @@ async def run_agent(
 
     permissions = Permissions(None if allowed_tools is None else frozenset(allowed_tools))
 
-    tools = build_tools(provider, notebook, portrait)
+    tools = build_tools(provider, notebook, portrait, workspace, trusted)
 
     limits = {"max_steps": max_steps} if max_steps else {}
 

@@ -10,7 +10,7 @@ from jsonschema.exceptions import best_match
 from app.runtime.permissions import Permissions
 from app.runtime.types import ToolResult
 
-MODEL_TIMEOUT_SECONDS = 120
+MODEL_TIMEOUT_SECONDS = 300
 TOOL_TIMEOUT_SECONDS = 30
 CLEANUP_SECONDS = 5
 MAX_SAME_RESULT = 2
@@ -89,6 +89,12 @@ async def interruptible(awaitable, stop):
     await asyncio.wait({work}, timeout=CLEANUP_SECONDS)
 
     raise Stopped
+
+
+def approval_needed(tool, call):
+    needs = tool.needs_approval
+
+    return bool(needs(call.arguments)) if callable(needs) else bool(needs)
 
 
 def call_key(call):
@@ -228,7 +234,7 @@ async def run_loop(
             if tool is None:
                 result = f"Error: unknown tool {call.name}"
                 ok = False
-            elif reason := permissions.check(call.name):
+            elif reason := permissions.check(tool.permission or call.name):
                 result = f"Error: permission denied: {reason}"
                 ok = False
             elif problem := check_arguments(tool, call.arguments):
@@ -237,7 +243,7 @@ async def run_loop(
             elif stuck(seen, call):
                 result = REPEAT_TEXT
                 ok = False
-            elif tool.needs_approval and (declined := await refusal(approve, call, stop)):
+            elif approval_needed(tool, call) and (declined := await refusal(approve, call, stop)):
                 result = declined
                 ok = False
             else:

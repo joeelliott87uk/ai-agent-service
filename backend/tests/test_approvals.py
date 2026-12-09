@@ -296,7 +296,7 @@ def test_the_chat_waits_for_a_yes_and_then_writes_the_file(writing_agent):
     assert listed[0]["arguments"] == {"path": "plan.txt", "content": "step one", "overwrite": False}
     assert answered.status_code == 204
     assert reply.json()["response"] == "All done"
-    assert (workspace / "plan.txt").read_text() == "step one"
+    assert (workspace / "agents" / str(agent.id) / "plan.txt").read_text() == "step one"
 
 
 def test_the_chat_carries_on_without_writing_after_a_no(writing_agent):
@@ -305,7 +305,7 @@ def test_the_chat_carries_on_without_writing_after_a_no(writing_agent):
     listed, answered, reply = asyncio.run(chat_and_answer(agent, False))
 
     assert reply.status_code == 200
-    assert not (workspace / "plan.txt").exists()
+    assert not (workspace / "agents" / str(agent.id) / "plan.txt").exists()
     assert "did not approve" in reply.json()["steps"][0]["result"]
 
 
