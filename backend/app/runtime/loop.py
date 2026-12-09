@@ -9,13 +9,13 @@ class AgentResult:
     stopped_early: bool = False
 
 
-async def run_loop(provider, messages, tools, max_steps=8):
+async def run_loop(provider, messages, tools, max_steps=8, system=None):
     tool_map = {tool.name: tool for tool in tools}
     steps = []
     image = None
 
     for _ in range(max_steps):
-        reply = await provider.complete(messages, tools)
+        reply = await provider.complete(messages, tools, system)
         messages.append({
             "role": "assistant",
             "content": reply.message,

@@ -10,10 +10,10 @@ def default_provider():
     return OpenAIProvider()
 
 
-async def run_agent(message, history=None, provider=None):
+async def run_agent(message, history=None, provider=None, system=None):
     provider = provider or default_provider()
 
     messages = list(history or [])
     messages.append({"role": "user", "content": message})
 
-    return await run_loop(provider, messages, TOOLS)
+    return await run_loop(provider, messages, TOOLS, system=system)

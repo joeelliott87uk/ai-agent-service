@@ -25,5 +25,13 @@ class Tool:
     function: Callable
 
 
+@dataclass(frozen=True)
+class ModelInfo:
+    id: str
+    provider: str
+    kind: str
+
+
 class Provider(Protocol):
-    async def complete(self, messages: list, tools: list[Tool]) -> ModelReply: ...
+    async def complete(self, messages: list, tools: list[Tool], system: str | None = None) -> ModelReply: ...
+    async def list_models(self) -> list[ModelInfo]: ...
