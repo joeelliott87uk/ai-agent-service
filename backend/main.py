@@ -8,13 +8,21 @@ from app.api.chat import router as chat_router
 from app.api.headshots import router as headshots_router
 from app.api.health import router as health_router
 from app.api.models import router as models_router
+from app.media.cleanup import remove_orphan_headshots
 from app.media.headshots import MEDIA_DIR
-from app.persistence.database import init_db
+from app.persistence.database import SessionLocal, init_db
 
 
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+
+    with SessionLocal() as session:
+        removed = remove_orphan_headshots(session)
+
+    if removed:
+        print(f"Removed {removed} orphaned headshot file(s).")
+
     yield
 
 

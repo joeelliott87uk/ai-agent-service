@@ -86,12 +86,16 @@ def get_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
 async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Session = Depends(get_session)):
     agent = find_agent(session, agent_id)
     await check_model(request.model_id)
+    old_headshot = agent.headshot
 
     for field, value in request.model_dump().items():
         setattr(agent, field, value)
 
     session.commit()
     session.refresh(agent)
+
+    if old_headshot != agent.headshot:
+        remove_headshot_file(old_headshot)
 
     return agent
 

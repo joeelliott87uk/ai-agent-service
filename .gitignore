@@ -8,9 +8,7 @@ __pycache__/
 node_modules/
 dist/
 *.log
-coding-challenge.py
 *.db
-backend/notes.txt
 backend/workspace/
 backend/media/
 image.png

@@ -6,18 +6,23 @@ WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
 WORKSPACE.mkdir(exist_ok=True)
 
 
-def read_file(path):
-    target = (WORKSPACE / path).resolve()
+def read_file_from(workspace, path):
+    workspace = Path(workspace).resolve()
+    target = (workspace / path).resolve()
 
-    if not target.is_relative_to(WORKSPACE):
+    if not target.is_relative_to(workspace):
         raise PermissionError("Access denied: files must be inside the workspace folder.")
 
     with open(target, encoding="utf-8") as f:
         return f.read()
 
 
-TOOLS = [
-    Tool(
+def read_file(path):
+    return read_file_from(WORKSPACE, path)
+
+
+def read_file_tool(function=read_file):
+    return Tool(
         name="read_file",
         description="Read a text file from the workspace folder and return its contents. Paths are relative to the workspace, for example notes.txt. Use this when the user asks about a file.",
         parameters={
@@ -31,6 +36,12 @@ TOOLS = [
             "required": ["path"],
             "additionalProperties": False,
         },
-        function=read_file,
-    ),
-]
+        function=function,
+    )
+
+
+def tools_for(workspace):
+    return [read_file_tool(lambda path: read_file_from(workspace, path))]
+
+
+TOOLS = [read_file_tool()]
