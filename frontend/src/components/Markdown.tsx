@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useRef, useState } from 'react';
+import { Children, isValidElement, memo, useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -22,7 +22,7 @@ function languageOf(node: ReactNode): string {
 }
 
 // Line numbers are drawn by CSS, so they are never part of what gets copied or selected
-function CodeBlock({ children }: { children: ReactNode }) {
+const CodeBlock = memo(function CodeBlock({ children }: { children: ReactNode }) {
     const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const code = textOf(children).replace(/\n$/, '');
@@ -60,22 +60,23 @@ function CodeBlock({ children }: { children: ReactNode }) {
             </pre>
         </div>
     );
-}
+});
 
-export default function Markdown({ text }: MarkdownProps) {
+const components = {
+    a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+        <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    ),
+    pre: ({ children }: { children?: ReactNode }) => <CodeBlock>{children}</CodeBlock>,
+};
+
+const Markdown = memo(function Markdown({ text }: MarkdownProps) {
     return (
         <div className="markdown">
-            <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={{
-                    a: ({ href, children }) => (
-                        <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-                    ),
-                    pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-                }}
-            >
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
                 {text}
             </ReactMarkdown>
         </div>
     );
-}
+});
+
+export default Markdown;
