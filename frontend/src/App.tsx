@@ -6,6 +6,7 @@ import Home from './pages/Home';
 import Agents from './pages/Agents';
 import Training from './pages/Training';
 
+
 export default function App() {
   const [status, setStatus] = useState('Checking API');
   useEffect(() => {
