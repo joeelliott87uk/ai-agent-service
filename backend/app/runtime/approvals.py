@@ -3,7 +3,9 @@ import json
 import uuid
 from dataclasses import dataclass
 
-APPROVAL_TIMEOUT_SECONDS = 120
+from app.runtime.loop import env_int
+
+APPROVAL_TIMEOUT_SECONDS = env_int("APPROVAL_TIMEOUT_SECONDS", 600)
 PREVIEW_CHARS = 5_000
 
 
