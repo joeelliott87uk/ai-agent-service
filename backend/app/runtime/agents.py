@@ -40,6 +40,21 @@ def with_identity(system_prompt, name, gender, appearance=None):
     return "\n".join(lines) + f"\n\n{system_prompt}"
 
 
+AUTONOMOUS = (
+    "You are in autonomous mode. The user has given you a goal and is not watching every step. "
+    "Work through it with your tools until it is done, without asking permission for each small step. "
+    "Actions that need the user's approval will ask them, so do not ask in advance. "
+    "The user sees each tool call as it happens, so do not narrate routine steps. "
+    "Instead, when something fails or changes your plan, and every few steps otherwise, write one or two plain sentences "
+    "in the same turn as your next tool call: what happened and what you are doing about it, or where you are against the goal. "
+    "When you finish, say briefly what you did. If you are blocked or need a decision only the user can make, stop and ask one clear question."
+)
+
+
+def with_autonomy(system_prompt, autonomous):
+    return f"{system_prompt}\n\n{AUTONOMOUS}" if autonomous else system_prompt
+
+
 def with_notes(system_prompt, notes):
     return f"{system_prompt}\n\n{notes}" if notes else system_prompt
 
@@ -53,7 +68,7 @@ async def describe_appearance(provider, portrait):
 
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
-    approve=None,
+    approve=None, max_steps=None, deadline_seconds=None, progress=None, should_stop=None,
 ):
     provider = provider or default_provider()
 
@@ -64,4 +79,9 @@ async def run_agent(
 
     tools = build_tools(provider, notebook, portrait)
 
-    return await run_loop(provider, messages, tools, system=system, permissions=permissions, approve=approve)
+    limits = {"max_steps": max_steps} if max_steps else {}
+
+    return await run_loop(
+        provider, messages, tools, system=system, permissions=permissions, approve=approve,
+        deadline_seconds=deadline_seconds, progress=progress, should_stop=should_stop, **limits,
+    )

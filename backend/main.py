@@ -11,6 +11,7 @@ from app.api.headshots import router as headshots_router
 from app.api.health import router as health_router
 from app.api.models import router as models_router
 from app.api.notes import router as notes_router
+from app.api.runs import router as runs_router
 from app.api.tools import router as tools_router
 from app.media.cleanup import remove_orphan_headshots
 from app.media.headshots import MEDIA_DIR
@@ -39,5 +40,6 @@ app.include_router(headshots_router)
 app.include_router(health_router)
 app.include_router(models_router)
 app.include_router(notes_router)
+app.include_router(runs_router)
 app.include_router(tools_router)
 app.mount("/media", StaticFiles(directory=MEDIA_DIR), name="media")

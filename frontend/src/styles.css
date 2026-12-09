@@ -1278,3 +1278,206 @@
     font-size: 0.85rem;
     color: #777777;
 }
+
+/* Activity line */
+
+.activityLine{
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0.25rem 0 0 3rem;
+    font-size: 0.8rem;
+    color: #777777;
+}
+
+.activityText{
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.activityStop{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem 0.625rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 1rem;
+    background: #ffffff;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.activityStop:disabled{
+    cursor: default;
+    opacity: 0.6;
+}
+
+/* Work log */
+
+.workFeed{
+    margin: 0.25rem 0 0 3rem;
+}
+
+.workFeed:empty{
+    display: none;
+}
+
+.workList{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.8rem;
+    color: #555555;
+}
+
+.workItem{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+}
+
+.workItem.failed{
+    color: #b42318;
+}
+
+.workIcon{
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 0.875rem;
+}
+
+.workDot{
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 50%;
+    background: #2563eb;
+    animation: workPulse 1s ease-in-out infinite;
+}
+
+@keyframes workPulse{
+    50%{
+        opacity: 0.25;
+    }
+}
+
+.workLabel{
+    flex: none;
+}
+
+.workDetail{
+    min-width: 0;
+    overflow: hidden;
+    padding: 0.0625rem 0.375rem;
+    background: #ececec;
+    border-radius: 0.375rem;
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workNote,
+.workTime{
+    flex: none;
+    color: #777777;
+}
+
+.workItem.failed .workNote{
+    color: inherit;
+}
+
+.workSay{
+    margin: 0.25rem 0;
+    padding-left: 1.25rem;
+    color: #222222;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+.workSummary{
+    margin-bottom: 0.625rem;
+    font-size: 0.8rem;
+    color: #666666;
+}
+
+.workSummary summary{
+    cursor: pointer;
+}
+
+.workSummary .workList{
+    margin-top: 0.5rem;
+}
+
+.workSummary .workDetail{
+    background: #e0e0e0;
+}
+
+/* Code blocks */
+
+.markdown .codeBlock{
+    margin: 0 0 0.625rem;
+    overflow: hidden;
+    background: #1f1f1f;
+    border-radius: 0.5rem;
+}
+
+.codeHeader{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.25rem 0.5rem 0.25rem 1rem;
+    background: #2b2b2b;
+    color: #a8a8a8;
+    font-size: 0.75rem;
+}
+
+.codeCopy{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.codeCopy:hover{
+    background: #3a3a3a;
+    color: #f2f2f2;
+}
+
+.markdown .codeBlock pre{
+    margin: 0;
+    padding: 0.75rem 1rem 0.75rem 0;
+    border-radius: 0;
+}
+
+.markdown .codeBlock code{
+    display: block;
+    counter-reset: line;
+}
+
+.codeLine{
+    display: block;
+    counter-increment: line;
+}
+
+.codeLine::before{
+    display: inline-block;
+    min-width: 3ch;
+    margin: 0 1rem;
+    color: #6b6b6b;
+    text-align: right;
+    content: counter(line);
+    user-select: none;
+}

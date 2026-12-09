@@ -42,6 +42,17 @@ async def execute(tool, arguments):
     return await asyncio.to_thread(tool.function, **arguments)
 
 
+def notify(progress, event):
+    """Progress reporting must never be able to break a run."""
+    if progress is None:
+        return
+
+    try:
+        progress(event)
+    except Exception:
+        pass
+
+
 async def refusal(approve, call):
     """None when the user approved the call, otherwise the reason it must not run."""
     if approve is None:
@@ -65,6 +76,9 @@ async def run_loop(
     tool_timeout=TOOL_TIMEOUT_SECONDS,
     permissions=None,
     approve=None,
+    deadline_seconds=None,
+    progress=None,
+    should_stop=None,
 ):
     permissions = permissions or Permissions()
     tool_map = {tool.name: tool for tool in tools}
@@ -73,7 +87,22 @@ async def run_loop(
     trace = []
     image = None
 
+    deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
+
     for _ in range(max_steps):
+        if should_stop and should_stop():
+            return AgentResult(
+                text="Stopped: the run was stopped.", image=image, steps=steps,
+                stopped_early=True, stop_reason="stopped", trace=trace,
+            )
+
+        if deadline and time.monotonic() > deadline:
+            return AgentResult(
+                text=f"Stopped: the run reached its time limit of {deadline_seconds / 60:g} minutes.", image=image, steps=steps,
+                stopped_early=True, stop_reason="time_limit", trace=trace,
+            )
+
+        notify(progress, {"kind": "model"})
         started = time.perf_counter()
         try:
             reply = await asyncio.wait_for(provider.complete(messages, offered, system), model_timeout)
@@ -102,6 +131,9 @@ async def run_loop(
         if not reply.tool_calls:
             return AgentResult(text=reply.message, image=image, steps=steps, trace=trace)
 
+        if reply.message:
+            notify(progress, {"kind": "say", "text": reply.message})
+
         looked = []
 
         for call in reply.tool_calls:
@@ -122,6 +154,7 @@ async def run_loop(
                 result = declined
                 ok = False
             else:
+                notify(progress, {"kind": "tool", "name": call.name, "arguments": call.arguments})
                 started = time.perf_counter()
                 limit = tool.timeout or tool_timeout
                 try:
@@ -140,6 +173,7 @@ async def run_loop(
                     result = f"Error: {e}"
                     ok = False
 
+            notify(progress, {"kind": "result", "name": call.name, "arguments": call.arguments, "result": result})
             trace.append({"kind": "tool", "name": call.name, "seconds": time.perf_counter() - started, "ok": ok})
             steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})

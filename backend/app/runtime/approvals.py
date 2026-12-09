@@ -63,6 +63,12 @@ class Approvals:
             if item.agent_id == agent_id and not item.answer.done()
         ]
 
+    def deny_agent(self, agent_id):
+        """Says no to everything this agent is waiting on, so stopping it does not leave a card hanging."""
+        for item in list(self.items.values()):
+            if item.agent_id == agent_id and not item.answer.done():
+                item.answer.set_result(False)
+
     def decide(self, approval_id, approved):
         item = self.items.get(approval_id)
 

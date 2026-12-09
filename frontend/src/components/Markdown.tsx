@@ -1,7 +1,66 @@
+import { Children, isValidElement, useEffect, useRef, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Check, Copy } from 'lucide-react';
 
 type MarkdownProps = { text: string };
+
+type CodeProps = { className?: string; children?: ReactNode };
+
+function textOf(node: ReactNode): string {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    if (isValidElement(node)) return textOf((node as ReactElement<CodeProps>).props.children);
+    return '';
+}
+
+function languageOf(node: ReactNode): string {
+    const code = Children.toArray(node)[0];
+    const className = isValidElement(code) ? (code as ReactElement<CodeProps>).props.className ?? '' : '';
+    return /language-([\w+#-]+)/.exec(className)?.[1] ?? '';
+}
+
+// Line numbers are drawn by CSS, so they are never part of what gets copied or selected
+function CodeBlock({ children }: { children: ReactNode }) {
+    const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+    const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+    const code = textOf(children).replace(/\n$/, '');
+    const language = languageOf(children);
+
+    useEffect(() => () => clearTimeout(timer.current), []);
+
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText(code);
+            setState('copied');
+        } catch {
+            setState('failed');
+        }
+
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setState('idle'), 1500);
+    }
+
+    return (
+        <div className="codeBlock">
+            <div className="codeHeader">
+                <span className="codeLanguage">{language}</span>
+                <button type="button" className="codeCopy" onClick={copy}>
+                    {state === 'copied' ? <Check size={14} /> : <Copy size={14} />}
+                    {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}
+                </button>
+            </div>
+            <pre>
+                <code>
+                    {code.split('\n').map((line, i) => (
+                        <span key={i} className="codeLine">{line}{'\n'}</span>
+                    ))}
+                </code>
+            </pre>
+        </div>
+    );
+}
 
 export default function Markdown({ text }: MarkdownProps) {
     return (
@@ -12,6 +71,7 @@ export default function Markdown({ text }: MarkdownProps) {
                     a: ({ href, children }) => (
                         <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
                     ),
+                    pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
                 }}
             >
                 {text}

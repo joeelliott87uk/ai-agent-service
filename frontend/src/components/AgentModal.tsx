@@ -30,6 +30,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
     const [saving, setSaving] = useState(false);
     const [toolList, setToolList] = useState<ToolInfo[]>([]);
     const [chosenTools, setChosenTools] = useState<string[] | null>(agent?.tools ?? null);
+    const [autonomous, setAutonomous] = useState(agent?.autonomous ?? false);
 
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
@@ -103,6 +104,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                 headshot: headshot,
                 system_prompt: systemPrompt.trim(),
                 tools: chosenTools ?? undefined,
+                autonomous,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save agent.');
@@ -175,6 +177,11 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                             ))}
                         </div>
                     )}
+
+                    <label className="checkRow">
+                        <input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)} />
+                        Autonomous mode: works through a goal on its own, up to 100 steps or 15 minutes. Writes, commands and pull requests still ask you first.
+                    </label>
 
                     <div className="headshotSection">
                         <div className="headshotPreview">

@@ -28,6 +28,7 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text)
     tools: Mapped[list[str]] = mapped_column(JSON, default=tool_names)
     appearance: Mapped[str | None] = mapped_column(Text)
+    autonomous: Mapped[bool] = mapped_column(default=False)
     conversations: Mapped[list["Conversation"]] = relationship(cascade="all, delete-orphan")
     notes: Mapped[list["Note"]] = relationship(cascade="all, delete-orphan")
 

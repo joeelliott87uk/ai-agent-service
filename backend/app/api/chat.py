@@ -12,9 +12,10 @@ from app.persistence.database import get_session
 from app.persistence.models import Agent, Attachment, Conversation, Message, now
 from app.persistence.notebook import Notebook
 from app.providers.registry import get_provider
-from app.runtime.agents import describe_appearance, run_agent, with_identity, with_notes
+from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
+from app.runtime.runs import runs
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ MAX_HISTORY_MESSAGES = 100
 MAX_HISTORY_CHARS = 24_000
 TITLE_CHARS = 60
 IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
+AUTONOMOUS_STEPS = 100
+AUTONOMOUS_SECONDS = 15 * 60
 
 
 class HistoryMessage(BaseModel):
@@ -140,12 +143,20 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
     text = request.message if request.message.strip() else IMAGE_ONLY_MESSAGE
     appearance = await appearance_of(agent, provider, session)
     notebook = Notebook(session, agent.id)
-    system = with_notes(with_identity(agent.system_prompt, agent.name, agent.gender, appearance), notebook.prompt_block())
+    identity = with_identity(agent.system_prompt, agent.name, agent.gender, appearance)
+    system = with_notes(with_autonomy(identity, agent.autonomous), notebook.prompt_block())
     history = recent_history(conversation.messages) if conversation else []
-    result = await run_agent(
-        text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
-        approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
-    )
+    limits = {"max_steps": AUTONOMOUS_STEPS, "deadline_seconds": AUTONOMOUS_SECONDS} if agent.autonomous else {}
+    run = runs.start(agent.id)
+
+    try:
+        result = await run_agent(
+            text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
+            approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
+            progress=run.record, should_stop=run.stopped, **limits,
+        )
+    finally:
+        runs.finish(agent.id, run)
 
     image = save_chat_image(result.image) if result.image else None
 
@@ -153,7 +164,7 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         conversation = Conversation(agent_id=agent.id, title=title_for(text))
         session.add(conversation)
 
-    attachments = [Attachment(url=save_chat_image(picture)) for picture in images]
+    attachments = [Attachment(url=save_chat_image(image)) for image in images]
     conversation.messages.append(Message(role="user", content=text, attachments=attachments))
     conversation.messages.append(Message(role="assistant", content=result.text or "", image=image))
     conversation.updated_at = now()
@@ -163,5 +174,6 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         "response": result.text or "",
         "image": image,
         "steps": result.steps,
+        "log": run.log(),
         "conversation_id": str(conversation.id),
     }

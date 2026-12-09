@@ -32,6 +32,7 @@ class AgentCreate(BaseModel):
     headshot: str = ""
     system_prompt: str = Field(min_length=1)
     tools: list[str] = Field(default_factory=tool_names)
+    autonomous: bool = False
 
     @field_validator("tools")
     @classmethod

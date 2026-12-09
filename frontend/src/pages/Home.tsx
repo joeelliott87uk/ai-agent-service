@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUp, ImagePlus, Paperclip, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
+import ActivityLine from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
 import Avatar from '../components/Avatar';
 import ChatHistory from '../components/ChatHistory';
@@ -10,6 +11,7 @@ import Markdown from '../components/Markdown';
 import {
     deleteConversation,
     decideApproval,
+    getActivity,
     getAgents,
     getApprovals,
     getChat,
@@ -17,6 +19,8 @@ import {
     getConversations,
     getModels,
     mediaUrl,
+    stopRun,
+    type Activity,
     type Agent,
     type Approval,
     type ChatSummary,
@@ -49,6 +53,7 @@ export default function Home() {
     const [viewing, setViewing] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [approvals, setApprovals] = useState<Approval[]>([]);
+    const [activity, setActivity] = useState<Activity | null>(null);
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -95,10 +100,11 @@ export default function Home() {
         box.style.height = `${box.scrollHeight}px`;
     }, [input]);
 
-    // While a reply is on its way, check whether the agent is waiting for a yes or no
+    // While a reply is on its way, check what the agent is doing and whether it is waiting for a yes or no
     useEffect(() => {
         if (!loading || !agent) {
             setApprovals([]);
+            setActivity(null);
             return;
         }
 
@@ -111,6 +117,13 @@ export default function Home() {
                 if (!stopped) setApprovals(waiting.filter(item => !answered.current.has(item.id)));
             } catch {
                 // Try again on the next tick
+            }
+
+            try {
+                const doing = await getActivity(agentId);
+                if (!stopped) setActivity(doing);
+            } catch {
+                // The activity line is a nicety, so a missed check is fine
             }
         }
 
@@ -127,6 +140,16 @@ export default function Home() {
     useEffect(() => {
         endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, [messages, loading, approvals]);
+
+    async function stopAgent() {
+        if (!agent) return;
+
+        try {
+            await stopRun(agent.id);
+        } catch {
+            // It had already finished
+        }
+    }
 
     async function answerApproval(approval: Approval, approved: boolean) {
         answered.current.add(approval.id);
@@ -365,6 +388,8 @@ export default function Home() {
                         </div>
                     </div>
                 )}
+
+                {loading && agent && approvals.length === 0 && <ActivityLine activity={activity} onStop={stopAgent} />}
 
                 <div ref={endRef} />
             </div>

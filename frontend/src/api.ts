@@ -14,6 +14,7 @@ export type Agent = {
   headshot: string;
   system_prompt: string;
   tools: string[];
+  autonomous?: boolean;
 };
 
 export type NewAgent = Omit<Agent, 'id' | 'tools'> & { tools?: string[] };
@@ -50,7 +51,7 @@ export async function getChat(
   agentId: string,
   conversationId: string | null,
   images: string[] = [],
-): Promise<{ text: string; image: string | null; conversationId: string }> {
+): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null }> {
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -63,7 +64,7 @@ export async function getChat(
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
   const data = await response.json();
-  return { text: data.response, image: data.image, conversationId: data.conversation_id };
+  return { text: data.response, image: data.image, conversationId: data.conversation_id, ...(data.log ? { log: data.log } : {}) };
 }
 
 export async function getConversations(agentId: string): Promise<ChatSummary[]> {
@@ -98,6 +99,32 @@ export async function decideApproval(id: string, approved: boolean): Promise<voi
     body: JSON.stringify({ approved }),
   });
   if (!response.ok) throw new Error('That request is no longer waiting');
+}
+
+export type WorkEvent =
+  | { kind: 'say'; text: string }
+  | {
+      kind: 'tool';
+      tool: string;
+      detail: string | null;
+      status: 'running' | 'ok' | 'failed';
+      note: string | null;
+      seconds: number | null;
+    };
+
+export type WorkLog = { seconds: number; steps: number; events: WorkEvent[] };
+
+export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[] };
+
+export async function getActivity(agentId: string): Promise<Activity> {
+  const response = await fetch(`/api/agents/${agentId}/activity`);
+  if (!response.ok) throw new Error('Could not check what the agent is doing');
+  return response.json();
+}
+
+export async function stopRun(agentId: string): Promise<void> {
+  const response = await fetch(`/api/agents/${agentId}/stop`, { method: 'POST' });
+  if (!response.ok) throw new Error('Nothing is running');
 }
 
 export type Note = { id: number; text: string; source: 'agent' | 'user'; created_at: string };
