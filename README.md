@@ -1,5 +1,7 @@
 # AI Agent Service
 
+![CI](https://github.com/joeelliott87uk/ai-agent-service/actions/workflows/ci.yml/badge.svg)
+
 A from-scratch runtime for LLM agents: a tool-calling loop, model access that doesn't depend on one vendor, stored agents with their own model, system prompt and headshot, and (next) real-time voice. Built without an agent framework so that I understand, and can explain, every layer.
 
 ![Chatting with an agent: a tool call, markdown output and a generated image](docs/screenshots/chat.png)
