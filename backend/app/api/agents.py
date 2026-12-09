@@ -6,7 +6,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.media.headshots import client_key, random_headshot_url, remove_headshot_file
+from app.media.headshots import (
+    chat_image_urls,
+    client_key,
+    random_headshot_url,
+    remove_chat_images,
+    remove_headshot_file,
+)
 from app.persistence.database import get_session
 from app.persistence.models import Agent
 from app.providers.registry import find_model
@@ -103,6 +109,9 @@ async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Sessi
     for field, value in request.model_dump().items():
         setattr(agent, field, value)
 
+    if agent.headshot != old_headshot:
+        agent.appearance = None
+
     session.commit()
     session.refresh(agent)
 
@@ -116,8 +125,10 @@ async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Sessi
 def delete_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
     agent = find_agent(session, agent_id)
     headshot = agent.headshot
+    images = chat_image_urls(message for conversation in agent.conversations for message in conversation.messages)
 
     session.delete(agent)
     session.commit()
 
     remove_headshot_file(headshot)
+    remove_chat_images(images)

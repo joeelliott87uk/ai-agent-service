@@ -2,7 +2,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.providers.google_genai_provider import GoogleProvider, classify, first_image, to_gemini_input
+from app.providers.google_genai_provider import (
+    GoogleProvider,
+    classify,
+    first_image,
+    grounded_sources,
+    provider_capabilities,
+    to_gemini_input,
+)
+from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH
 from app.runtime.types import ToolCall
 
 
@@ -57,3 +65,40 @@ def test_first_image_skips_text_parts():
 def test_a_response_without_an_image_is_an_error(parts):
     with pytest.raises(RuntimeError, match="did not return an image"):
         first_image(SimpleNamespace(parts=parts))
+
+
+def test_a_user_message_with_images_becomes_text_plus_image_parts():
+    messages = [{"role": "user", "content": "this is me", "images": ["abc123"]}]
+
+    assert to_gemini_input(messages) == [{
+        "type": "user_input",
+        "content": [
+            {"type": "text", "text": "this is me"},
+            {"type": "image", "data": "abc123", "mime_type": "image/png"},
+        ],
+    }]
+
+
+def test_gemini_models_get_vision_and_web_search_and_others_do_not():
+    assert provider_capabilities("gemini-3.5-flash") == {IMAGE_GENERATION, VISION, WEB_SEARCH}
+    assert provider_capabilities("gemma-4-31b-it") == {IMAGE_GENERATION}
+
+
+def grounded(*chunks):
+    metadata = SimpleNamespace(grounding_chunks=list(chunks))
+    return SimpleNamespace(candidates=[SimpleNamespace(grounding_metadata=metadata)])
+
+
+def test_grounded_sources_are_read_from_the_web_chunks():
+    response = grounded(
+        SimpleNamespace(web=SimpleNamespace(title="Example", uri="https://example.com/a")),
+        SimpleNamespace(web=None),
+        SimpleNamespace(web=SimpleNamespace(title="No link", uri=None)),
+    )
+
+    assert grounded_sources(response) == [("Example", "https://example.com/a")]
+
+
+def test_an_answer_with_no_grounding_has_no_sources():
+    assert grounded_sources(SimpleNamespace(candidates=[SimpleNamespace(grounding_metadata=None)])) == []
+    assert grounded_sources(SimpleNamespace(candidates=None)) == []

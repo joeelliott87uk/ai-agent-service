@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpDown, EllipsisVertical, MessageSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { ArrowUpDown, EllipsisVertical, MessageSquare, NotebookPen, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { createAgent, deleteAgent, getAgents, getModels, updateAgent } from '../api';
 import type { Agent, Model, NewAgent } from '../api';
 import AgentModal from '../components/AgentModal';
 import Avatar from '../components/Avatar';
+import NotesModal from '../components/NotesModal';
 
 const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', google: 'Google' };
 
@@ -17,6 +18,7 @@ export default function Agents() {
     const [sortAsc, setSortAsc] = useState(true);
     const [menuFor, setMenuFor] = useState<string | null>(null);
     const [modal, setModal] = useState<{ agent: Agent | null } | null>(null);
+    const [notesFor, setNotesFor] = useState<Agent | null>(null);
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -154,6 +156,10 @@ export default function Agents() {
                                         <Pencil size={16} />
                                         Edit
                                     </button>
+                                    <button onClick={() => setNotesFor(agent)}>
+                                        <NotebookPen size={16} />
+                                        Notes
+                                    </button>
                                     <button className="danger" onClick={() => handleDelete(agent)}>
                                         <Trash2 size={16} />
                                         Delete
@@ -176,6 +182,8 @@ export default function Agents() {
                     onClose={() => setModal(null)}
                 />
             )}
+
+            {notesFor && <NotesModal key={notesFor.id} agent={notesFor} onClose={() => setNotesFor(null)} />}
         </div>
     );
 }

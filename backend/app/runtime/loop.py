@@ -42,15 +42,29 @@ async def execute(tool, arguments):
     return await asyncio.to_thread(tool.function, **arguments)
 
 
+async def refusal(approve, call):
+    """None when the user approved the call, otherwise the reason it must not run."""
+    if approve is None:
+        return f"Error: {call.name} needs the user's approval, which is not available here."
+
+    try:
+        approved = await approve(call.name, call.arguments)
+    except Exception as error:
+        return f"Error: could not ask the user to approve {call.name}: {error}"
+
+    return None if approved else f"Error: the user did not approve this {call.name} call, so it was not run."
+
+
 async def run_loop(
     provider,
     messages,
     tools,
-    max_steps=8,
+    max_steps=25,
     system=None,
     model_timeout=MODEL_TIMEOUT_SECONDS,
     tool_timeout=TOOL_TIMEOUT_SECONDS,
     permissions=None,
+    approve=None,
 ):
     permissions = permissions or Permissions()
     tool_map = {tool.name: tool for tool in tools}
@@ -88,6 +102,8 @@ async def run_loop(
         if not reply.tool_calls:
             return AgentResult(text=reply.message, image=image, steps=steps, trace=trace)
 
+        looked = []
+
         for call in reply.tool_calls:
             tool = tool_map.get(call.name)
             started = time.perf_counter()
@@ -102,13 +118,19 @@ async def run_loop(
             elif problem := check_arguments(tool, call.arguments):
                 result = f"Error: invalid arguments for {call.name}: {problem}"
                 ok = False
+            elif tool.needs_approval and (declined := await refusal(approve, call)):
+                result = declined
+                ok = False
             else:
+                started = time.perf_counter()
                 limit = tool.timeout or tool_timeout
                 try:
                     output = await asyncio.wait_for(execute(tool, call.arguments), limit)
                     if isinstance(output, ToolResult):
                         result = output.text
                         image = output.image or image
+                        if output.look and output.image:
+                            looked.append(output.image)
                     else:
                         result = str(output)
                 except asyncio.TimeoutError:
@@ -121,6 +143,9 @@ async def run_loop(
             trace.append({"kind": "tool", "name": call.name, "seconds": time.perf_counter() - started, "ok": ok})
             steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+
+        if looked:
+            messages.append({"role": "user", "content": "The screenshot you took is attached.", "images": looked})
 
     return AgentResult(
         text="Stopped: the agent reached its step limit.",

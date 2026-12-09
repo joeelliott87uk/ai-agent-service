@@ -23,6 +23,7 @@ class ModelReply:
 class ToolResult:
     text: str
     image: str | None = None
+    look: bool = False  # True when the model itself should see the image, not only the user
 
 
 @dataclass
@@ -32,6 +33,7 @@ class Tool:
     parameters: dict
     function: Callable
     timeout: float | None = None
+    needs_approval: bool = False
 
     def __post_init__(self):
         Draft202012Validator.check_schema(self.parameters)

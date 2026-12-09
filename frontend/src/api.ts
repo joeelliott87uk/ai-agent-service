@@ -41,19 +41,96 @@ export async function getHealth(): Promise<{ status: string }> {
   return response.json();
 }
 
+export type ChatSummary = { id: string; title: string; updated_at: string };
+
+export type SavedMessage = { role: 'user' | 'assistant'; content: string; image: string | null; images: string[] };
+
 export async function getChat(
   message: string,
-  history: { role: string; content: string }[],
-  agentId?: string,
-): Promise<{ text: string; image: string | null }> {
+  agentId: string,
+  conversationId: string | null,
+  images: string[] = [],
+): Promise<{ text: string; image: string | null; conversationId: string }> {
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: message, history: history, agent_id: agentId }),
+    body: JSON.stringify({
+      message,
+      agent_id: agentId,
+      conversation_id: conversationId ?? undefined,
+      images: images.length ? images : undefined,
+    }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
   const data = await response.json();
-  return { text: data.response, image: data.image };
+  return { text: data.response, image: data.image, conversationId: data.conversation_id };
+}
+
+export async function getConversations(agentId: string): Promise<ChatSummary[]> {
+  const response = await fetch(`/api/agents/${agentId}/conversations`);
+  if (!response.ok) throw new Error('Could not load chats');
+  return response.json();
+}
+
+export async function getConversation(id: string): Promise<{ id: string; title: string; messages: SavedMessage[] }> {
+  const response = await fetch(`/api/conversations/${id}`);
+  if (!response.ok) throw new Error('Could not open that chat');
+  return response.json();
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  const response = await fetch(`/api/conversations/${id}`, { method: 'DELETE' });
+  if (!response.ok) throw new Error('Could not delete that chat');
+}
+
+export type Approval = { id: string; tool: string; arguments: Record<string, string | number | boolean> };
+
+export async function getApprovals(agentId: string): Promise<Approval[]> {
+  const response = await fetch(`/api/agents/${agentId}/approvals`);
+  if (!response.ok) throw new Error('Could not check for approvals');
+  return response.json();
+}
+
+export async function decideApproval(id: string, approved: boolean): Promise<void> {
+  const response = await fetch(`/api/approvals/${id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approved }),
+  });
+  if (!response.ok) throw new Error('That request is no longer waiting');
+}
+
+export type Note = { id: number; text: string; source: 'agent' | 'user'; created_at: string };
+
+export async function getNotes(agentId: string): Promise<Note[]> {
+  const response = await fetch(`/api/agents/${agentId}/notes`);
+  if (!response.ok) throw new Error('Could not load notes');
+  return response.json();
+}
+
+export async function addNote(agentId: string, text: string): Promise<Note> {
+  const response = await fetch(`/api/agents/${agentId}/notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not add that note');
+  return response.json();
+}
+
+export async function updateNote(id: number, text: string): Promise<Note> {
+  const response = await fetch(`/api/notes/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save that note');
+  return response.json();
+}
+
+export async function deleteNote(id: number): Promise<void> {
+  const response = await fetch(`/api/notes/${id}`, { method: 'DELETE' });
+  if (!response.ok) throw new Error('Could not delete that note');
 }
 
 export async function getModels(kind?: string): Promise<Model[]> {

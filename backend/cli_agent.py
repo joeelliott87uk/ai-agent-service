@@ -6,6 +6,12 @@ from app.runtime.loop import run_loop
 from app.tools.catalog import build_tools
 
 
+async def ask(tool, arguments):
+    print("  [approval needed]", tool, arguments)
+
+    return input("  Allow? (y/N): ").strip().lower() == "y"
+
+
 async def main():
     provider = OpenAIProvider()
     tools = build_tools(provider)
@@ -18,7 +24,7 @@ async def main():
             break
 
         messages.append({"role": "user", "content": text})
-        result = await run_loop(provider, messages, tools)
+        result = await run_loop(provider, messages, tools, approve=ask)
 
         for step in result.steps:
             print("  [tool]", step["tool"], step["arguments"])

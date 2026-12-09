@@ -4,7 +4,7 @@ import json
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-from app.runtime.capabilities import IMAGE_GENERATION, capabilities_for
+from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
 load_dotenv()
@@ -14,6 +14,7 @@ IMAGE_MODEL = "gpt-image-2.6-flare"
 
 CHAT_PREFIXES = ("gpt-4", "gpt-5", "gpt-6", "o3", "chat-")
 REASONING_PREFIXES = ("gpt-5", "gpt-6", "o3")
+VISION_PREFIXES = ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "o3", "o4")
 
 KINDS = [
     ("embedding", "embedding"),
@@ -41,8 +42,17 @@ def classify(model_id):
     return "other"
 
 
+def provider_capabilities(model_id):
+    capabilities = {IMAGE_GENERATION}
+
+    if model_id.startswith(VISION_PREFIXES):
+        capabilities.update({VISION, WEB_SEARCH})
+
+    return frozenset(capabilities)
+
+
 def to_openai_tools(tools):
-    converted = [
+    return [
         {
             "type": "function",
             "name": tool.name,
@@ -52,14 +62,21 @@ def to_openai_tools(tools):
         }
         for tool in tools
     ]
-    return converted
 
 
 def to_openai_input(messages):
     items = []
 
     for message in messages:
-        if message["role"] == "user":
+        if message["role"] == "user" and message.get("images"):
+            items.append({"role": "user", "content": [
+                {"type": "input_text", "text": message["content"]},
+                *[
+                    {"type": "input_image", "image_url": f"data:image/png;base64,{image}"}
+                    for image in message["images"]
+                ],
+            ]})
+        elif message["role"] == "user":
             items.append({"role": "user", "content": message["content"]})
         elif message["role"] == "assistant":
             if message.get("raw"):
@@ -88,18 +105,20 @@ class OpenAIProvider:
 
     def __init__(self, model=MODEL):
         self.model = model
+        self.capabilities = provider_capabilities(model)
         self.client = AsyncOpenAI()
 
     async def complete(self, messages, tools, system=None):
         options = {}
         if self.model.startswith(REASONING_PREFIXES):
             options["reasoning"] = {"effort": "low"}
+        if tools:
+            options["tools"] = to_openai_tools(tools)
         if system:
             options["instructions"] = system
 
         response = await self.client.responses.create(
             model=self.model,
-            tools=to_openai_tools(tools),
             input=to_openai_input(messages),
             **options,
         )
@@ -116,9 +135,42 @@ class OpenAIProvider:
             raw=list(response.output),
         )
 
+    async def search(self, query):
+        options = {}
+        if self.model.startswith(REASONING_PREFIXES):
+            options["reasoning"] = {"effort": "low"}
+
+        response = await self.client.responses.create(
+            model=self.model,
+            input=query,
+            tools=[{"type": "web_search"}],
+            **options,
+        )
+
+        sources = [
+            (note.title, note.url)
+            for item in response.output
+            if item.type == "message"
+            for part in item.content
+            for note in getattr(part, "annotations", None) or []
+            if note.type == "url_citation"
+        ]
+
+        return response.output_text or "", sources
+
     async def generate_image(self, prompt):
         result = await self.client.images.generate(
             model=IMAGE_MODEL,
+            prompt=prompt,
+            size="1024x1024",
+            quality="low",
+        )
+        return base64.b64decode(result.data[0].b64_json)
+
+    async def edit_image(self, png, prompt):
+        result = await self.client.images.edit(
+            model=IMAGE_MODEL,
+            image=("headshot.png", png, "image/png"),
             prompt=prompt,
             size="1024x1024",
             quality="low",
@@ -135,7 +187,7 @@ class OpenAIProvider:
                 id=model.id,
                 provider="openai",
                 kind=kind,
-                capabilities=capabilities_for(kind, self.capabilities),
+                capabilities=capabilities_for(kind, provider_capabilities(model.id)),
             ))
 
         return models

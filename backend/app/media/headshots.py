@@ -11,8 +11,11 @@ from app.providers.openai_provider import IMAGE_MODEL
 MEDIA_DIR = Path(__file__).resolve().parents[2] / "media"
 HEADSHOT_DIR = MEDIA_DIR / "headshots"
 HEADSHOT_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_IMAGE_DIR = MEDIA_DIR / "chat"
+CHAT_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 URL_PREFIX = "/media/headshots/"
+CHAT_URL_PREFIX = "/media/chat/"
 
 NOUNS = {"female": "woman", "male": "man", "non-binary": "androgynous person"}
 AGES = ["in their twenties", "in their thirties", "in their forties", "in their fifties"]
@@ -107,8 +110,43 @@ async def random_headshot_url(name, description, gender, key):
         return ""
 
 
+def load_portrait(url):
+    if not url or not url.startswith(URL_PREFIX):
+        return None
+
+    name = url.removeprefix(URL_PREFIX)
+    path = HEADSHOT_DIR / name
+
+    if Path(name).name != name or not path.is_file():
+        return None
+
+    return base64.b64encode(path.read_bytes()).decode()
+
+
 def remove_headshot_file(url):
     if not url or not url.startswith(URL_PREFIX):
         return
 
     (HEADSHOT_DIR / Path(url).name).unlink(missing_ok=True)
+
+
+def save_chat_image(encoded):
+    name = f"{uuid.uuid4()}.png"
+    (CHAT_IMAGE_DIR / name).write_bytes(base64.b64decode(encoded))
+    return CHAT_URL_PREFIX + name
+
+
+def chat_image_urls(messages):
+    urls = []
+
+    for message in messages:
+        urls.append(message.image)
+        urls.extend(attachment.url for attachment in message.attachments)
+
+    return urls
+
+
+def remove_chat_images(urls):
+    for url in urls:
+        if url and url.startswith(CHAT_URL_PREFIX):
+            (CHAT_IMAGE_DIR / Path(url).name).unlink(missing_ok=True)

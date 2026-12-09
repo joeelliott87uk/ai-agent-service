@@ -1,0 +1,152 @@
+import asyncio
+import os
+import subprocess
+import threading
+import uuid
+
+from app.runtime.types import Tool
+from app.tools import file_tools
+
+DEFAULT_IMAGE = "python:3.12-slim"
+RUN_TIMEOUT_SECONDS = 60
+PULL_TIMEOUT_SECONDS = 300
+MAX_CAPTURE_BYTES = 1_000_000
+MAX_OUTPUT_CHARS = 20_000
+MAX_COMMAND_CHARS = 10_000
+DOCKER_FAILED = 125
+NO_DOCKER = "Docker is not installed or not running. Start Docker Desktop and try again."
+
+
+def image_name():
+    return os.environ.get("SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
+
+
+def sandbox_args(command, network, workspace, name, image):
+    """Everything the container is allowed to have. Nothing from the host is shared except the workspace folder."""
+    return [
+        "run", "--rm", "--name", name,
+        "--network", "bridge" if network else "none",
+        "--memory", "512m", "--memory-swap", "512m", "--cpus", "1", "--pids-limit", "256",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--read-only", "--tmpfs", "/tmp:rw,size=256m",
+        "--user", "1000:1000", "-e", "HOME=/tmp",
+        "--mount", f"type=bind,source={workspace},target=/workspace",
+        "-w", "/workspace",
+        image, "sh", "-c", command,
+    ]
+
+
+def run_docker(args, timeout, name=None, limit=MAX_CAPTURE_BYTES):
+    """Runs the docker command. Returns (exit code, output text, why it was stopped or None)."""
+    try:
+        process = subprocess.Popen(["docker", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise RuntimeError(NO_DOCKER)
+
+    chunks = []
+    state = {"size": 0, "flooded": False}
+    finished = threading.Event()
+
+    def collect():
+        for chunk in iter(lambda: process.stdout.read1(65536), b""):
+            if state["size"] < limit:
+                chunks.append(chunk[: limit - state["size"]])
+                state["size"] += len(chunks[-1])
+            else:
+                state["flooded"] = True
+                break
+
+        finished.set()
+
+    reader = threading.Thread(target=collect, daemon=True)
+    reader.start()
+    finished.wait(timeout)
+
+    why = "output" if state["flooded"] else None if finished.is_set() else "time"
+
+    if why:
+        if name:
+            subprocess.run(["docker", "kill", name], capture_output=True)
+
+        process.kill()
+
+    process.wait()
+    reader.join(2)
+
+    return process.returncode, b"".join(chunks).decode("utf-8", errors="replace"), why
+
+
+def shorten(text):
+    text = text.strip()
+
+    if len(text) <= MAX_OUTPUT_CHARS:
+        return text
+
+    half = MAX_OUTPUT_CHARS // 2
+
+    return f"{text[:half]}\n[... {len(text) - MAX_OUTPUT_CHARS} characters cut ...]\n{text[-half:]}"
+
+
+def ensure_image(image, runner):
+    code, _, _ = runner(["image", "inspect", image], 30)
+
+    if code == 0:
+        return
+
+    code, output, _ = runner(["pull", image], PULL_TIMEOUT_SECONDS)
+
+    if code != 0:
+        raise RuntimeError(f"Docker could not download the sandbox image {image}: {shorten(output)[:500]}")
+
+
+async def run_command(command, network=False, runner=run_docker):
+    command = command or ""
+
+    if not command.strip():
+        raise ValueError("Give a command to run.")
+
+    if len(command) > MAX_COMMAND_CHARS:
+        raise ValueError(f"The command is too long: the limit is {MAX_COMMAND_CHARS} characters.")
+
+    image = image_name()
+    workspace = file_tools.WORKSPACE.resolve()
+    name = f"agent-sandbox-{uuid.uuid4().hex[:12]}"
+
+    await asyncio.to_thread(ensure_image, image, runner)
+    code, output, why = await asyncio.to_thread(
+        runner, sandbox_args(command, bool(network), workspace, name, image), RUN_TIMEOUT_SECONDS, name,
+    )
+
+    if why == "time":
+        return f"Stopped: the command ran for more than {RUN_TIMEOUT_SECONDS} seconds and was killed.\nOutput so far:\n{shorten(output)}"
+
+    if why == "output":
+        return f"Stopped: the command printed too much and was killed.\nStart of the output:\n{shorten(output)}"
+
+    if code == DOCKER_FAILED:
+        raise RuntimeError(f"Docker could not start the sandbox: {shorten(output)[:500]}")
+
+    return f"Exit code {code}.\n{shorten(output) or '(no output)'}"
+
+
+def run_command_tool(function=run_command):
+    return Tool(
+        name="run_command",
+        description=(
+            "Run a shell command in a throwaway Linux sandbox (Python 3.12 is installed). "
+            "Your workspace folder is the working directory, so files you wrote with write_file are there and files the command creates stay there. "
+            "There is no internet unless you set network to true. The command stops after 60 seconds. The user is asked to approve every run."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The shell command to run, for example: python script.py"},
+                "network": {"type": "boolean", "description": "True only if the command needs the internet, for example to install a package. False otherwise."},
+            },
+            "required": ["command", "network"],
+            "additionalProperties": False,
+        },
+        function=function,
+        timeout=PULL_TIMEOUT_SECONDS + RUN_TIMEOUT_SECONDS + 60,
+        needs_approval=True,
+    )

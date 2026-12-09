@@ -2,11 +2,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.chat import MAX_HISTORY_MESSAGES, MAX_MESSAGE_CHARS
+from app.media import headshots
 from app.persistence.database import get_session
 from app.persistence.models import Agent
 from app.providers import registry
 from app.providers.fake_provider import FakeProvider
 from app.runtime import agents
+from app.runtime.capabilities import VISION
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 from main import app
 
@@ -93,14 +95,14 @@ def fake_agent_provider(session, monkeypatch):
     registry.clear_cache()
 
 
-def save_agent(session, model_id="fake-chat", **extra):
+def save_agent(session, model_id="fake-chat", headshot="", **extra):
     agent = Agent(
         name="Atlas",
         description="",
         gender="female",
         model_id=model_id,
         voice_id=None,
-        headshot="",
+        headshot=headshot,
         system_prompt="Be precise.",
         **extra,
     )
@@ -116,7 +118,9 @@ def test_chat_with_an_agent_uses_its_model_and_system_prompt(fake_agent_provider
 
     assert response.status_code == 200
     assert response.json()["response"] == "Hello from Atlas"
-    assert fake_agent_provider.systems == ["Be precise."]
+    assert len(fake_agent_provider.systems) == 1
+    assert fake_agent_provider.systems[0].startswith("Your name is Atlas. Your persona is a woman (she/her)")
+    assert fake_agent_provider.systems[0].endswith("Be precise.")
 
 
 def test_chat_with_an_unknown_agent_is_404(fake_agent_provider):
@@ -146,7 +150,7 @@ def test_an_agent_with_the_default_tools_is_shown_the_ones_its_model_supports(fa
 
     TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
 
-    assert fake_agent_provider.tool_names == [["read_file"]]
+    assert fake_agent_provider.tool_names == [["read_file", "write_file", "web_fetch", "remember", "recall", "github_read", "github_issues", "open_pull_request", "run_command"]]
 
 
 def test_a_tool_call_the_agent_is_not_allowed_to_make_is_denied(fake_agent_provider, session):
@@ -161,3 +165,99 @@ def test_a_tool_call_the_agent_is_not_allowed_to_make_is_denied(fake_agent_provi
     assert response.json()["steps"][0]["result"] == "Error: permission denied: the read_file tool is not enabled for this agent"
     assert response.json()["response"] == "I am not allowed to read files"
 
+
+@pytest.fixture
+def seeing_agent(fake_agent_provider, session, tmp_path, monkeypatch):
+    monkeypatch.setattr(headshots, "HEADSHOT_DIR", tmp_path)
+    (tmp_path / "me.png").write_bytes(b"fake-png-bytes")
+    fake_agent_provider.capabilities = frozenset({VISION})
+    fake_agent_provider.replies = [
+        ModelReply(message="A woman with red curly hair."),
+        ModelReply(message="First answer"),
+        ModelReply(message="Second answer"),
+    ]
+    return save_agent(session, headshot="/media/headshots/me.png")
+
+
+def chat(agent, message="hi"):
+    return TestClient(app).post("/chat", json={"message": message, "agent_id": str(agent.id)})
+
+
+def test_the_first_chat_looks_at_the_headshot_once_and_remembers_what_it_sees(seeing_agent, fake_agent_provider):
+    response = chat(seeing_agent)
+
+    describe_call, chat_call = fake_agent_provider.calls
+    assert describe_call[0]["images"] == ["ZmFrZS1wbmctYnl0ZXM="]
+    assert all("images" not in message for message in chat_call)
+    assert "This is what you look like: A woman with red curly hair." in fake_agent_provider.systems[1]
+    assert seeing_agent.appearance == "A woman with red curly hair."
+    assert response.json()["response"] == "First answer"
+
+
+def test_later_chats_reuse_the_stored_description_and_never_send_the_image_again(seeing_agent, fake_agent_provider):
+    chat(seeing_agent)
+    fake_agent_provider.replies = [ModelReply(message="Second answer")]
+
+    chat(seeing_agent)
+
+    assert len(fake_agent_provider.calls) == 3
+    assert all("images" not in message for message in fake_agent_provider.calls[2])
+    assert "A woman with red curly hair." in fake_agent_provider.systems[2]
+
+
+def test_a_model_that_cannot_see_is_never_asked_to_describe_the_headshot(seeing_agent, fake_agent_provider):
+    fake_agent_provider.capabilities = frozenset()
+    fake_agent_provider.replies = [ModelReply(message="Plain answer")]
+
+    response = chat(seeing_agent)
+
+    assert len(fake_agent_provider.calls) == 1
+    assert "what you look like" not in fake_agent_provider.systems[0]
+    assert response.json()["response"] == "Plain answer"
+
+
+def test_a_failed_description_does_not_break_the_chat_and_is_retried_next_time(seeing_agent, fake_agent_provider):
+    original = fake_agent_provider.complete
+    attempts = []
+
+    async def flaky(messages, tools, system=None):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("vision is down")
+        return await original(messages, tools, system)
+
+    fake_agent_provider.complete = flaky
+    fake_agent_provider.replies = [ModelReply(message="Answer without a description")]
+
+    response = chat(seeing_agent)
+
+    assert response.status_code == 200
+    assert response.json()["response"] == "Answer without a description"
+    assert seeing_agent.appearance is None
+
+
+def test_changing_the_headshot_throws_away_the_old_description(seeing_agent, fake_agent_provider, session):
+    chat(seeing_agent)
+    assert seeing_agent.appearance
+
+    body = {
+        "name": "Atlas", "description": "", "gender": "female", "model_id": "fake-chat",
+        "system_prompt": "Be precise.", "headshot": "/media/headshots/new.png",
+    }
+    TestClient(app).put(f"/agents/{seeing_agent.id}", json=body)
+    session.refresh(seeing_agent)
+
+    assert seeing_agent.appearance is None
+
+
+def test_saving_an_agent_with_the_same_headshot_keeps_its_description(seeing_agent, fake_agent_provider, session):
+    chat(seeing_agent)
+
+    body = {
+        "name": "Atlas", "description": "Updated", "gender": "female", "model_id": "fake-chat",
+        "system_prompt": "Be precise.", "headshot": "/media/headshots/me.png",
+    }
+    TestClient(app).put(f"/agents/{seeing_agent.id}", json=body)
+    session.refresh(seeing_agent)
+
+    assert seeing_agent.appearance == "A woman with red curly hair."

@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Home from './Home';
 import * as api from '../api';
-import type { Agent } from '../api';
+import type { Agent, Model } from '../api';
 
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
   getAgents: vi.fn(),
+  getApprovals: vi.fn(),
+  decideApproval: vi.fn(),
   getChat: vi.fn(),
+  getModels: vi.fn(),
+  getConversations: vi.fn(),
+  getConversation: vi.fn(),
+  deleteConversation: vi.fn(),
 }));
 
 function agent(id: string, name: string): Agent {
@@ -19,8 +25,17 @@ function agent(id: string, name: string): Agent {
   };
 }
 
+function model(capabilities: string[]): Model {
+  return { id: 'm', provider: 'p', kind: 'chat', capabilities };
+}
+
+function picture(name = 'shot.png', type = 'image/png') {
+  return new File(['pixels'], name, { type });
+}
+
 const luna = agent('1', 'Luna');
 const miles = agent('2', 'Miles');
+const saved = { id: 'c-9', title: 'Trip planning', updated_at: '2026-12-01T10:00:00+00:00' };
 
 function renderHome(path = '/') {
   render(<MemoryRouter initialEntries={[path]}><Home /></MemoryRouter>);
@@ -33,6 +48,9 @@ async function send(user: ReturnType<typeof userEvent.setup>, name: string, text
 
 beforeEach(() => {
   vi.mocked(api.getAgents).mockResolvedValue([luna, miles]);
+  vi.mocked(api.getConversations).mockResolvedValue([]);
+  vi.mocked(api.getApprovals).mockResolvedValue([]);
+  vi.mocked(api.getModels).mockResolvedValue([model(['tool_use', 'vision'])]);
 });
 
 describe('Home', () => {
@@ -43,20 +61,35 @@ describe('Home', () => {
   });
 
   it('sends a message to the agent and renders the reply as markdown', async () => {
-    vi.mocked(api.getChat).mockResolvedValue({ text: 'This is **bold**', image: null });
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'This is **bold**', image: null, conversationId: 'c-1' });
     const user = userEvent.setup();
     renderHome();
 
     await send(user, 'Luna', 'hello');
 
     expect(await screen.findByText('bold')).toContainHTML('<strong>bold</strong>');
-    expect(api.getChat).toHaveBeenCalledWith('hello', [], '1');
+    expect(api.getChat).toHaveBeenCalledWith('hello', '1', null, []);
   });
 
-  it('does not send a failed exchange back to the model', async () => {
+  it('continues the same conversation on the next message', async () => {
+    vi.mocked(api.getChat)
+      .mockResolvedValueOnce({ text: 'First', image: null, conversationId: 'c-1' })
+      .mockResolvedValueOnce({ text: 'Second', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'one');
+    await screen.findByText('First');
+    await send(user, 'Luna', 'two');
+    await screen.findByText('Second');
+
+    expect(vi.mocked(api.getChat).mock.calls[1]).toEqual(['two', '1', 'c-1', []]);
+  });
+
+  it('does not start a conversation when the first exchange fails', async () => {
     vi.mocked(api.getChat)
       .mockRejectedValueOnce(new Error('That message is too long to send.'))
-      .mockResolvedValueOnce({ text: 'Fine', image: null });
+      .mockResolvedValueOnce({ text: 'Fine', image: null, conversationId: 'c-1' });
     const user = userEvent.setup();
     renderHome();
 
@@ -66,6 +99,322 @@ describe('Home', () => {
     await send(user, 'Luna', 'a normal message');
     await screen.findByText('Fine');
 
-    expect(vi.mocked(api.getChat).mock.calls[1]).toEqual(['a normal message', [], '1']);
+    expect(vi.mocked(api.getChat).mock.calls[1]).toEqual(['a normal message', '1', null, []]);
+  });
+
+  it('shows a generated image from its saved link', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Here', image: '/media/chat/a.png', conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'draw');
+
+    expect(await screen.findByAltText('Generated')).toHaveAttribute('src', '/api/media/chat/a.png');
+  });
+});
+
+describe('saved chats', () => {
+  it('lists the agent’s saved chats and reopens one with its messages', async () => {
+    vi.mocked(api.getConversations).mockResolvedValue([saved]);
+    vi.mocked(api.getConversation).mockResolvedValue({
+      id: 'c-9', title: 'Trip planning',
+      messages: [
+        { role: 'user', content: 'Where should we go?', image: null, images: [] },
+        { role: 'assistant', content: 'Lisbon', image: null, images: [] },
+      ],
+    });
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Chats/ }));
+    await user.click(await screen.findByText('Trip planning'));
+
+    expect(await screen.findByText('Where should we go?')).toBeInTheDocument();
+    expect(screen.getByText('Lisbon')).toBeInTheDocument();
+    expect(api.getConversations).toHaveBeenCalledWith('1');
+  });
+
+  it('keeps writing into a reopened chat', async () => {
+    vi.mocked(api.getConversations).mockResolvedValue([saved]);
+    vi.mocked(api.getConversation).mockResolvedValue({
+      id: 'c-9', title: 'Trip planning', messages: [{ role: 'user', content: 'Where?', image: null, images: [] }],
+    });
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Porto', image: null, conversationId: 'c-9' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Chats/ }));
+    await user.click(await screen.findByText('Trip planning'));
+    await screen.findByText('Where?');
+    await send(user, 'Luna', 'and then?');
+    await screen.findByText('Porto');
+
+    expect(api.getChat).toHaveBeenCalledWith('and then?', '1', 'c-9', []);
+  });
+
+  it('starts a fresh conversation from New chat', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Hi back', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'hello');
+    await screen.findByText('Hi back');
+    await user.click(screen.getByRole('button', { name: /Chats/ }));
+    await user.click(screen.getByText('New chat'));
+
+    expect(screen.queryByText('Hi back')).not.toBeInTheDocument();
+    await send(user, 'Luna', 'second chat');
+    await vi.waitFor(() => expect(api.getChat).toHaveBeenLastCalledWith('second chat', '1', null, []));
+  });
+
+  it('deletes a chat after confirming', async () => {
+    vi.mocked(api.getConversations).mockResolvedValue([saved]);
+    vi.mocked(api.deleteConversation).mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Chats/ }));
+    const row = (await screen.findByText('Trip planning')).closest('.pickerOption') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Delete Trip planning' }));
+
+    expect(api.deleteConversation).toHaveBeenCalledWith('c-9');
+    expect(screen.queryByText('Trip planning')).not.toBeInTheDocument();
+  });
+
+  it('keeps a chat when the delete is not confirmed', async () => {
+    vi.mocked(api.getConversations).mockResolvedValue([saved]);
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Chats/ }));
+    await user.click(await screen.findByRole('button', { name: 'Delete Trip planning' }));
+
+    expect(api.deleteConversation).not.toHaveBeenCalled();
+    expect(screen.getByText('Trip planning')).toBeInTheDocument();
+  });
+});
+
+
+describe('images in chat', () => {
+  async function chooseFile(user: ReturnType<typeof userEvent.setup>, file: File) {
+    await screen.findByPlaceholderText('Message Luna...');
+    await user.upload(screen.getByTestId('file-input'), file);
+  }
+
+  it('attaches a picked image as a thumbnail that can be removed', async () => {
+    const user = userEvent.setup();
+    renderHome();
+
+    await chooseFile(user, picture());
+    expect(await screen.findByAltText('Attachment preview')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove image' }));
+    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+  });
+
+  it('sends the pictures with the message and shows them in the chat', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'A cat', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await chooseFile(user, picture());
+    await screen.findByAltText('Attachment preview');
+    await user.type(screen.getByPlaceholderText('Message Luna...'), 'what is this?');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('A cat')).toBeInTheDocument();
+    const [text, agentId, conversationId, sent] = vi.mocked(api.getChat).mock.calls[0];
+    const images = sent ?? [];
+    expect([text, agentId, conversationId]).toEqual(['what is this?', '1', null]);
+    expect(images).toHaveLength(1);
+    expect(images[0]).not.toContain('data:');
+    expect(screen.getByAltText('Attached')).toBeInTheDocument();
+    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+  });
+
+  it('can send a picture with no words', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Looks nice', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await chooseFile(user, picture());
+    await screen.findByAltText('Attachment preview');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Looks nice')).toBeInTheDocument();
+    expect(vi.mocked(api.getChat).mock.calls[0][0]).toBe('');
+  });
+
+  it('attaches an image pasted into the message box', async () => {
+    renderHome();
+    const box = await screen.findByPlaceholderText('Message Luna...');
+
+    fireEvent.paste(box, { clipboardData: { files: [picture('pasted.png')] } });
+
+    expect(await screen.findByAltText('Attachment preview')).toBeInTheDocument();
+  });
+
+  it('leaves pasted text alone', async () => {
+    renderHome();
+    const box = await screen.findByPlaceholderText('Message Luna...');
+
+    fireEvent.paste(box, { clipboardData: { files: [] } });
+
+    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+  });
+
+  it('attaches an image dropped on the chat and shows the drop zone while dragging', async () => {
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+    const chat = screen.getByTestId('chat');
+
+    fireEvent.dragOver(chat, { dataTransfer: { types: ['Files'], files: [] } });
+    expect(screen.getByText('Drop to attach')).toBeInTheDocument();
+
+    fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [picture('dropped.png')] } });
+
+    expect(await screen.findByAltText('Attachment preview')).toBeInTheDocument();
+    expect(screen.queryByText('Drop to attach')).not.toBeInTheDocument();
+  });
+
+  it('refuses files that are not supported images', async () => {
+    renderHome();
+    const box = await screen.findByPlaceholderText('Message Luna...');
+
+    fireEvent.paste(box, { clipboardData: { files: [picture('notes.png', 'image/bmp')] } });
+    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+
+    fireEvent.drop(screen.getByTestId('chat'), {
+      dataTransfer: { types: ['Files'], files: [picture('notes.pdf', 'application/pdf')] },
+    });
+    expect(await screen.findByText('Images must be PNG, JPEG, WebP or GIF.')).toBeInTheDocument();
+  });
+
+  it('allows at most four images', async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    await user.upload(screen.getByTestId('file-input'), [1, 2, 3, 4, 5].map(n => picture(`${n}.png`)));
+
+    expect(await screen.findAllByAltText('Attachment preview')).toHaveLength(4);
+    expect(screen.getByText('You can attach up to 4 images.')).toBeInTheDocument();
+  });
+
+  it('explains when the model cannot look at images', async () => {
+    vi.mocked(api.getModels).mockResolvedValue([model(['tool_use'])]);
+    const user = userEvent.setup();
+    renderHome();
+
+    await screen.findByPlaceholderText('Message Luna...');
+    await vi.waitFor(() => expect(api.getModels).toHaveBeenCalled());
+    await user.upload(screen.getByTestId('file-input'), picture());
+
+    expect(await screen.findByText(/cannot look at images/)).toBeInTheDocument();
+    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+  });
+
+  it('opens a picture full size and closes it again', async () => {
+    vi.mocked(api.getConversations).mockResolvedValue([saved]);
+    vi.mocked(api.getConversation).mockResolvedValue({
+      id: 'c-9', title: 'Trip planning',
+      messages: [{ role: 'user', content: 'Look', image: null, images: ['/media/chat/a.png'] }],
+    });
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Chats/ }));
+    await user.click(await screen.findByText('Trip planning'));
+    await user.click(await screen.findByRole('button', { name: 'View image' }));
+
+    expect(screen.getByAltText('Full size')).toHaveAttribute('src', '/api/media/chat/a.png');
+
+    await user.click(screen.getByRole('button', { name: 'Close image' }));
+    expect(screen.queryByAltText('Full size')).not.toBeInTheDocument();
+  });
+});
+
+
+describe('approvals', () => {
+  const writeRequest = {
+    id: 'a-1',
+    tool: 'write_file',
+    arguments: { path: 'plan.txt', content: 'step one', overwrite: true },
+  };
+
+  function waitingReply() {
+    let finish: (reply: { text: string; image: null; conversationId: string }) => void = () => {};
+    vi.mocked(api.getChat).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    return (text: string) => finish({ text, image: null, conversationId: 'c-1' });
+  }
+
+  it('asks before the agent writes a file and shows exactly what it will write', async () => {
+    vi.mocked(api.getApprovals).mockResolvedValue([writeRequest]);
+    waitingReply();
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'write it');
+
+    expect(await screen.findByText('Luna wants to write a file')).toBeInTheDocument();
+    expect(screen.getByText('plan.txt')).toBeInTheDocument();
+    expect(screen.getByText('step one')).toBeInTheDocument();
+    expect(screen.getByText('This replaces the file if it already exists.')).toBeInTheDocument();
+    expect(api.getApprovals).toHaveBeenCalledWith('1');
+  });
+
+  it('sends the answer and takes the card away when approved', async () => {
+    vi.mocked(api.getApprovals).mockResolvedValue([writeRequest]);
+    vi.mocked(api.decideApproval).mockResolvedValue(undefined);
+    const reply = waitingReply();
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'write it');
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+
+    expect(api.decideApproval).toHaveBeenCalledWith('a-1', true);
+    expect(screen.queryByText('Luna wants to write a file')).not.toBeInTheDocument();
+
+    reply('Written');
+    expect(await screen.findByText('Written')).toBeInTheDocument();
+  });
+
+  it('sends a no when denied', async () => {
+    vi.mocked(api.getApprovals).mockResolvedValue([writeRequest]);
+    vi.mocked(api.decideApproval).mockResolvedValue(undefined);
+    waitingReply();
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'write it');
+    await user.click(await screen.findByRole('button', { name: 'Deny' }));
+
+    expect(api.decideApproval).toHaveBeenCalledWith('a-1', false);
+    expect(screen.queryByText('Luna wants to write a file')).not.toBeInTheDocument();
+  });
+
+  it('does not bring a card back that was already answered', async () => {
+    vi.mocked(api.getApprovals).mockResolvedValue([writeRequest]);
+    vi.mocked(api.decideApproval).mockResolvedValue(undefined);
+    waitingReply();
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'write it');
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    const checks = vi.mocked(api.getApprovals).mock.calls.length;
+    await vi.waitFor(() => expect(vi.mocked(api.getApprovals).mock.calls.length).toBeGreaterThan(checks), { timeout: 3000 });
+
+    expect(screen.queryByText('Luna wants to write a file')).not.toBeInTheDocument();
+  });
+
+  it('does not look for approvals when nothing is being sent', async () => {
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(api.getApprovals).not.toHaveBeenCalled();
   });
 });

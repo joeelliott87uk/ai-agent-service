@@ -2,8 +2,9 @@ import asyncio
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 
-from app.runtime.capabilities import IMAGE_GENERATION, capabilities_for
+from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
 load_dotenv()
@@ -68,7 +69,13 @@ def to_gemini_input(messages):
         if message["role"] == "user":
             steps.append({
                 "type": "user_input",
-                "content": [{"type": "text", "text": message["content"]}],
+                "content": [
+                    {"type": "text", "text": message["content"]},
+                    *[
+                        {"type": "image", "data": image, "mime_type": "image/png"}
+                        for image in message.get("images") or []
+                    ],
+                ],
             })
         elif message["role"] == "assistant":
             for call in message.get("tool_calls") or []:
@@ -92,6 +99,15 @@ def to_gemini_input(messages):
     return steps
 
 
+def provider_capabilities(model_id):
+    capabilities = {IMAGE_GENERATION}
+
+    if model_id.startswith("gemini-"):
+        capabilities.update({VISION, WEB_SEARCH})
+
+    return frozenset(capabilities)
+
+
 def first_image(response):
     for part in response.parts or []:
         if part.inline_data and part.inline_data.data:
@@ -100,11 +116,25 @@ def first_image(response):
     raise RuntimeError("Google did not return an image")
 
 
+def grounded_sources(response):
+    sources = []
+
+    for candidate in response.candidates or []:
+        metadata = candidate.grounding_metadata
+
+        for chunk in (metadata.grounding_chunks if metadata else None) or []:
+            if chunk.web and chunk.web.uri:
+                sources.append((chunk.web.title, chunk.web.uri))
+
+    return sources
+
+
 class GoogleProvider:
     capabilities = frozenset({IMAGE_GENERATION})
 
     def __init__(self, model=MODEL):
         self.model = model
+        self.capabilities = provider_capabilities(model)
         self.client = genai.Client()
 
     async def complete(self, messages, tools, system=None):
@@ -144,7 +174,7 @@ class GoogleProvider:
                 id=model_id,
                 provider="google",
                 kind=kind,
-                capabilities=capabilities_for(kind, self.capabilities),
+                capabilities=capabilities_for(kind, provider_capabilities(model_id)),
             ))
 
         return models
@@ -155,3 +185,18 @@ class GoogleProvider:
             contents=[prompt],
         )
         return first_image(response)
+
+    async def edit_image(self, png, prompt):
+        response = await self.client.aio.models.generate_content(
+            model=IMAGE_MODEL,
+            contents=[types.Part.from_bytes(data=png, mime_type="image/png"), prompt],
+        )
+        return first_image(response)
+
+    async def search(self, query):
+        response = await self.client.aio.models.generate_content(
+            model=self.model,
+            contents=query,
+            config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
+        )
+        return response.text or "", grounded_sources(response)

@@ -157,7 +157,7 @@ def test_deleting_an_agent_removes_its_headshot_file(client, tmp_path):
 def test_a_new_agent_gets_every_tool_by_default(client):
     created = client.post("/agents", json=agent_body()).json()
 
-    assert created["tools"] == ["read_file", "generate_image"]
+    assert created["tools"] == ["read_file", "write_file", "web_fetch", "web_search", "generate_image", "remember", "recall", "github_read", "github_issues", "open_pull_request", "screenshot", "run_command"]
 
 
 def test_an_agent_can_be_limited_to_some_tools(client):
@@ -199,6 +199,15 @@ def test_the_tools_endpoint_lists_what_an_agent_can_be_given(client):
 
     assert [(tool["name"], tool["requires"]) for tool in response.json()] == [
         ("read_file", "tool_use"),
+        ("write_file", "tool_use"),
+        ("web_fetch", "tool_use"),
+        ("web_search", "web_search"),
         ("generate_image", "image_generation"),
+        ("remember", "tool_use"),
+        ("recall", "tool_use"),
+        ("github_read", "tool_use"),
+        ("github_issues", "tool_use"),
+        ("open_pull_request", "tool_use"),
+        ("screenshot", "vision"),
+        ("run_command", "tool_use"),
     ]
-

@@ -5,18 +5,63 @@ from app.runtime.loop import run_loop
 from app.runtime.permissions import Permissions
 from app.tools.catalog import build_tools
 
+PERSONAS = {
+    "female": "a woman (she/her)",
+    "male": "a man (he/him)",
+    "non-binary": "non-binary (they/them)",
+}
+
+DESCRIBE_PROMPT = (
+    "This is the profile picture of a character. Describe how they look in two or three plain sentences "
+    "(apparent age, hair, expression, clothing, background), written as a character profile. "
+    "Do not mention that it is a picture or a photo."
+)
+
 
 @lru_cache
 def default_provider():
     return OpenAIProvider()
 
 
-async def run_agent(message, history=None, provider=None, system=None, allowed_tools=None):
+def with_identity(system_prompt, name, gender, appearance=None):
+    persona = PERSONAS.get(gender)
+
+    if persona is None:
+        return system_prompt
+
+    lines = [
+        f"Your name is {name}. Your persona is {persona}, "
+        "so use those pronouns for yourself and stay consistent if you are asked."
+    ]
+
+    if appearance:
+        lines.append(f"This is what you look like: {appearance}")
+
+    return "\n".join(lines) + f"\n\n{system_prompt}"
+
+
+def with_notes(system_prompt, notes):
+    return f"{system_prompt}\n\n{notes}" if notes else system_prompt
+
+
+async def describe_appearance(provider, portrait):
+    messages = [{"role": "user", "content": DESCRIBE_PROMPT, "images": [portrait]}]
+    reply = await provider.complete(messages, [])
+
+    return (reply.message or "").strip() or None
+
+
+async def run_agent(
+    message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
+    approve=None,
+):
     provider = provider or default_provider()
 
     messages = list(history or [])
-    messages.append({"role": "user", "content": message})
+    messages.append({"role": "user", "content": message, **({"images": images} if images else {})})
 
     permissions = Permissions(None if allowed_tools is None else frozenset(allowed_tools))
 
-    return await run_loop(provider, messages, build_tools(provider), system=system, permissions=permissions)
+    tools = build_tools(provider, notebook, portrait)
+
+    return await run_loop(provider, messages, tools, system=system, permissions=permissions, approve=approve)

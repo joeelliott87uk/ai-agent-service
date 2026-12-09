@@ -1,19 +1,29 @@
+import logging
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from app.media.headshots import load_portrait, save_chat_image
+from app.media.images import MAX_IMAGE_CHARS, MAX_IMAGES, prepare_image
 from app.persistence.database import get_session
-from app.persistence.models import Agent
+from app.persistence.models import Agent, Attachment, Conversation, Message, now
+from app.persistence.notebook import Notebook
 from app.providers.registry import get_provider
-from app.runtime.agents import run_agent
+from app.runtime.agents import describe_appearance, run_agent, with_identity, with_notes
+from app.runtime.approvals import approvals
+from app.runtime.capabilities import VISION, capabilities_for
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 MAX_MESSAGE_CHARS = 100_000
 MAX_HISTORY_MESSAGES = 100
+MAX_HISTORY_CHARS = 24_000
+TITLE_CHARS = 60
+IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
 
 
 class HistoryMessage(BaseModel):
@@ -24,32 +34,134 @@ class HistoryMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    message: str = Field(max_length=MAX_MESSAGE_CHARS)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
     agent_id: uuid.UUID | None = None
+    conversation_id: uuid.UUID | None = None
+    images: list[Annotated[str, Field(max_length=MAX_IMAGE_CHARS)]] = Field(default_factory=list, max_length=MAX_IMAGES)
+
+    @model_validator(mode="after")
+    def needs_something_to_say(self):
+        if not self.message and not self.images:
+            raise ValueError("message must not be empty")
+
+        return self
+
+
+def recent_history(messages):
+    """The newest stored messages that fit the budget, so a long chat never costs more than a fixed amount."""
+    kept = []
+    used = 0
+
+    for message in reversed(messages):
+        if not message.content:
+            continue
+
+        used += len(message.content)
+        if used > MAX_HISTORY_CHARS or len(kept) >= MAX_HISTORY_MESSAGES:
+            break
+
+        kept.append({"role": message.role, "content": message.content})
+
+    kept.reverse()
+
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+
+    return kept
+
+
+def title_for(text):
+    line = " ".join(text.split())
+
+    return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
+
+
+async def appearance_of(agent, provider, session):
+    if agent.appearance:
+        return agent.appearance
+
+    portrait = load_portrait(agent.headshot)
+
+    if not portrait or VISION not in capabilities_for("chat", getattr(provider, "capabilities", ())):
+        return None
+
+    try:
+        agent.appearance = await describe_appearance(provider, portrait)
+        session.commit()
+    except Exception as error:
+        log.warning("Could not describe %s's headshot: %s", agent.name, error)
+        session.rollback()
+
+    return agent.appearance
 
 
 @router.post("/chat")
 async def chat(request: ChatRequest, session: Session = Depends(get_session)):
-    provider = None
-    system = None
-    allowed_tools = None
+    if not request.agent_id:
+        if request.images:
+            raise HTTPException(status_code=422, detail="images are only for agent chats")
 
-    if request.agent_id:
-        agent = session.get(Agent, request.agent_id)
+        history = [message.model_dump() for message in request.history]
+        result = await run_agent(request.message, history)
 
-        if agent is None:
-            raise HTTPException(status_code=404, detail="Agent not found")
+        return {"response": result.text or "", "image": result.image, "steps": result.steps}
+
+    if request.history:
+        raise HTTPException(status_code=422, detail="history is only for chats without an agent")
+
+    agent = session.get(Agent, request.agent_id)
+
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    conversation = None
+    if request.conversation_id:
+        conversation = session.get(Conversation, request.conversation_id)
+
+        if conversation is None or conversation.agent_id != agent.id:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    try:
+        provider = await get_provider(agent.model_id)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    images = []
+    if request.images:
+        if VISION not in capabilities_for("chat", getattr(provider, "capabilities", ())):
+            raise HTTPException(status_code=422, detail=f"{agent.model_id} cannot look at images")
 
         try:
-            provider = await get_provider(agent.model_id)
+            images = [prepare_image(image) for image in request.images]
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error))
 
-        system = agent.system_prompt
-        allowed_tools = agent.tools
+    text = request.message if request.message.strip() else IMAGE_ONLY_MESSAGE
+    appearance = await appearance_of(agent, provider, session)
+    notebook = Notebook(session, agent.id)
+    system = with_notes(with_identity(agent.system_prompt, agent.name, agent.gender, appearance), notebook.prompt_block())
+    history = recent_history(conversation.messages) if conversation else []
+    result = await run_agent(
+        text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
+        approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
+    )
 
-    history = [message.model_dump() for message in request.history]
-    result = await run_agent(request.message, history, provider, system, allowed_tools)
+    image = save_chat_image(result.image) if result.image else None
 
-    return {"response": result.text or "", "image": result.image, "steps": result.steps}
+    if conversation is None:
+        conversation = Conversation(agent_id=agent.id, title=title_for(text))
+        session.add(conversation)
+
+    attachments = [Attachment(url=save_chat_image(picture)) for picture in images]
+    conversation.messages.append(Message(role="user", content=text, attachments=attachments))
+    conversation.messages.append(Message(role="assistant", content=result.text or "", image=image))
+    conversation.updated_at = now()
+    session.commit()
+
+    return {
+        "response": result.text or "",
+        "image": image,
+        "steps": result.steps,
+        "conversation_id": str(conversation.id),
+    }
