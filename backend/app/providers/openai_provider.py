@@ -1,8 +1,10 @@
+import base64
 import json
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+from app.runtime.capabilities import IMAGE_GENERATION, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
 load_dotenv()
@@ -50,7 +52,6 @@ def to_openai_tools(tools):
         }
         for tool in tools
     ]
-    converted.append({"type": "image_generation", "model": IMAGE_MODEL})
     return converted
 
 
@@ -75,7 +76,16 @@ def to_openai_input(messages):
     return items
 
 
+def parse_arguments(text):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
 class OpenAIProvider:
+    capabilities = frozenset({IMAGE_GENERATION})
+
     def __init__(self, model=MODEL):
         self.model = model
         self.client = AsyncOpenAI()
@@ -95,26 +105,37 @@ class OpenAIProvider:
         )
 
         tool_calls = [
-            ToolCall(id=item.call_id, name=item.name, arguments=json.loads(item.arguments))
+            ToolCall(id=item.call_id, name=item.name, arguments=parse_arguments(item.arguments))
             for item in response.output
             if item.type == "function_call"
-        ]
-        images = [
-            item.result
-            for item in response.output
-            if item.type == "image_generation_call" and item.result
         ]
 
         return ModelReply(
             message=response.output_text or None,
             tool_calls=tool_calls,
-            image=images[0] if images else None,
             raw=list(response.output),
         )
 
+    async def generate_image(self, prompt):
+        result = await self.client.images.generate(
+            model=IMAGE_MODEL,
+            prompt=prompt,
+            size="1024x1024",
+            quality="low",
+        )
+        return base64.b64decode(result.data[0].b64_json)
+
     async def list_models(self):
         page = await self.client.models.list()
-        return [
-            ModelInfo(id=model.id, provider="openai", kind=classify(model.id))
-            for model in sorted(page.data, key=lambda model: model.id)
-        ]
+        models = []
+
+        for model in sorted(page.data, key=lambda model: model.id):
+            kind = classify(model.id)
+            models.append(ModelInfo(
+                id=model.id,
+                provider="openai",
+                kind=kind,
+                capabilities=capabilities_for(kind, self.capabilities),
+            ))
+
+        return models

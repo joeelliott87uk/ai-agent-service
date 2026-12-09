@@ -152,3 +152,53 @@ def test_deleting_an_agent_removes_its_headshot_file(client, tmp_path):
     client.delete(f"/agents/{created['id']}")
 
     assert not headshot_file.exists()
+
+
+def test_a_new_agent_gets_every_tool_by_default(client):
+    created = client.post("/agents", json=agent_body()).json()
+
+    assert created["tools"] == ["read_file", "generate_image"]
+
+
+def test_an_agent_can_be_limited_to_some_tools(client):
+    created = client.post("/agents", json=agent_body(tools=["read_file"])).json()
+
+    assert created["tools"] == ["read_file"]
+    assert client.get(f"/agents/{created['id']}").json()["tools"] == ["read_file"]
+
+
+def test_an_agent_can_have_no_tools(client):
+    created = client.post("/agents", json=agent_body(tools=[])).json()
+
+    assert created["tools"] == []
+
+
+def test_an_unknown_tool_is_rejected(client):
+    response = client.post("/agents", json=agent_body(tools=["read_file", "delete_everything"]))
+
+    assert response.status_code == 422
+    assert "Unknown tool: delete_everything" in str(response.json())
+
+
+def test_duplicate_tools_are_collapsed(client):
+    created = client.post("/agents", json=agent_body(tools=["read_file", "read_file"])).json()
+
+    assert created["tools"] == ["read_file"]
+
+
+def test_updating_an_agent_changes_its_tools(client):
+    agent_id = client.post("/agents", json=agent_body()).json()["id"]
+
+    response = client.put(f"/agents/{agent_id}", json=agent_body(tools=["generate_image"]))
+
+    assert response.json()["tools"] == ["generate_image"]
+
+
+def test_the_tools_endpoint_lists_what_an_agent_can_be_given(client):
+    response = client.get("/tools")
+
+    assert [(tool["name"], tool["requires"]) for tool in response.json()] == [
+        ("read_file", "tool_use"),
+        ("generate_image", "image_generation"),
+    ]
+

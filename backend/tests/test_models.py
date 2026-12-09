@@ -18,8 +18,30 @@ class BrokenProvider:
         raise RuntimeError("provider down")
 
 
+class FlakyProvider:
+    outcomes = []
+    calls = 0
+
+    async def list_models(self):
+        FlakyProvider.calls += 1
+        outcome = FlakyProvider.outcomes.pop(0)
+
+        if isinstance(outcome, Exception):
+            raise outcome
+
+        return outcome
+
+
 def fake_provider():
     return FakeProvider([], models=[CHAT, IMAGE])
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = {"seconds": 1000.0}
+    monkeypatch.setattr(registry, "_now", lambda: now["seconds"])
+    FlakyProvider.calls = 0
+    return now
 
 
 def use_fake_providers(monkeypatch, providers):
@@ -62,7 +84,7 @@ def test_models_endpoint_can_filter_by_kind(monkeypatch):
 
     response = TestClient(app).get("/models?kind=image")
 
-    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image"}]
+    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image", "capabilities": []}]
 
 
 def test_one_broken_provider_does_not_hide_the_others(monkeypatch):
@@ -85,3 +107,56 @@ def test_only_chat_models_can_run_an_agent(monkeypatch):
 
     with pytest.raises(ValueError):
         asyncio.run(registry.get_provider("fake-image"))
+
+
+def test_a_working_provider_is_not_asked_again_within_the_cache_window(monkeypatch, clock):
+    use_fake_providers(monkeypatch, {"flaky": FlakyProvider})
+    FlakyProvider.outcomes = [[CHAT], [CHAT]]
+
+    asyncio.run(registry.load_models())
+    clock["seconds"] += registry.CACHE_SECONDS - 1
+    asyncio.run(registry.load_models())
+
+    assert FlakyProvider.calls == 1
+
+    clock["seconds"] += 2
+    asyncio.run(registry.load_models())
+
+    assert FlakyProvider.calls == 2
+
+
+def test_a_failed_provider_is_retried_soon_instead_of_after_the_full_cache_time(monkeypatch, clock):
+    use_fake_providers(monkeypatch, {"flaky": FlakyProvider, "fake": fake_provider})
+    FlakyProvider.outcomes = [RuntimeError("provider down"), [CHAT]]
+
+    first = asyncio.run(registry.load_models())
+    assert [model.id for model in first] == ["fake-chat", "fake-image"]
+
+    clock["seconds"] += registry.RETRY_SECONDS + 1
+    second = asyncio.run(registry.load_models())
+
+    assert [model.id for model in second] == ["fake-chat", "fake-chat", "fake-image"]
+    assert registry.provider_status()["flaky"] == {"available": True, "models": 1}
+
+
+def test_models_from_the_last_good_fetch_survive_an_outage(monkeypatch, clock):
+    use_fake_providers(monkeypatch, {"flaky": FlakyProvider})
+    FlakyProvider.outcomes = [[CHAT], RuntimeError("provider down")]
+
+    asyncio.run(registry.load_models())
+    clock["seconds"] += registry.CACHE_SECONDS + 1
+    models = asyncio.run(registry.load_models())
+
+    assert [model.id for model in models] == ["fake-chat"]
+    assert registry.provider_status()["flaky"] == {"available": False, "models": 1}
+
+
+def test_status_endpoint_reports_which_providers_are_up(monkeypatch):
+    use_fake_providers(monkeypatch, {"broken": BrokenProvider, "fake": fake_provider})
+
+    response = TestClient(app).get("/models/status")
+
+    assert response.json() == {
+        "broken": {"available": False, "models": 0},
+        "fake": {"available": True, "models": 2},
+    }

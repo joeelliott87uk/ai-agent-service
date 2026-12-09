@@ -1,40 +1,61 @@
+import logging
 import time
 
 from app.providers.google_genai_provider import GoogleProvider
 from app.providers.openai_provider import OpenAIProvider
 
 CACHE_SECONDS = 600
+RETRY_SECONDS = 30
+
+log = logging.getLogger(__name__)
 
 PROVIDERS = {
     "openai": OpenAIProvider,
     "google": GoogleProvider,
 }
 
-_cache = {"models": [], "fetched_at": 0.0}
+_state = {}
 _instances = {}
 
 
+def _now():
+    return time.time()
+
+
 def clear_cache():
-    _cache["models"] = []
-    _cache["fetched_at"] = 0.0
+    _state.clear()
     _instances.clear()
 
 
+async def refresh(name, provider_class):
+    entry = _state.setdefault(name, {"models": [], "error": None, "next_try": 0.0})
+
+    if _now() < entry["next_try"]:
+        return
+
+    try:
+        entry["models"] = await provider_class().list_models()
+        entry["error"] = None
+        entry["next_try"] = _now() + CACHE_SECONDS
+    except Exception as error:
+        log.warning("Could not list %s models: %s", name, error)
+        entry["error"] = str(error)
+        entry["next_try"] = _now() + RETRY_SECONDS
+
+
 async def load_models():
-    is_fresh = time.time() - _cache["fetched_at"] < CACHE_SECONDS
-    if _cache["models"] and is_fresh:
-        return _cache["models"]
-
-    models = []
     for name, provider_class in PROVIDERS.items():
-        try:
-            models += await provider_class().list_models()
-        except Exception as error:
-            print(f"Could not list {name} models: {error}")
+        await refresh(name, provider_class)
 
-    _cache["models"] = models
-    _cache["fetched_at"] = time.time()
-    return models
+    return [model for name in PROVIDERS for model in _state[name]["models"]]
+
+
+def provider_status():
+    return {
+        name: {"available": _state[name]["error"] is None, "models": len(_state[name]["models"])}
+        for name in PROVIDERS
+        if name in _state
+    }
 
 
 async def list_models(kind=None):

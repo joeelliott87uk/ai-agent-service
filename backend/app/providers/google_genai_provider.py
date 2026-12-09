@@ -3,11 +3,13 @@ import asyncio
 from dotenv import load_dotenv
 from google import genai
 
+from app.runtime.capabilities import IMAGE_GENERATION, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
 load_dotenv()
 
 MODEL = "gemini-3.5-flash"
+IMAGE_MODEL = "gemini-3.1-flash-image"
 
 KINDS = [
     ("image", "image"),
@@ -90,7 +92,17 @@ def to_gemini_input(messages):
     return steps
 
 
+def first_image(response):
+    for part in response.parts or []:
+        if part.inline_data and part.inline_data.data:
+            return part.inline_data.data
+
+    raise RuntimeError("Google did not return an image")
+
+
 class GoogleProvider:
+    capabilities = frozenset({IMAGE_GENERATION})
+
     def __init__(self, model=MODEL):
         self.model = model
         self.client = genai.Client()
@@ -122,12 +134,24 @@ class GoogleProvider:
         )
 
     async def list_models(self):
-        models = await asyncio.to_thread(lambda: list(self.client.models.list()))
-        return [
-            ModelInfo(
-                id=model.name.removeprefix("models/"),
+        found = await asyncio.to_thread(lambda: list(self.client.models.list()))
+        models = []
+
+        for model in sorted(found, key=lambda model: model.name):
+            model_id = model.name.removeprefix("models/")
+            kind = classify(model_id, model.supported_actions or [])
+            models.append(ModelInfo(
+                id=model_id,
                 provider="google",
-                kind=classify(model.name.removeprefix("models/"), model.supported_actions or []),
-            )
-            for model in sorted(models, key=lambda model: model.name)
-        ]
+                kind=kind,
+                capabilities=capabilities_for(kind, self.capabilities),
+            ))
+
+        return models
+
+    async def generate_image(self, prompt):
+        response = await self.client.aio.models.generate_content(
+            model=IMAGE_MODEL,
+            contents=[prompt],
+        )
+        return first_image(response)

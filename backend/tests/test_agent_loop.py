@@ -1,6 +1,9 @@
 import asyncio
 import time
 
+import pytest
+from jsonschema.exceptions import SchemaError
+
 from app.providers.fake_provider import FakeProvider
 from app.runtime.loop import run_loop
 from app.runtime.types import ModelReply, Tool, ToolCall
@@ -17,6 +20,7 @@ add_tool = Tool(
         "type": "object",
         "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
         "required": ["a", "b"],
+        "additionalProperties": False,
     },
     function=add,
 )
@@ -166,6 +170,7 @@ def test_a_hung_tool_is_reported_to_the_model_and_the_loop_continues():
     assert result.steps[0]["result"] == "Error: tool hang timed out after 0.05 seconds"
     assert not result.stopped_early
 
+
 def test_the_trace_records_how_long_each_model_call_and_tool_took():
     provider = FakeProvider([
         ModelReply(tool_calls=[ToolCall(id="1", name="add", arguments={"a": 2, "b": 3})]),
@@ -191,3 +196,57 @@ def test_the_trace_marks_a_failed_tool_call():
     result = run(provider)
 
     assert [entry["ok"] for entry in result.trace] == [True, False, True]
+
+
+@pytest.mark.parametrize("arguments, expected", [
+    ({"a": 1}, "'b' is a required property"),
+    ({"a": "two", "b": 3}, "a: 'two' is not of type 'number'"),
+    ({"a": True, "b": 3}, "a: True is not of type 'number'"),
+    ({"a": 1, "b": 2, "c": 3}, "Additional properties are not allowed"),
+    ("not json", "arguments must be a JSON object, got str"),
+    ([1, 2], "arguments must be a JSON object, got list"),
+    (None, "arguments must be a JSON object, got NoneType"),
+])
+def test_invalid_arguments_are_reported_to_the_model_and_the_tool_is_not_called(arguments, expected):
+    calls = []
+
+    def spy(a, b):
+        calls.append((a, b))
+        return a + b
+
+    spy_tool = Tool(name="add", description="Add.", parameters=add_tool.parameters, function=spy)
+    provider = FakeProvider([
+        ModelReply(tool_calls=[ToolCall(id="1", name="add", arguments=arguments)]),
+        ModelReply(message="I will try again"),
+    ])
+
+    result = run(provider, tools=[spy_tool])
+
+    assert calls == []
+    assert result.steps[0]["result"].startswith("Error: invalid arguments for add: ")
+    assert expected in result.steps[0]["result"]
+    assert provider.calls[-1][-1]["content"] == result.steps[0]["result"]
+    assert result.text == "I will try again"
+    assert [entry["ok"] for entry in result.trace] == [True, False, True]
+
+
+def test_a_tool_can_set_its_own_timeout():
+    def hang():
+        time.sleep(0.3)
+        return "too late"
+
+    slow_tool = make_tool("hang", hang)
+    slow_tool.timeout = 0.05
+    provider = FakeProvider([
+        ModelReply(tool_calls=[ToolCall(id="1", name="hang", arguments={})]),
+        ModelReply(message="It timed out"),
+    ])
+
+    result = run(provider, tools=[slow_tool])
+
+    assert result.steps[0]["result"] == "Error: tool hang timed out after 0.05 seconds"
+
+
+def test_a_tool_with_an_invalid_schema_is_rejected_when_it_is_created():
+    with pytest.raises(SchemaError):
+        Tool(name="broken", description="x", parameters={"type": "nonsense"}, function=add)

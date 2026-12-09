@@ -1,6 +1,13 @@
 import asyncio
+import inspect
 import time
 from dataclasses import dataclass, field
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
+
+from app.runtime.permissions import Permissions
+from app.runtime.types import ToolResult
 
 MODEL_TIMEOUT_SECONDS = 120
 TOOL_TIMEOUT_SECONDS = 30
@@ -16,6 +23,25 @@ class AgentResult:
     trace: list = field(default_factory=list)
 
 
+def check_arguments(tool, arguments):
+    if not isinstance(arguments, dict):
+        return f"arguments must be a JSON object, got {type(arguments).__name__}"
+
+    error = best_match(Draft202012Validator(tool.parameters).iter_errors(arguments))
+    if error is None:
+        return None
+
+    where = ".".join(str(part) for part in error.path)
+    return f"{where}: {error.message}" if where else error.message
+
+
+async def execute(tool, arguments):
+    if inspect.iscoroutinefunction(tool.function):
+        return await tool.function(**arguments)
+
+    return await asyncio.to_thread(tool.function, **arguments)
+
+
 async def run_loop(
     provider,
     messages,
@@ -24,8 +50,11 @@ async def run_loop(
     system=None,
     model_timeout=MODEL_TIMEOUT_SECONDS,
     tool_timeout=TOOL_TIMEOUT_SECONDS,
+    permissions=None,
 ):
+    permissions = permissions or Permissions()
     tool_map = {tool.name: tool for tool in tools}
+    offered = permissions.filter(tools)
     steps = []
     trace = []
     image = None
@@ -33,7 +62,7 @@ async def run_loop(
     for _ in range(max_steps):
         started = time.perf_counter()
         try:
-            reply = await asyncio.wait_for(provider.complete(messages, tools, system), model_timeout)
+            reply = await asyncio.wait_for(provider.complete(messages, offered, system), model_timeout)
         except asyncio.TimeoutError:
             trace.append({"kind": "model", "seconds": time.perf_counter() - started, "ok": False})
             return AgentResult(
@@ -67,14 +96,23 @@ async def run_loop(
             if tool is None:
                 result = f"Error: unknown tool {call.name}"
                 ok = False
+            elif reason := permissions.check(call.name):
+                result = f"Error: permission denied: {reason}"
+                ok = False
+            elif problem := check_arguments(tool, call.arguments):
+                result = f"Error: invalid arguments for {call.name}: {problem}"
+                ok = False
             else:
+                limit = tool.timeout or tool_timeout
                 try:
-                    result = str(await asyncio.wait_for(
-                        asyncio.to_thread(tool.function, **call.arguments),
-                        tool_timeout,
-                    ))
+                    output = await asyncio.wait_for(execute(tool, call.arguments), limit)
+                    if isinstance(output, ToolResult):
+                        result = output.text
+                        image = output.image or image
+                    else:
+                        result = str(output)
                 except asyncio.TimeoutError:
-                    result = f"Error: tool {call.name} timed out after {tool_timeout:g} seconds"
+                    result = f"Error: tool {call.name} timed out after {limit:g} seconds"
                     ok = False
                 except Exception as e:
                     result = f"Error: {e}"

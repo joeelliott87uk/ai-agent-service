@@ -1,7 +1,9 @@
 import uuid
 
-from sqlalchemy import Text, Uuid
+from sqlalchemy import JSON, Text, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from app.tools.catalog import tool_names
 
 
 class Base(DeclarativeBase):
@@ -19,3 +21,4 @@ class Agent(Base):
     voice_id: Mapped[str | None]
     headshot: Mapped[str]
     system_prompt: Mapped[str] = mapped_column(Text)
+    tools: Mapped[list[str]] = mapped_column(JSON, default=tool_names)

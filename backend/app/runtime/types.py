@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from jsonschema import Draft202012Validator
+
 
 @dataclass
 class ToolCall:
@@ -18,11 +20,21 @@ class ModelReply:
 
 
 @dataclass
+class ToolResult:
+    text: str
+    image: str | None = None
+
+
+@dataclass
 class Tool:
     name: str
     description: str
     parameters: dict
     function: Callable
+    timeout: float | None = None
+
+    def __post_init__(self):
+        Draft202012Validator.check_schema(self.parameters)
 
 
 @dataclass(frozen=True)
@@ -30,6 +42,7 @@ class ModelInfo:
     id: str
     provider: str
     kind: str
+    capabilities: tuple[str, ...] = ()
 
 
 class Provider(Protocol):

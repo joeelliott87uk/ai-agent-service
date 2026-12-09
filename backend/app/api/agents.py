@@ -2,7 +2,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from app.media.headshots import client_key, random_headshot_url, remove_headshot
 from app.persistence.database import get_session
 from app.persistence.models import Agent
 from app.providers.registry import find_model
+from app.tools.catalog import tool_names
 
 router = APIRouter(prefix="/agents")
 
@@ -24,6 +25,17 @@ class AgentCreate(BaseModel):
     voice_id: str | None = None
     headshot: str = ""
     system_prompt: str = Field(min_length=1)
+    tools: list[str] = Field(default_factory=tool_names)
+
+    @field_validator("tools")
+    @classmethod
+    def known_tools(cls, names):
+        unknown = [name for name in names if name not in tool_names()]
+
+        if unknown:
+            raise ValueError(f"Unknown tool: {', '.join(unknown)}")
+
+        return list(dict.fromkeys(names))
 
 
 class AgentOut(AgentCreate):

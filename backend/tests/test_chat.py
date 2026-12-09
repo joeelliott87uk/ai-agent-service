@@ -7,7 +7,7 @@ from app.persistence.models import Agent
 from app.providers import registry
 from app.providers.fake_provider import FakeProvider
 from app.runtime import agents
-from app.runtime.types import ModelInfo, ModelReply
+from app.runtime.types import ModelInfo, ModelReply, ToolCall
 from main import app
 
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
@@ -93,7 +93,7 @@ def fake_agent_provider(session, monkeypatch):
     registry.clear_cache()
 
 
-def save_agent(session, model_id="fake-chat"):
+def save_agent(session, model_id="fake-chat", **extra):
     agent = Agent(
         name="Atlas",
         description="",
@@ -102,6 +102,7 @@ def save_agent(session, model_id="fake-chat"):
         voice_id=None,
         headshot="",
         system_prompt="Be precise.",
+        **extra,
     )
     session.add(agent)
     session.commit()
@@ -130,3 +131,33 @@ def test_chat_with_an_agent_whose_model_is_gone_is_422(fake_agent_provider, sess
     response = TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
 
     assert response.status_code == 422
+
+
+def test_an_agent_is_only_shown_the_tools_it_is_allowed(fake_agent_provider, session):
+    agent = save_agent(session, tools=[])
+
+    TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
+
+    assert fake_agent_provider.tool_names == [[]]
+
+
+def test_an_agent_with_the_default_tools_is_shown_the_ones_its_model_supports(fake_agent_provider, session):
+    agent = save_agent(session)
+
+    TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
+
+    assert fake_agent_provider.tool_names == [["read_file"]]
+
+
+def test_a_tool_call_the_agent_is_not_allowed_to_make_is_denied(fake_agent_provider, session):
+    fake_agent_provider.replies = [
+        ModelReply(tool_calls=[ToolCall(id="1", name="read_file", arguments={"path": "notes.txt"})]),
+        ModelReply(message="I am not allowed to read files"),
+    ]
+    agent = save_agent(session, tools=[])
+
+    response = TestClient(app).post("/chat", json={"message": "read notes.txt", "agent_id": str(agent.id)})
+
+    assert response.json()["steps"][0]["result"] == "Error: permission denied: the read_file tool is not enabled for this agent"
+    assert response.json()["response"] == "I am not allowed to read files"
+

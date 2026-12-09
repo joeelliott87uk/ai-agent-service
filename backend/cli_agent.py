@@ -3,11 +3,12 @@ import base64
 
 from app.providers.openai_provider import OpenAIProvider
 from app.runtime.loop import run_loop
-from app.tools.file_tools import TOOLS
+from app.tools.catalog import build_tools
 
 
 async def main():
     provider = OpenAIProvider()
+    tools = build_tools(provider)
     messages = []
 
     while True:
@@ -17,7 +18,7 @@ async def main():
             break
 
         messages.append({"role": "user", "content": text})
-        result = await run_loop(provider, messages, TOOLS)
+        result = await run_loop(provider, messages, tools)
 
         for step in result.steps:
             print("  [tool]", step["tool"], step["arguments"])

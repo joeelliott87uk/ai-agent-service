@@ -1,14 +1,31 @@
-from app.providers.openai_provider import IMAGE_MODEL, to_openai_input, to_openai_tools
+from app.providers.openai_provider import OpenAIProvider, parse_arguments, to_openai_input, to_openai_tools
 from app.runtime.types import Tool
 
 
-def test_tools_include_the_image_generation_tool():
+def test_tools_are_sent_as_strict_functions_and_nothing_else():
     tool = Tool(name="add", description="Add", parameters={"type": "object"}, function=lambda: 0)
 
     converted = to_openai_tools([tool])
 
-    assert converted[0]["name"] == "add"
-    assert converted[-1] == {"type": "image_generation", "model": IMAGE_MODEL}
+    assert converted == [{
+        "type": "function",
+        "name": "add",
+        "strict": True,
+        "description": "Add",
+        "parameters": {"type": "object"},
+    }]
+
+
+def test_the_provider_declares_that_it_can_generate_images():
+    assert "image_generation" in OpenAIProvider.capabilities
+
+
+def test_valid_arguments_are_parsed():
+    assert parse_arguments('{"path": "notes.txt"}') == {"path": "notes.txt"}
+
+
+def test_malformed_arguments_are_passed_on_as_text_for_the_loop_to_reject():
+    assert parse_arguments('{"path": "notes.t') == '{"path": "notes.t'
 
 
 def test_input_replays_raw_and_converts_tool_results():
