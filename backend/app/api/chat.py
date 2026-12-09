@@ -15,6 +15,7 @@ from app.providers.registry import get_provider
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
+from app.runtime.loop import env_int
 from app.runtime.runs import detail_for, runs
 from app.tools.workspace_tools import agent_workspace
 

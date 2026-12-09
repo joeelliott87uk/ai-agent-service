@@ -2,9 +2,11 @@ import asyncio
 import inspect
 import json
 import os
+import os
 import time
 from dataclasses import dataclass, field
 
+from dotenv import load_dotenv
 from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
@@ -12,8 +14,24 @@ from jsonschema.exceptions import best_match
 from app.runtime.permissions import Permissions
 from app.runtime.types import ToolResult
 
-MODEL_TIMEOUT_SECONDS = 300
-TOOL_TIMEOUT_SECONDS = 30
+load_dotenv()
+
+
+def env_int(name, default):
+    raw = os.getenv(name)
+    if not raw:
+        return default
+
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+
+    return value if value > 0 else default
+
+
+MODEL_TIMEOUT_SECONDS = env_int("MODEL_TIMEOUT_SECONDS", 300)
+TOOL_TIMEOUT_SECONDS = env_int("TOOL_TIMEOUT_SECONDS", 60)
 CLEANUP_SECONDS = 5
 MAX_SAME_RESULT = 2
 
