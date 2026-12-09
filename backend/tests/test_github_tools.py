@@ -1,11 +1,21 @@
 import asyncio
 import base64
+import json
 
 import httpx
 import pytest
 
 from app.tools import github_tools
-from app.tools.github_tools import MAX_FILE_CHARS, check_path, check_repo, github_issues, github_read
+from app.tools.github_tools import (
+    MAX_FILE_CHARS,
+    branch_name,
+    check_path,
+    check_repo,
+    github_issues,
+    github_read,
+    open_pull_request,
+    open_pull_request_tool,
+)
 
 
 def client_for(routes, seen=None):
@@ -30,6 +40,7 @@ def encoded(text):
 @pytest.fixture(autouse=True)
 def no_token(monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_BRANCH_PREFIX", raising=False)
 
 
 def test_repo_names_are_checked_and_tidied():
@@ -147,26 +158,29 @@ def test_the_tools_ask_for_exactly_the_two_things_they_need():
     assert not read.needs_approval and not issues.needs_approval
 
 
-
 # open_pull_request
 
-import json
-
-from app.tools.github_tools import branch_name, open_pull_request, open_pull_request_tool
+DEFAULT_USER = {"id": 42, "login": "octocat", "name": "Octo Cat", "email": "private@example.com"}
 
 
 class FakeGitHub:
     """Answers GitHub's API from a table and remembers every request, so the tests can see what was sent."""
 
-    def __init__(self, existing_branches=(), existing_files=None):
+    def __init__(self, existing_branches=(), existing_files=None, user=DEFAULT_USER):
         self.requests = []
         self.branches = set(existing_branches)
         self.files = existing_files or {}
+        self.user = user
 
     def handle(self, request):
         method, path = request.method, request.url.path
         body = json.loads(request.content) if request.content else None
         self.requests.append((method, path, body))
+
+        if method == "GET" and path == "/user":
+            if self.user is None:
+                return httpx.Response(403, json={"message": "Resource not accessible by personal access token"})
+            return httpx.Response(200, json=self.user)
 
         if method == "GET" and path == "/repos/o/r":
             return httpx.Response(200, json={"default_branch": "main"})
@@ -218,15 +232,28 @@ def test_it_creates_a_branch_commits_the_files_and_opens_the_pull_request(token)
 
     text = open_pr(github)
 
-    assert github.sent("POST", "/repos/o/r/git/refs") == [{"ref": "refs/heads/agent/fix-readme", "sha": "base-sha"}]
+    assert github.sent("POST", "/repos/o/r/git/refs") == [{"ref": "refs/heads/feature/fix-readme", "sha": "base-sha"}]
     commit = github.sent("PUT", "/repos/o/r/contents/docs/notes.md")[0]
-    assert commit["branch"] == "agent/fix-readme"
+    assert commit["branch"] == "feature/fix-readme"
     assert base64.b64decode(commit["content"]) == b"hello"
+    assert commit["author"] == {"name": "Octo Cat", "email": "42+octocat@users.noreply.github.com"}
+    assert commit["committer"] == {"name": "Octo Cat", "email": "42+octocat@users.noreply.github.com"}
+    assert "private@example.com" not in json.dumps(commit)
     assert "sha" not in commit
     assert github.sent("POST", "/repos/o/r/pulls") == [
-        {"title": "Improve docs", "body": "Because", "head": "agent/fix-readme", "base": "main"}
+        {"title": "Improve docs", "body": "Because", "head": "feature/fix-readme", "base": "main"}
     ]
     assert "https://github.com/o/r/pull/7" in text and "not merged" in text
+
+
+def test_it_still_commits_when_the_token_cannot_read_user_profile(token):
+    github = FakeGitHub(user=None)
+
+    open_pr(github)
+
+    commit = github.sent("PUT", "/repos/o/r/contents/docs/notes.md")[0]
+    assert "author" not in commit
+    assert "committer" not in commit
 
 
 def test_replacing_an_existing_file_sends_its_current_version(token):
@@ -242,29 +269,34 @@ def test_the_main_branch_is_never_written_and_nothing_is_merged(token):
 
     open_pr(github, branch="main")
 
-    assert github.sent("POST", "/repos/o/r/git/refs")[0]["ref"] == "refs/heads/agent/main"
-    assert github.sent("PUT", "/repos/o/r/contents/")[0]["branch"] == "agent/main"
+    assert github.sent("POST", "/repos/o/r/git/refs")[0]["ref"] == "refs/heads/feature/main"
+    assert github.sent("PUT", "/repos/o/r/contents/")[0]["branch"] == "feature/main"
     assert not any("merge" in path or method in ("PATCH", "DELETE") for method, path, _ in github.requests)
 
 
 @pytest.mark.parametrize("wanted, expected", [
-    ("Fix README!", "agent/fix-readme"),
-    ("../main", "agent/main"),
-    ("agent/../../x", "agent/agent-x"),
-    ("", "agent/change"),
-    ("ÄÖ", "agent/change"),
-    ("x" * 100, "agent/" + "x" * 40),
+    ("Fix README!", "feature/fix-readme"),
+    ("../main", "feature/main"),
+    ("feature/../../x", "feature/feature-x"),
+    ("", "feature/change"),
+    ("ÄÖ", "feature/change"),
+    ("x" * 100, "feature/" + "x" * 40),
 ])
-def test_branch_names_are_always_safe_and_under_agent(wanted, expected):
+def test_branch_names_are_always_safe_and_prefixed(wanted, expected):
     assert branch_name(wanted) == expected
 
 
+def test_branch_prefix_can_be_configured(monkeypatch):
+    monkeypatch.setenv("GITHUB_BRANCH_PREFIX", "dev")
+    assert branch_name("Fix README!") == "dev/fix-readme"
+
+
 def test_a_taken_branch_name_gets_a_number(token):
-    github = FakeGitHub(existing_branches={"refs/heads/agent/fix-readme", "refs/heads/agent/fix-readme-2"})
+    github = FakeGitHub(existing_branches={"refs/heads/feature/fix-readme", "refs/heads/feature/fix-readme-2"})
 
     text = open_pr(github)
 
-    assert "from branch agent/fix-readme-3" in text
+    assert "from branch feature/fix-readme-3" in text
 
 
 def test_it_refuses_without_a_token_and_sends_nothing(monkeypatch):
