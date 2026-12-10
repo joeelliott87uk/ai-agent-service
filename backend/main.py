@@ -1,23 +1,34 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI
 
 from app.api.agents import router as agents_router
+from app.api.auth import router as auth_router
+from app.api.media_files import router as media_router
+from app.auth.deps import require_user
+from app.auth.sessions import off
+from app.auth.users import prepare_accounts
 from app.api.approvals import router as approvals_router
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
 from app.api.headshots import router as headshots_router
+from app.api.files import router as files_router
+from app.api.feedback import router as feedback_router
+from app.api.forks import router as forks_router
+from app.api.reasoning import router as reasoning_router
 from app.api.health import router as health_router
+from app.api.jobs import router as jobs_router
 from app.api.models import router as models_router
 from app.api.notes import router as notes_router
 from app.api.permissions import router as permissions_router
 from app.api.runs import router as runs_router
 from app.api.tools import router as tools_router
 from app.media.cleanup import remove_orphan_headshots
-from app.media.headshots import MEDIA_DIR
+from app.api.auto_resume import auto_resume_loop
+from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
+from app.runtime.checkpoints import prune, recover_interrupted
 from app.providers.registry import load_models
 
 
@@ -26,28 +37,55 @@ async def lifespan(app):
     init_db()
 
     with SessionLocal() as session:
+        prepare_accounts(session)
+
+    with SessionLocal() as session:
         removed = remove_orphan_headshots(session)
 
     if removed:
         print(f"Removed {removed} orphaned headshot file(s).")
 
+    with SessionLocal() as session:
+        interrupted = recover_interrupted(session)
+        prune(session)
+
+    if interrupted:
+        print(f"Paused {interrupted} run(s) that the last shutdown cut off. They can be resumed.")
+
     warm = asyncio.create_task(load_models())
+    resumer = asyncio.create_task(auto_resume_loop())
+    prices = asyncio.create_task(price_refresh_loop())
 
     yield
 
     warm.cancel()
+    resumer.cancel()
+    prices.cancel()
 
 
-app = FastAPI(title="AI Agent Service", version="0.1.0", lifespan=lifespan)
+DOCS = not off("DOCS")  # DOCS=off hides /docs and /openapi.json, which list every route, once the service is on a server
+
+# Every route needs a signed-in user. The few that do not are listed in app/auth/deps.py, so a route added later is private by default
+app = FastAPI(
+    title="AI Agent Service", version="0.1.0", lifespan=lifespan, dependencies=[Depends(require_user)],
+    docs_url="/docs" if DOCS else None, redoc_url="/redoc" if DOCS else None, openapi_url="/openapi.json" if DOCS else None,
+)
+app.include_router(auth_router)
+app.include_router(media_router)
 app.include_router(agents_router)
 app.include_router(approvals_router)
 app.include_router(chat_router)
 app.include_router(conversations_router)
+app.include_router(files_router)
+app.include_router(feedback_router)
+app.include_router(forks_router)
+app.include_router(reasoning_router)
 app.include_router(headshots_router)
 app.include_router(health_router)
 app.include_router(models_router)
 app.include_router(notes_router)
+app.include_router(jobs_router)
 app.include_router(permissions_router)
 app.include_router(runs_router)
 app.include_router(tools_router)
-app.mount("/media", StaticFiles(directory=MEDIA_DIR), name="media")
+# /media is served by app/api/media_files.py, which checks the sign-in

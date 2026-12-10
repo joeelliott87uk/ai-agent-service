@@ -47,6 +47,10 @@ AUTONOMOUS = (
     "The user sees each tool call as it happens, so do not narrate routine steps. "
     "Instead, when something fails or changes your plan, and every few steps otherwise, write one or two plain sentences "
     "in the same turn as your next tool call: what happened and what you are doing about it, or where you are against the goal. "
+    "Keep a short PLAN.md in your workspace with the goal, what is done and what comes next, and update it as you go. Read it first if it exists. "
+    "Older tool output is shortened to save space, so note anything you will need later in PLAN.md, and read the file or run the command again if you need the full text. "
+    "When you make something for the user (a document, a report, an app), call share_file so they get a download link, and put the link in your final message: they cannot see your workspace. "
+    "Your files are saved automatically before every step that changes them. If an edit or a command makes things worse, use list_checkpoints and revert_to_checkpoint rather than trying to undo it by hand. "
     "When you finish, say briefly what you did. If you are blocked or need a decision only the user can make, stop and ask one clear question."
 )
 
@@ -69,20 +73,29 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
-    workspace=None, trusted=False,
+    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None,
 ):
     provider = provider or default_provider()
 
-    messages = list(history or [])
-    messages.append({"role": "user", "content": message, **({"images": images} if images else {})})
+    if resume is not None:
+        messages = resume
+    else:
+        messages = list(history or [])
+        messages.append({"role": "user", "content": message, **({"images": images} if images else {})})
 
     permissions = Permissions(None if allowed_tools is None else frozenset(allowed_tools))
 
     tools = build_tools(provider, notebook, portrait, workspace, trusted)
 
+    if snapshots is not None:
+        tools = tools + snapshots.tools(ask=not trusted)
+
+    tools = tools + list(extra_tools or [])
+
     limits = {"max_steps": max_steps} if max_steps else {}
 
     return await run_loop(
         provider, messages, tools, system=system, permissions=permissions, approve=approve,
-        deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, **limits,
+        deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
+        before_tool=snapshots.before if snapshots is not None else None, budget=budget, **limits,
     )

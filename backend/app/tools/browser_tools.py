@@ -10,22 +10,29 @@ PAGE_TIMEOUT_SECONDS = 20
 TOOL_TIMEOUT_SECONDS = 60
 SETTLE_MS = 500
 INLINE_SCHEMES = ("data", "blob", "about")
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
 NOT_INSTALLED = "The browser is not installed. Run: python -m playwright install chromium"
 
 
-async def allow_request(url, resolve=resolve_public):
-    """The same rules as web_fetch, applied to every request the page makes, not only the first."""
-    if urlsplit(url).scheme in INLINE_SCHEMES:
+async def allow_request(url, resolve=resolve_public, local_port=None):
+    """The same rules as web_fetch, applied to every request the page makes, not only the first.
+    With local_port set, that one port on this machine is allowed as well, for looking at an app the agent is running. Nothing else local is."""
+    parts = urlsplit(url)
+
+    if parts.scheme in INLINE_SCHEMES:
+        return
+
+    if local_port and parts.scheme in ("http", "ws") and parts.hostname in LOCAL_HOSTS and parts.port == local_port and not parts.username:
         return
 
     target = check_url(url)
     await resolve(target.raw_host.decode("ascii"), target.port or (443 if target.scheme == "https" else 80))
 
 
-def guard(resolve=resolve_public):
+def guard(resolve=resolve_public, local_port=None):
     async def handle(route):
         try:
-            await allow_request(route.request.url, resolve)
+            await allow_request(route.request.url, resolve, local_port)
         except Exception:
             await route.abort("blockedbyclient")
         else:
@@ -34,10 +41,10 @@ def guard(resolve=resolve_public):
     return handle
 
 
-async def capture(url, full_page=False, resolve=resolve_public):
+async def capture(url, full_page=False, resolve=resolve_public, local_port=None):
     from playwright.async_api import Error, async_playwright
 
-    await allow_request(url, resolve)
+    await allow_request(url, resolve, local_port)
 
     async with async_playwright() as playwright:
         try:
@@ -50,7 +57,12 @@ async def capture(url, full_page=False, resolve=resolve_public):
         try:
             # A fresh, empty browser every time: no cookies, no saved logins, no downloads
             context = await browser.new_context(viewport=VIEWPORT, accept_downloads=False, service_workers="block")
-            await context.route("**/*", guard(resolve))
+            await context.route("**/*", guard(resolve, local_port))
+
+            if local_port:
+                await context.route_web_socket(f"ws://127.0.0.1:{local_port}/**", lambda socket: socket.connect_to_server())
+                await context.route_web_socket(f"ws://localhost:{local_port}/**", lambda socket: socket.connect_to_server())
+
             await context.route_web_socket("**/*", lambda socket: socket.close())
             page = await context.new_page()
 
@@ -90,7 +102,7 @@ def screenshot_tool(function=screenshot):
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "The full http or https address of the page."},
-                "full_page": {"type": "boolean", "description": "True for the whole page (up to a limit), false for just the top of it."},
+                "full_page": {"type": "boolean", "description": "True for the whole page (up to a limit), false for just the top."},
             },
             "required": ["url", "full_page"],
             "additionalProperties": False,

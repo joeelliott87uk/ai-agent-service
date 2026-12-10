@@ -3,9 +3,9 @@ import re
 from pathlib import Path
 
 from app.runtime.types import Tool
-from app.tools import file_tools, github_tools, sandbox_tools
+from app.tools import dev_server, file_tools, github_publish, github_tools, repo_download, sandbox_tools
 from app.tools.file_tools import write_file_from
-from app.tools.github_edit import MAX_EDITED_FILE_CHARS, apply_edits, edit_list, file_text
+from app.tools.github_edit import apply_edits, edit_list, file_text
 
 READ_CHARS = 20_000
 MAX_READ_BYTES = 5_000_000
@@ -151,16 +151,48 @@ def search_files(workspace, pattern, path=""):
     return "\n".join(found) + more
 
 
-async def publish(workspace, repo, title, body, branch, folder, paths):
-    """Opens a pull request from files in the workspace. The contents are read here, so they never pass through the model."""
-    base = inside(workspace, folder)
-    files = []
+def collect_files(base, paths):
+    """The files named, with any folder in the list replaced by what is inside it. Paths are relative to base."""
+    base = Path(base).resolve()
+    found = {}
 
     for path in paths:
         target = inside(base, path)
-        files.append({"path": target.relative_to(base).as_posix(), "content": read_text(target, path), "edits": []})
 
-    return await github_tools.open_pull_request(repo, title, body, branch, files, limit=MAX_EDITED_FILE_CHARS)
+        if target.is_dir():
+            candidates = []
+
+            for folder, dirs, names in os.walk(target):
+                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+                candidates += [Path(folder, name) for name in names]
+        elif target.is_file():
+            candidates = [target]
+        else:
+            raise FileNotFoundError(f"{path} is not a file or folder in your workspace.")
+
+        for file in candidates:
+            if not file.resolve().is_relative_to(base):
+                continue
+
+            if len(found) >= github_publish.MAX_FILES:
+                raise ValueError(f"That is more than {github_publish.MAX_FILES} files. Send them in groups.")
+
+            found[file.relative_to(base).as_posix()] = file.read_bytes()
+
+    return found
+
+
+async def publish(workspace, repo, title, body, branch, folder, paths, deleted, add_to_existing):
+    """Opens a pull request from files in the workspace. The contents are read here, so they never pass through the model."""
+    files = collect_files(inside(workspace, folder), paths)
+
+    return await github_publish.publish_changes(repo, title, body, branch, files, deleted, add_to_existing)
+
+
+async def download(workspace, repo, ref, folder):
+    name = (folder or "").strip() or repo.rsplit("/", 1)[-1]
+
+    return await repo_download.download_repo(inside(workspace, name), repo, ref)
 
 
 def read_file_tool(workspace):
@@ -277,8 +309,8 @@ def run_command_tool(workspace, ask):
             "Run a shell command in a Linux sandbox with Python, Node and git. Your workspace is the working directory and it persists between commands, "
             "so you can clone a repo, install packages, build and run tests there. Nothing outside the workspace is touched. "
             "There is no internet unless network is true (needed for git clone, npm install, pip install). "
-            "Use a Python virtual environment (python3 -m venv .venv) for pip packages. "
-            f"The command stops after timeout_seconds (0 for {sandbox_tools.DEV_DEFAULT_SECONDS}, at most {sandbox_tools.DEV_MAX_SECONDS})."
+            "Use a Python virtual environment (python3 -m venv .venv) for pip packages. Downloaded packages are cached in your workspace, so reinstalling is quick. The shell is sh, not bash: use '. .venv/bin/activate' (not source) or call .venv/bin/python directly. Big installs and test runs need a larger timeout_seconds. "
+            f"The command stops after timeout_seconds (0 for {sandbox_tools.DEV_DEFAULT_SECONDS}, at most {sandbox_tools.dev_max_seconds()})."
         ),
         parameters={
             "type": "object",
@@ -291,20 +323,22 @@ def run_command_tool(workspace, ask):
             "additionalProperties": False,
         },
         function=run,
-        timeout=sandbox_tools.PULL_TIMEOUT_SECONDS + sandbox_tools.DEV_MAX_SECONDS + 60,
+        timeout=sandbox_tools.PULL_TIMEOUT_SECONDS + sandbox_tools.dev_max_seconds() + 60,
         needs_approval=lambda arguments: ask or bool(arguments.get("network")),
     )
 
 
 def pull_request_tool(workspace):
-    async def run(repo, title, body, branch, folder, paths):
-        return await publish(workspace, repo, title, body, branch, folder, paths)
+    async def run(repo, title, body, branch, folder, paths, deleted, add_to_existing):
+        return await publish(workspace, repo, title, body, branch, folder, paths, deleted, add_to_existing)
 
     return Tool(
         name="pull_request_from_workspace",
         description=(
             "Open a GitHub pull request from files in your workspace, once you have built and tested them. "
-            "It reads the files itself, so do not paste their contents. It creates a new branch and never merges. Deleting files is not supported. The user is asked to approve."
+            "Give the changed or new files (or whole folders) in paths, and any files to remove in deleted; for a rename, list the new path in paths and the old one in deleted. "
+            "Images and other binary files work. It reads the files itself, so do not paste their contents. It makes one commit on a new branch and never merges. "
+            "To push more changes to a pull request you already opened, set add_to_existing and pass the same branch name. The user is asked to approve."
         ),
         parameters={
             "type": "object",
@@ -312,17 +346,46 @@ def pull_request_tool(workspace):
                 "repo": {"type": "string", "description": "The repository as owner/name."},
                 "title": {"type": "string", "description": "A short pull request title."},
                 "body": {"type": "string", "description": "What the change does and why."},
-                "branch": {"type": "string", "description": "A short branch name. It is prefixed with agent/."},
-                "folder": {"type": "string", "description": "The folder in your workspace that holds the repo checkout, or an empty string if it is the workspace itself."},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "The changed or new files, relative to that folder."},
+                "branch": {"type": "string", "description": "A short branch name. It is prefixed with agent/. To add to an earlier branch, use the full name you were given."},
+                "folder": {"type": "string", "description": "The folder in your workspace that holds the repo files, or an empty string if it is the workspace itself."},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Changed or new files, or folders, relative to that folder."},
+                "deleted": {"type": "array", "items": {"type": "string"}, "description": "Files to delete from the repo, relative to the repo root. Use an empty list for none."},
+                "add_to_existing": {"type": "boolean", "description": "True to add a commit to a branch you opened earlier, false to start a new branch."},
             },
-            "required": ["repo", "title", "body", "branch", "folder", "paths"],
+            "required": ["repo", "title", "body", "branch", "folder", "paths", "deleted", "add_to_existing"],
             "additionalProperties": False,
         },
         function=run,
-        timeout=github_tools.TIMEOUT_SECONDS * 12,
+        timeout=github_tools.TIMEOUT_SECONDS * 30,
         needs_approval=True,
         permission="open_pull_request",
+    )
+
+
+def download_repo_tool(workspace, ask):
+    async def run(repo, ref, folder):
+        return await download(workspace, repo, ref, folder)
+
+    return Tool(
+        name="download_repo",
+        description=(
+            "Download a GitHub repository's files into your workspace, including private repositories the owner has allowed. "
+            "It brings the files only, with no git history. Use this instead of git clone, which has no access to private repos."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name."},
+                "ref": {"type": "string", "description": "A branch, tag or commit, or an empty string for the default branch."},
+                "folder": {"type": "string", "description": "A new folder in your workspace to put it in, or an empty string to use the repo name."},
+            },
+            "required": ["repo", "ref", "folder"],
+            "additionalProperties": False,
+        },
+        function=run,
+        timeout=github_tools.TIMEOUT_SECONDS * 30,
+        needs_approval=ask,
+        permission="github_read",
     )
 
 
@@ -336,7 +399,7 @@ def with_workspace(tools, workspace, trusted):
     own = [
         read_file_tool(workspace), write_file_tool(workspace, ask), edit_file_tool(workspace, ask),
         list_files_tool(workspace), search_files_tool(workspace), run_command_tool(workspace, ask),
-        pull_request_tool(workspace),
+        pull_request_tool(workspace), download_repo_tool(workspace, ask), dev_server.start_server_tool(workspace), dev_server.server_logs_tool(workspace), dev_server.stop_server_tool(workspace), dev_server.screenshot_app_tool(workspace),
     ]
 
     return [tool for tool in tools if tool.name not in REPLACED] + [tool for tool in own if (tool.permission or tool.name) in present]

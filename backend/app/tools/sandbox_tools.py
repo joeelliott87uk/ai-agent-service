@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import subprocess
 import threading
 import uuid
@@ -9,9 +10,12 @@ from app.tools import file_tools
 
 DEFAULT_IMAGE = "python:3.12-slim"
 RUN_TIMEOUT_SECONDS = 60
-DEV_DEFAULT_SECONDS = 180
+DEV_DEFAULT_SECONDS = 600
 DEV_MAX_SECONDS = 900
 DEV_LIMITS = {"memory": "2g", "cpus": "2", "tmp": "1g", "pids": "1024"}
+SIZE = re.compile(r"\d{1,5}[mg]")
+CPUS = re.compile(r"\d{1,2}(\.\d)?")
+CACHES = ["-e", "PIP_CACHE_DIR=/workspace/.cache/pip", "-e", "npm_config_cache=/workspace/.cache/npm"]
 PULL_TIMEOUT_SECONDS = 300
 MAX_CAPTURE_BYTES = 1_000_000
 MAX_OUTPUT_CHARS = 20_000
@@ -20,19 +24,50 @@ DOCKER_FAILED = 125
 NO_DOCKER = "Docker is not installed or not running. Start Docker Desktop and try again."
 
 
+def setting(name, default, pattern):
+    """A limit from the .env file, used only if it is well formed. A typo falls back to the default instead of breaking every command."""
+    value = os.environ.get(name, "").strip().lower()
+
+    return value if pattern.fullmatch(value) else default
+
+
+def dev_limits():
+    """What a build or dev server may use. SANDBOX_MEMORY (like 4g), SANDBOX_CPUS (like 4) and SANDBOX_TMP (like 2g) in .env raise it."""
+    return {
+        "memory": setting("SANDBOX_MEMORY", DEV_LIMITS["memory"], SIZE),
+        "cpus": setting("SANDBOX_CPUS", DEV_LIMITS["cpus"], CPUS),
+        "tmp": setting("SANDBOX_TMP", DEV_LIMITS["tmp"], SIZE),
+        "pids": DEV_LIMITS["pids"],
+    }
+
+
+def dev_max_seconds():
+    """The longest one command may run. DEV_MAX_SECONDS in .env changes it, from one minute to two hours."""
+    try:
+        return min(max(int(os.environ.get("DEV_MAX_SECONDS", "").strip()), 60), 7200)
+    except ValueError:
+        return DEV_MAX_SECONDS
+
+
 def image_name():
     return os.environ.get("SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
 
 
-def sandbox_args(command, network, workspace, name, image, memory="512m", cpus="1", tmp="256m", pids="256"):
+def sandbox_args(command, network, workspace, name, image, memory="512m", cpus="1", tmp="256m", pids="256", publish=None, cache=False):
     """Everything the container is allowed to have. Nothing from the host is shared except the workspace folder."""
+    # A server runs detached, with its one port published on this machine's loopback only, so nothing else on the network can reach it
+    server = ["-d", "-p", f"127.0.0.1::{int(publish)}"] if publish else []
+
+    # Package downloads are kept in the workspace, so a second install is fast instead of starting from nothing every command
+    caches = CACHES if cache else []
+
     return [
-        "run", "--rm", "--name", name,
-        "--network", "bridge" if network else "none",
+        "run", "--rm", "--name", name, *server,
+        "--network", "bridge" if network or publish else "none",
         "--memory", memory, "--memory-swap", memory, "--cpus", cpus, "--pids-limit", pids,
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--read-only", "--tmpfs", f"/tmp:rw,size={tmp}",
-        "--user", "1000:1000", "-e", "HOME=/tmp",
+        "--user", "1000:1000", "-e", "HOME=/tmp", *caches,
         "--mount", f"type=bind,source={workspace},target=/workspace",
         "-w", "/workspace",
         image, "sh", "-c", command,
@@ -131,13 +166,13 @@ async def run_command(command, network=False, runner=run_docker, workspace=None,
     image = image_name()
     workspace = (workspace or file_tools.WORKSPACE).resolve()
     name = f"agent-sandbox-{uuid.uuid4().hex[:12]}"
-    default, ceiling = (DEV_DEFAULT_SECONDS, DEV_MAX_SECONDS) if dev else (RUN_TIMEOUT_SECONDS, RUN_TIMEOUT_SECONDS)
+    default, ceiling = (DEV_DEFAULT_SECONDS, dev_max_seconds()) if dev else (RUN_TIMEOUT_SECONDS, RUN_TIMEOUT_SECONDS)
     limit = min(timeout or default, ceiling)
 
     await asyncio.to_thread(ensure_image, image, runner)
     code, output, why = await run_killing_on_cancel(
         name,
-        runner, sandbox_args(command, bool(network), workspace, name, image, **(DEV_LIMITS if dev else {})), limit, name,
+        runner, sandbox_args(command, bool(network), workspace, name, image, **({**dev_limits(), "cache": True} if dev else {})), limit, name,
     )
 
     if why == "time":
@@ -149,7 +184,7 @@ async def run_command(command, network=False, runner=run_docker, workspace=None,
     if code == DOCKER_FAILED:
         raise RuntimeError(f"Docker could not start the sandbox: {shorten(output)[:500]}")
 
-    return f"Exit code {code}.\n{shorten(output) or '(no output)'}"
+    return f"Exit code {code}.{' Killed (137): usually out of memory. Raise SANDBOX_MEMORY in .env.' if code == 137 else ''}\n{shorten(output) or '(no output)'}"
 
 
 def run_command_tool(function=run_command):

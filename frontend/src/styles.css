@@ -7,9 +7,9 @@
 }
 
 :root{
-    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-family: "Open Sans", Arial, Helvetica, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
     font-size: 1rem;
-    Background: #ffffff;
+    background: #ffffff;
     color: #111111;
     color-scheme: light;
 }
@@ -626,18 +626,6 @@
 }
 
 /* Agent Picker */
-.chatHeader{
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.75rem 0;
-}
-
-.chatError{
-    color: #b42318;
-    font-size: 0.875rem;
-}
-
 .agentPicker{
     position: relative;
 }
@@ -646,13 +634,19 @@
     display: flex;
     align-items: center;
     gap: 0.625rem;
-    padding: 0.375rem 0.75rem 0.375rem 0.5rem;
+    height: 2.25rem;
+    padding: 0 0.75rem 0 0.375rem;
     background: #fff;
     border: 1px solid #e5e5e5;
     border-radius: 0.75rem;
-    font-size: 0.9375rem;
+    font: inherit;
+    font-size: 0.875rem;
     font-weight: 500;
     cursor: pointer;
+}
+
+.pickerName{
+    white-space: nowrap;
 }
 
 .pickerButton:hover{
@@ -739,7 +733,24 @@
     color: #777;
 }
 
+/* Chat header */
+
+.chatHeader{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 0;
+}
+
+.chatError{
+    flex: 1 0 100%;
+    color: #b42318;
+    font-size: 0.875rem;
+}
+
 /* Markdown */
+
 .markdown{
     white-space: normal;
     overflow-wrap: anywhere;
@@ -754,25 +765,47 @@
 }
 
 .markdown p{
-    margin: 0 0 0.625rem;
+    margin: 0 0 0.875rem;
 }
 
 .markdown ul,
 .markdown ol{
-    margin: 0 0 0.625rem;
+    margin: 0 0 0.875rem;
     padding-left: 1.5rem;
 }
 
 .markdown li{
-    margin-bottom: 0.25rem;
+    margin-bottom: 0.375rem;
+}
+
+.markdown li > :last-child{
+    margin-bottom: 0;
 }
 
 .markdown h1,
 .markdown h2,
 .markdown h3{
-    margin: 0.875rem 0 0.5rem;
-    font-size: 1rem;
+    margin: 1.375rem 0 0.5rem;
+    line-height: 1.35;
     font-weight: 600;
+}
+
+.markdown h1{
+    font-size: 1.25rem;
+}
+
+.markdown h2{
+    font-size: 1.125rem;
+}
+
+.markdown h3{
+    font-size: 1rem;
+}
+
+.markdown hr{
+    margin: 1.25rem 0;
+    border: 0;
+    border-top: 1px solid #e5e5e5;
 }
 
 .markdown a{
@@ -781,13 +814,13 @@
 
 .markdown code{
     padding: 0.125rem 0.375rem;
-    background: #e5e5e5;
+    background: #ececec;
     border-radius: 0.375rem;
     font-size: 0.875em;
 }
 
 .markdown pre{
-    margin: 0 0 0.625rem;
+    margin: 0 0 0.875rem;
     padding: 0.75rem 1rem;
     background: #1f1f1f;
     color: #f2f2f2;
@@ -802,25 +835,36 @@
 }
 
 .markdown table{
-    margin: 0 0 0.625rem;
+    display: block;
+    max-width: 100%;
+    margin: 0 0 0.875rem;
+    overflow-x: auto;
     border-collapse: collapse;
 }
 
 .markdown th,
 .markdown td{
-    padding: 0.375rem 0.625rem;
+    padding: 0.375rem 0.75rem;
     border: 1px solid #d4d4d4;
+    text-align: left;
+}
+
+.markdown th{
+    background: #fafafa;
+    font-weight: 600;
 }
 
 .markdown blockquote{
-    margin: 0 0 0.625rem;
+    margin: 0 0 0.875rem;
     padding-left: 0.875rem;
     border-left: 0.1875rem solid #d4d4d4;
     color: #555;
 }
 
 /* Chat */
+
 .chat{
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
@@ -828,19 +872,7 @@
     width: 100%;
     max-width: 50rem;
     margin: 0 auto;
-    gap: 0.75rem;
-}
-
-.chatHeader{
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.75rem 0;
-}
-
-.chatError{
-    color: #b42318;
-    font-size: 0.875rem;
+    gap: 0.5rem;
 }
 
 .chatMessages{
@@ -848,28 +880,59 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 1.5rem;
-    padding: 0.5rem 0 1rem;
+    gap: 2rem;
+    margin-right: -0.5rem;
+    padding: 1.25rem 0 2rem;
+    scrollbar-gutter: stable;
+}
+
+/* The scrollbar is a fixed 0.5rem and sits outside the column, so the messages line up with the composer */
+.chatMessages::-webkit-scrollbar{
+    width: 0.5rem;
+}
+
+.chatMessages::-webkit-scrollbar-track{
+    background: transparent;
+}
+
+.chatMessages::-webkit-scrollbar-thumb{
+    background: #d4d4d4;
+    border-radius: 0.25rem;
+}
+
+.chatMessages::-webkit-scrollbar-thumb:hover{
+    background: #bdbdbd;
+}
+
+@supports not selector(::-webkit-scrollbar){
+    .chatMessages{
+        scrollbar-width: thin;
+        scrollbar-color: #d4d4d4 transparent;
+    }
 }
 
 .chatRow{
     display: flex;
     align-items: flex-start;
-    gap: 0.75rem;
+    gap: 1rem;
 }
 
 .chatRow.user{
     justify-content: flex-end;
 }
 
+.chatRow .avatar{
+    margin-top: 0.0625rem;
+}
+
 .chatMessage{
     min-width: 0;
-    line-height: 1.55;
+    line-height: 1.65;
 }
 
 .chatMessage.user{
     max-width: 75%;
-    padding: 0.625rem 1rem;
+    padding: 0.75rem 1.125rem;
     background-color: #f2f2f2;
     border-radius: 1.25rem;
     white-space: pre-wrap;
@@ -878,7 +941,7 @@
 
 .chatMessage.assistant{
     flex: 1;
-    padding-top: 0.25rem;
+    padding-top: 0.1875rem;
     color: #111111;
 }
 
@@ -887,8 +950,9 @@
     width: 100%;
     max-width: 28rem;
     height: auto;
-    margin-top: 0.75rem;
+    margin-top: 1rem;
     border-radius: 0.75rem;
+    cursor: zoom-in;
 }
 
 .chatEmpty{
@@ -912,13 +976,60 @@
     max-width: 24rem;
 }
 
+/* Message actions */
+
+.messageActions{
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    margin: 0.75rem 0 0 -0.4375rem;
+    color: #9a9a9a;
+}
+
+.messageActions button{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: #9a9a9a;
+    cursor: pointer;
+}
+
+.messageActions button:hover:not(:disabled){
+    background: #f2f2f2;
+    color: #111111;
+}
+
+.messageActions button.active{
+    color: #111111;
+}
+
+.messageActions button:disabled{
+    opacity: 0.4;
+    cursor: default;
+}
+
+.messageTime{
+    margin-left: 0.5rem;
+    font-size: 0.75rem;
+    color: #9a9a9a;
+    white-space: nowrap;
+}
+
 /* Composer */
+
 .composer{
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 0.5rem;
     margin-bottom: 1rem;
-    padding: 0.625rem 0.625rem 0.625rem 1.125rem;
+    padding: 0.625rem;
     background: #ffffff;
     border: 1px solid #e5e5e5;
     border-radius: 1.25rem;
@@ -931,8 +1042,9 @@
 
 .composer textarea{
     flex: 1;
+    min-height: 2.25rem;
     max-height: 10rem;
-    padding: 0.4375rem 0;
+    padding: 0.375rem 0;
     border: none;
     outline: none;
     resize: none;
@@ -993,11 +1105,6 @@
         opacity: 1;
         transform: translateY(-0.25rem);
     }
-}
-
-/* Chat Errors */
-.chatMessage.assistant:has(+ .nothing){
-    color: inherit;
 }
 
 .historyOpen{
@@ -1066,15 +1173,6 @@
 }
 
 /* Images in chat */
-
-.chat{
-    position: relative;
-}
-
-.composer{
-    flex-wrap: wrap;
-    padding-left: 0.625rem;
-}
 
 .attachStrip{
     display: flex;
@@ -1178,10 +1276,6 @@
     object-fit: cover;
 }
 
-.chatImage{
-    cursor: zoom-in;
-}
-
 .viewer{
     z-index: 20;
     background-color: rgba(0, 0, 0, 0.8);
@@ -1279,13 +1373,19 @@
     color: #777777;
 }
 
+.approvalDetail{
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+}
+
 /* Activity line */
 
 .activityLine{
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    margin: 0.25rem 0 0 3rem;
+    margin: -1rem 0 0 3rem;
     font-size: 0.8rem;
     color: #777777;
 }
@@ -1317,7 +1417,7 @@
 /* Work log */
 
 .workFeed{
-    margin: 0.25rem 0 0 3rem;
+    margin: -1rem 0 0 3rem;
 }
 
 .workFeed:empty{
@@ -1422,7 +1522,7 @@
 /* Code blocks */
 
 .markdown .codeBlock{
-    margin: 0 0 0.625rem;
+    margin: 0.25rem 0 1rem;
     overflow: hidden;
     background: #1f1f1f;
     border-radius: 0.5rem;
@@ -1460,6 +1560,10 @@
     margin: 0;
     padding: 0.75rem 1rem 0.75rem 0;
     border-radius: 0;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    scrollbar-width: thin;
+    scrollbar-color: #555555 #1f1f1f;
 }
 
 .markdown .codeBlock code{
@@ -1490,7 +1594,7 @@
     align-self: flex-start;
     gap: 0.625rem;
     width: fit-content;
-    margin: 0.375rem 0 0 3rem;
+    margin: -1rem 0 0 3rem;
     padding: 0.25rem 0.25rem 0.25rem 0.875rem;
     border: 1px solid #e8e8e8;
     border-radius: 999px;
@@ -1536,11 +1640,13 @@
 
 .modelPicker{
     max-width: 14rem;
-    padding: 0.25rem 0.625rem;
+    height: 2.25rem;
+    padding: 0 0.625rem;
     border: 1px solid #e5e5e5;
-    border-radius: 1rem;
+    border-radius: 0.75rem;
     background: #ffffff;
-    font-size: 0.8125rem;
+    font: inherit;
+    font-size: 0.875rem;
     color: #555555;
     cursor: pointer;
 }
@@ -1548,4 +1654,168 @@
 .modelPicker:disabled{
     cursor: default;
     opacity: 0.6;
+}
+/* Runs and branching */
+
+.modal.wide{
+    max-width: 44rem;
+}
+
+.modalTitleRow{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+}
+
+.modalTitleRow h2{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+}
+
+.runList,
+.stepList{
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.runItem,
+.stepItem{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    width: 100%;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    background: #ffffff;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.runItem:hover,
+.stepItem:hover{
+    background: #fafafa;
+}
+
+.stepItem.selected{
+    border-color: #111111;
+    background: #f2f2f2;
+}
+
+.runGoal{
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 0.9rem;
+    font-weight: 500;
+}
+
+.runMeta{
+    display: flex;
+    gap: 0.75rem;
+    font-size: 0.75rem;
+    color: #777777;
+}
+
+.runStatus{
+    font-weight: 500;
+}
+
+.runHint{
+    margin: 0 0 0.75rem;
+    font-size: 0.85rem;
+    color: #555555;
+}
+
+.stepList{
+    max-height: 18rem;
+    margin-bottom: 1rem;
+    overflow-y: auto;
+}
+
+.stepWho{
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #777777;
+}
+
+.stepText{
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}
+
+.stepTools{
+    width: fit-content;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 0.375rem;
+    background: #ececec;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.runForm{
+    padding-top: 0.5rem;
+    border-top: 1px solid #e5e5e5;
+}
+
+.runBranchDone p{
+    margin: 0 0 0.75rem;
+    font-size: 0.9rem;
+}
+
+/* Sign in */
+
+.authPage{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 1rem;
+    background: #fafafa;
+}
+
+.authCard{
+    width: 100%;
+    max-width: 24rem;
+    padding: 2rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 1rem;
+    background: #ffffff;
+}
+
+.authCard h1{
+    margin-bottom: 1rem;
+    font-size: 1.25rem;
+    font-weight: 600;
+}
+
+.authHint{
+    margin-bottom: 1rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: #555555;
+}
+
+.authError{
+    font-size: 0.85rem;
+    color: #b42318;
+}
+
+.authCard .primaryButton{
+    justify-content: center;
+    margin-top: 0.25rem;
 }

@@ -13,6 +13,8 @@ from app.media.headshots import (
     remove_chat_images,
     remove_headshot_file,
 )
+from app.auth.deps import current_user
+from app.auth.owners import agent_for
 from app.persistence.database import get_session
 from app.persistence.models import Agent
 from app.providers.registry import find_model
@@ -49,6 +51,7 @@ class AgentOut(AgentCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    reasoning: str | None = None
 
 
 async def check_model(model_id):
@@ -63,23 +66,25 @@ async def check_model(model_id):
             detail=f"{model_id} is a {model.kind} model and cannot run an agent",
         )
 
+    return model
 
-def find_agent(session, agent_id):
-    agent = session.get(Agent, agent_id)
 
-    if agent is None:
-        raise HTTPException(status_code=404, detail="Agent not found")
-
-    return agent
+def find_agent(session, agent_id, user=None):
+    return agent_for(session, agent_id, user)
 
 
 @router.get("", response_model=list[AgentOut])
-def list_agents(session: Session = Depends(get_session)):
-    return session.scalars(select(Agent).order_by(Agent.name)).all()
+def list_agents(session: Session = Depends(get_session), user=Depends(current_user)):
+    found = select(Agent).order_by(Agent.name)
+
+    if user is not None:
+        found = found.where(Agent.owner_id == user.id)
+
+    return session.scalars(found).all()
 
 
 @router.post("", response_model=AgentOut, status_code=201)
-async def create_agent(request: AgentCreate, http_request: Request, session: Session = Depends(get_session)):
+async def create_agent(request: AgentCreate, http_request: Request, session: Session = Depends(get_session), user=Depends(current_user)):
     await check_model(request.model_id)
 
     data = request.model_dump()
@@ -88,7 +93,7 @@ async def create_agent(request: AgentCreate, http_request: Request, session: Ses
             data["name"], data["description"], data["gender"], client_key(http_request)
         )
 
-    agent = Agent(**data)
+    agent = Agent(**data, owner_id=user.id if user else None)
     session.add(agent)
     session.commit()
     session.refresh(agent)
@@ -97,13 +102,13 @@ async def create_agent(request: AgentCreate, http_request: Request, session: Ses
 
 
 @router.get("/{agent_id}", response_model=AgentOut)
-def get_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
-    return find_agent(session, agent_id)
+def get_agent(agent_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    return find_agent(session, agent_id, user)
 
 
 @router.put("/{agent_id}", response_model=AgentOut)
-async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Session = Depends(get_session)):
-    agent = find_agent(session, agent_id)
+async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Session = Depends(get_session), user=Depends(current_user)):
+    agent = find_agent(session, agent_id, user)
     await check_model(request.model_id)
     old_headshot = agent.headshot
 
@@ -123,8 +128,8 @@ async def update_agent(agent_id: uuid.UUID, request: AgentCreate, session: Sessi
 
 
 @router.delete("/{agent_id}", status_code=204)
-def delete_agent(agent_id: uuid.UUID, session: Session = Depends(get_session)):
-    agent = find_agent(session, agent_id)
+def delete_agent(agent_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    agent = find_agent(session, agent_id, user)
     headshot = agent.headshot
     images = chat_image_urls(message for conversation in agent.conversations for message in conversation.messages)
 

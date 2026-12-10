@@ -2,6 +2,7 @@ import os
 
 # Must be set before any app code is imported, so tests never touch the real database.
 os.environ.setdefault("DATABASE_URL", "sqlite://")
+os.environ.setdefault("AUTH", "off")  # the tests that are about signing in switch it on themselves
 
 import pytest
 from sqlalchemy import create_engine

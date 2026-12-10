@@ -17,6 +17,7 @@ class ModelReply:
     tool_calls: list[ToolCall] = field(default_factory=list)
     image: str | None = None
     raw: list | None = None
+    usage: dict | None = None  # input, cached and output token counts, when the provider reports them
 
 
 @dataclass
@@ -46,6 +47,7 @@ class ModelInfo:
     provider: str
     kind: str
     capabilities: tuple[str, ...] = ()
+    reasoning: tuple[str, ...] = ()  # the reasoning levels the model offers, lowest first, or none when it has no setting for it
 
 
 class Provider(Protocol):

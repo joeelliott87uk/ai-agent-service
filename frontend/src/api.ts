@@ -1,6 +1,9 @@
+import { resumeChat } from './background';
+export { getJob, resumeChat } from './background';
+
 export type Gender = 'female' | 'male' | 'non-binary';
 
-export type Model = { id: string; provider: string; kind: string; capabilities: string[] };
+export type Model = { id: string; provider: string; kind: string; capabilities: string[]; reasoning?: string[] };
 
 export type ToolInfo = { name: string; description: string; requires: string };
 
@@ -15,6 +18,7 @@ export type Agent = {
   system_prompt: string;
   tools: string[];
   autonomous?: boolean;
+  reasoning?: string | null;
 };
 
 export type NewAgent = Omit<Agent, 'id' | 'tools'> & { tools?: string[] };
@@ -44,7 +48,15 @@ export async function getHealth(): Promise<{ status: string }> {
 
 export type ChatSummary = { id: string; title: string; updated_at: string };
 
-export type SavedMessage = { role: 'user' | 'assistant'; content: string; image: string | null; images: string[] };
+export type SavedMessage = {
+  id?: number;
+  role: 'user' | 'assistant';
+  content: string;
+  image: string | null;
+  images: string[];
+  created_at?: string | null;
+  feedback?: 'up' | 'down' | null;
+};
 
 export async function getChat(
   message: string,
@@ -52,7 +64,7 @@ export async function getChat(
   conversationId: string | null,
   images: string[] = [],
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null }> {
-  const response = await fetch('/api/chat', {
+  const response = await fetch('/api/chat/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -63,8 +75,8 @@ export async function getChat(
     }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
-  const data = await response.json();
-  return { text: data.response, image: data.image, conversationId: data.conversation_id, ...(data.log ? { log: data.log } : {}) };
+  // The run carries on at the server whatever happens to this page, so follow it from here
+  return resumeChat(agentId);
 }
 
 export async function getConversations(agentId: string): Promise<ChatSummary[]> {
@@ -79,12 +91,21 @@ export async function getConversation(id: string): Promise<{ id: string; title: 
   return response.json();
 }
 
+export async function setMessageFeedback(id: number, value: 'up' | 'down' | null): Promise<void> {
+  const response = await fetch(`/api/messages/${id}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  if (!response.ok) throw new Error('Could not save that rating');
+}
+
 export async function deleteConversation(id: string): Promise<void> {
   const response = await fetch(`/api/conversations/${id}`, { method: 'DELETE' });
   if (!response.ok) throw new Error('Could not delete that chat');
 }
 
-export type Approval = { id: string; tool: string; arguments: Record<string, string | number | boolean> };
+export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean> };
 
 export async function getApprovals(agentId: string): Promise<Approval[]> {
   const response = await fetch(`/api/agents/${agentId}/approvals`);
@@ -92,11 +113,11 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
   return response.json();
 }
 
-export async function decideApproval(id: string, approved: boolean): Promise<void> {
+export async function decideApproval(id: string, approved: boolean, remember = false): Promise<void> {
   const response = await fetch(`/api/approvals/${id}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ approved }),
+    body: JSON.stringify({ approved, remember }),
   });
   if (!response.ok) throw new Error('That request is no longer waiting');
 }
@@ -125,6 +146,57 @@ export async function getActivity(agentId: string): Promise<Activity> {
 export async function stopRun(agentId: string): Promise<void> {
   const response = await fetch(`/api/agents/${agentId}/stop`, { method: 'POST' });
   if (!response.ok) throw new Error('Nothing is running');
+}
+
+export type PausedRun = { id: string; goal: string; status: string; reason: string | null; conversationId: string | null };
+
+export async function getPausedRuns(agentId: string): Promise<PausedRun[]> {
+  const response = await fetch(`/api/agents/${agentId}/paused`);
+  if (!response.ok) throw new Error('Could not load paused runs');
+  const runs: { id: string; goal: string; status: string; reason: string | null; conversation_id: string | null }[] = await response.json();
+  return runs.map(run => ({ id: run.id, goal: run.goal, status: run.status, reason: run.reason, conversationId: run.conversation_id }));
+}
+
+export type RunSummary = { id: string; goal: string; status: string; updated_at: string };
+export type RunStep = { step: number; role: 'user' | 'assistant' | 'tool'; text: string; tools: string[] };
+
+export async function getAgentRuns(agentId: string): Promise<RunSummary[]> {
+  const response = await fetch(`/api/agents/${agentId}/runs`);
+  if (!response.ok) throw new Error('Could not load runs');
+  return response.json();
+}
+
+export async function getRunSteps(runId: string): Promise<RunStep[]> {
+  const response = await fetch(`/api/runs/${runId}/steps`);
+  if (!response.ok) throw new Error('Could not load the steps');
+  return response.json();
+}
+
+export type ForkOptions = { from_step: number; agent_id: string; instruction: string; restore_files: boolean };
+
+export async function forkRun(
+  runId: string,
+  options: ForkOptions,
+): Promise<{ run: string; agent_id: string; from_step: number; steps_kept: number; files: string | null }> {
+  const response = await fetch(`/api/runs/${runId}/fork`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  if (!response.ok) throw await readError(response, 'Could not create the branch');
+  return response.json();
+}
+
+export async function resumeRun(runId: string, agentId: string) {
+  const response = await fetch(`/api/runs/${runId}/resume`, { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not resume that run');
+  // Like a new chat, the run carries on at the server, so follow it from here
+  return resumeChat(agentId);
+}
+
+export async function discardRun(runId: string): Promise<void> {
+  const response = await fetch(`/api/runs/${runId}/discard`, { method: 'POST' });
+  if (!response.ok) throw new Error('Could not discard that run');
 }
 
 export type Note = { id: number; text: string; source: 'agent' | 'user'; created_at: string };
@@ -175,6 +247,16 @@ export async function setAgentModel(id: string, modelId: string): Promise<Agent>
     body: JSON.stringify({ model_id: modelId }),
   });
   if (!response.ok) throw await readError(response, 'Could not change the model');
+  return response.json();
+}
+
+export async function setAgentReasoning(id: string, level: string | null): Promise<Agent> {
+  const response = await fetch(`/api/agents/${id}/reasoning`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ level }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change the reasoning level');
   return response.json();
 }
 

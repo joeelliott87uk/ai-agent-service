@@ -4,6 +4,7 @@ import json
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+from app.runtime import reasoning
 from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
@@ -29,6 +30,13 @@ KINDS = [
     ("codex", "other"),
     ("live", "other"),
 ]
+
+
+REASONING_LEVELS = ("low", "medium", "high")
+
+
+def reasoning_levels(model_id, kind="chat"):
+    return REASONING_LEVELS if kind == "chat" and model_id.startswith(REASONING_PREFIXES) else ()
 
 
 def classify(model_id):
@@ -93,6 +101,26 @@ def to_openai_input(messages):
     return items
 
 
+def count(value):
+    return value if isinstance(value, int) else 0
+
+
+def usage_of(response):
+    """How many tokens a request used, and how many of its input came from the provider cache."""
+    usage = getattr(response, "usage", None)
+
+    if usage is None:
+        return None
+
+    details = getattr(usage, "input_tokens_details", None)
+
+    return {
+        "input": count(getattr(usage, "input_tokens", 0)),
+        "cached": count(getattr(details, "cached_tokens", 0)),
+        "output": count(getattr(usage, "output_tokens", 0)),
+    }
+
+
 def parse_arguments(text):
     try:
         return json.loads(text)
@@ -111,7 +139,7 @@ class OpenAIProvider:
     async def complete(self, messages, tools, system=None):
         options = {}
         if self.model.startswith(REASONING_PREFIXES):
-            options["reasoning"] = {"effort": "low"}
+            options["reasoning"] = {"effort": reasoning.current(REASONING_LEVELS) or "low"}
         if tools:
             options["tools"] = to_openai_tools(tools)
         if system:
@@ -133,6 +161,7 @@ class OpenAIProvider:
             message=response.output_text or None,
             tool_calls=tool_calls,
             raw=list(response.output),
+            usage=usage_of(response),
         )
 
     async def search(self, query):
@@ -188,6 +217,7 @@ class OpenAIProvider:
                 provider="openai",
                 kind=kind,
                 capabilities=capabilities_for(kind, provider_capabilities(model.id)),
+                reasoning=reasoning_levels(model.id, kind),
             ))
 
         return models

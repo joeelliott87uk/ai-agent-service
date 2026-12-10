@@ -6,6 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from app.api.run_service import finish_run, give_up, start_run
+from app.auth.deps import current_user
+from app.auth.owners import agent_for
 from app.media.headshots import load_portrait, save_chat_image
 from app.media.images import MAX_IMAGE_CHARS, MAX_IMAGES, prepare_image
 from app.persistence.database import get_session
@@ -16,7 +19,12 @@ from app.runtime.agents import describe_appearance, run_agent, with_autonomy, wi
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
 from app.runtime.loop import env_int
+from app.runtime.pricing import Budget
+from app.runtime.recall import recall_output_tool
+from app.runtime import reasoning
 from app.runtime.runs import detail_for, runs
+from app.runtime.snapshots import Snapshots
+from app.tools.share_tools import share_file_tool
 from app.tools.workspace_tools import agent_workspace
 
 router = APIRouter()
@@ -29,6 +37,7 @@ TITLE_CHARS = 60
 IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
 AUTONOMOUS_STEPS = env_int("AUTONOMOUS_STEPS", 200)
 AUTONOMOUS_SECONDS = env_int("AUTONOMOUS_SECONDS", 60 * 60)
+JOB_BUDGET_DOLLARS = env_int("JOB_BUDGET_DOLLARS", 20)  # an autonomous run stops when it has spent this much
 CHECKIN_EVERY = 5
 RECAP_STEPS = 15
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
@@ -59,6 +68,7 @@ class ChatRequest(BaseModel):
     agent_id: uuid.UUID | None = None
     conversation_id: uuid.UUID | None = None
     images: list[Annotated[str, Field(max_length=MAX_IMAGE_CHARS)]] = Field(default_factory=list, max_length=MAX_IMAGES)
+    resume_run: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -117,7 +127,14 @@ async def appearance_of(agent, provider, session):
 
 
 @router.post("/chat")
-async def chat(request: ChatRequest, session: Session = Depends(get_session)):
+async def chat_route(request: ChatRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    if request.agent_id:
+        agent_for(session, request.agent_id, user)
+
+    return await chat(request, session)
+
+
+async def chat(request: ChatRequest, session):
     if not request.agent_id:
         if request.images:
             raise HTTPException(status_code=422, detail="images are only for agent chats")
@@ -167,6 +184,9 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         {"max_steps": AUTONOMOUS_STEPS, "deadline_seconds": AUTONOMOUS_SECONDS, "checkin_every": CHECKIN_EVERY}
         if agent.autonomous else {}
     )
+    run_id, resume, checkpoint, saved_turn = start_run(session, request, agent, conversation, text)
+    budget = Budget(agent.model_id, JOB_BUDGET_DOLLARS if agent.autonomous else None)
+    reasoning.chosen.set(agent.reasoning)
     run = runs.start(agent.id)
 
     try:
@@ -175,11 +195,17 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
             approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
             progress=run.record, stop=run.stop, **limits,
             workspace=agent_workspace(agent.id), trusted=agent.autonomous and TRUST_AUTONOMOUS,
+            checkpoint=checkpoint.save, resume=resume, snapshots=Snapshots(agent_workspace(agent.id), run_id),
+            budget=budget, extra_tools=[recall_output_tool(session.get_bind(), run_id), share_file_tool(agent_workspace(agent.id), agent.id)],
         )
+    except BaseException:
+        give_up(session, run_id)
+        raise
     finally:
-        runs.finish(agent.id, run)
+        runs.finish(agent.id, run); approvals.forget(agent.id)
 
     run.report(agent.name, result)
+    budget.report(agent.name)
 
     image = save_chat_image(result.image) if result.image else None
 
@@ -188,7 +214,8 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         session.add(conversation)
 
     attachments = [Attachment(url=save_chat_image(image)) for image in images]
-    conversation.messages.append(Message(role="user", content=text, attachments=attachments))
+    if not saved_turn:
+        conversation.messages.append(Message(role="user", content=text, attachments=attachments))
     conversation.messages.append(Message(role="assistant", content=saved_reply(result), image=image))
     conversation.updated_at = now()
     session.commit()
@@ -199,4 +226,5 @@ async def chat(request: ChatRequest, session: Session = Depends(get_session)):
         "steps": result.steps,
         "log": run.log(),
         "conversation_id": str(conversation.id),
+        "run": finish_run(session, run_id, conversation.id, result),
     }

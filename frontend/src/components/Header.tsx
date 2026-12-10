@@ -1,5 +1,6 @@
 import { useLocation } from 'react-router-dom';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { useAuth } from '../auth/AuthGate';
 
 const titles: Record<string, string> = {
     '/': 'Home',
@@ -8,6 +9,7 @@ const titles: Record<string, string> = {
 
 export default function Header({ collapsed, onToggleSidebar }: { collapsed: boolean; onToggleSidebar: () => void }) {
     const { pathname } = useLocation();
+    const { user, signOut } = useAuth();
 
     return(
         <header>
@@ -24,7 +26,7 @@ export default function Header({ collapsed, onToggleSidebar }: { collapsed: bool
             </div>
             <div className='headerRight'>
                 <button className="notifications">Notifications</button>
-                <button className="profile">Profile</button>
+                <button className="profile" onClick={user ? signOut : undefined} title={user ? `Signed in as ${user}` : undefined}>{user ? 'Sign out' : 'Profile'}</button>
             </div>
         </header>
     );

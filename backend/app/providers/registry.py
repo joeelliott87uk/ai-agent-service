@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 
+from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.google_genai_provider import GoogleProvider
 from app.providers.openai_provider import OpenAIProvider
 
@@ -13,6 +14,7 @@ log = logging.getLogger(__name__)
 PROVIDERS = {
     "openai": OpenAIProvider,
     "google": GoogleProvider,
+    "anthropic": AnthropicProvider,
 }
 
 _state = {}

@@ -24,6 +24,7 @@ DETAIL_KEYS = {
     "list_files": "path",
     "search_files": "pattern",
     "pull_request_from_workspace": "title",
+    "download_repo": "repo", "start_server": "command", "screenshot_app": "path",
 }
 EXIT_CODE = re.compile(r"^Exit code (\d+)\.")
 
@@ -148,6 +149,15 @@ class Run:
         trace = getattr(result, "trace", None) or []
         model = [item["seconds"] for item in trace if item["kind"] == "model"]
         tools = [item["seconds"] for item in trace if item["kind"] == "tool"]
+        used = [item["usage"] for item in trace if item["kind"] == "model" and item.get("usage")]
+        fresh = sum(use["input"] for use in used)
+
+        if fresh:
+            cached = sum(use["cached"] for use in used)
+            LOG.info(
+                "%s tokens: %d in (%d cached, %d%%), %d out",
+                name, fresh, cached, round(100 * cached / fresh), sum(use["output"] for use in used),
+            )
 
         LOG.info(
             "%s finished in %.1fs: %d model calls took %.1fs, %d tool calls took %.1fs",

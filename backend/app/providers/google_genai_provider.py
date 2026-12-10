@@ -1,9 +1,11 @@
 import asyncio
+import re
 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from app.runtime import reasoning
 from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
@@ -108,6 +110,16 @@ def provider_capabilities(model_id):
     return frozenset(capabilities)
 
 
+THINKING_LEVELS = ("low", "medium", "high")
+
+
+def thinking_levels(model_id, kind="chat"):
+    """Gemini 3 and later take a thinking level. Earlier ones use a token budget instead, which is not offered here."""
+    match = re.match(r"gemini-(\d+)", model_id)
+
+    return THINKING_LEVELS if kind == "chat" and match and int(match.group(1)) >= 3 else ()
+
+
 def first_image(response):
     for part in response.parts or []:
         if part.inline_data and part.inline_data.data:
@@ -129,6 +141,28 @@ def grounded_sources(response):
     return sources
 
 
+def usage_of(interaction):
+    """How many tokens a request used, in the same shape the OpenAI provider reports them. Thinking is billed as output,
+    and tokens a tool added to the prompt are billed as input."""
+    usage = getattr(interaction, "usage", None)
+
+    if usage is None:
+        return None
+
+    def count(name):
+        value = getattr(usage, name, 0)
+
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    found = {
+        "input": count("total_input_tokens") + count("total_tool_use_tokens"),
+        "cached": count("total_cached_tokens"),
+        "output": count("total_output_tokens") + count("total_thought_tokens"),
+    }
+
+    return found if any(found.values()) else None
+
+
 class GoogleProvider:
     capabilities = frozenset({IMAGE_GENERATION})
 
@@ -143,6 +177,10 @@ class GoogleProvider:
             options["tools"] = to_gemini_tools(tools)
         if system:
             options["system_instruction"] = system
+
+        level = reasoning.current(thinking_levels(self.model))
+        if level:
+            options["generation_config"] = {"thinking_level": level}
 
         interaction = await self.client.aio.interactions.create(
             model=self.model,
@@ -161,6 +199,7 @@ class GoogleProvider:
             message=interaction.output_text or None,
             tool_calls=tool_calls,
             raw=[step.model_dump() for step in interaction.steps],
+            usage=usage_of(interaction),
         )
 
     async def list_models(self):
@@ -175,6 +214,7 @@ class GoogleProvider:
                 provider="google",
                 kind=kind,
                 capabilities=capabilities_for(kind, provider_capabilities(model_id)),
+                reasoning=thinking_levels(model_id, kind),
             ))
 
         return models

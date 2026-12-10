@@ -154,7 +154,8 @@ def test_a_conversation_can_be_reopened_in_full(provider, session):
     data = TestClient(app).get(f"/conversations/{conversation_id}").json()
 
     assert data["title"] == "hello"
-    assert data["messages"] == [
+    assert all(message["created_at"] and message["feedback"] is None for message in data["messages"])
+    assert [{key: message[key] for key in ("role", "content", "image", "images")} for message in data["messages"]] == [
         {"role": "user", "content": "hello", "image": None, "images": []},
         {"role": "assistant", "content": "answer 1", "image": None, "images": []},
     ]

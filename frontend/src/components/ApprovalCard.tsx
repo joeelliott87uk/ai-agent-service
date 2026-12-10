@@ -10,7 +10,7 @@ const ACTIONS: Record<string, string> = {
 type ApprovalCardProps = {
     agentName: string;
     approval: Approval;
-    onAnswer: (approval: Approval, approved: boolean) => void;
+    onAnswer: (approval: Approval, approved: boolean, remember?: boolean) => void;
 };
 
 function label(key: string) {
@@ -56,7 +56,7 @@ export default function ApprovalCard({ agentName, approval, onAnswer }: Approval
                     <X size={16} />
                     Deny
                 </button>
-                <button type="button" className="primaryButton" onClick={() => onAnswer(approval, true)}>
+                {approval.can_remember && <button type="button" className="secondaryButton" title="Stops asking for this kind of action until this run ends" onClick={() => onAnswer(approval, true, true)}><Check size={16} />Approve for this run</button>}<button type="button" className="primaryButton" onClick={() => onAnswer(approval, true)}>
                     <Check size={16} />
                     Approve
                 </button>

@@ -7,6 +7,7 @@ pytest>=8,<10
 httpx>=0.27,<1
 openai==3.62.2
 google-genai>=3.7,<4
+anthropic>=2,<3
 jsonschema>=4,<5
 pillow>=10,<14
 playwright>=1.48,<2

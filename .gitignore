@@ -12,3 +12,6 @@ dist/
 backend/workspace/
 backend/media/
 image.png
+backend/model_prices.json
+backend/smoke.png
+*.tsbuildinfo

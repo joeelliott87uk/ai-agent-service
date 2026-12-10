@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, ImagePlus, Paperclip, X } from 'lucide-react';
+import { ArrowUp, GitBranch, ImagePlus, Paperclip, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
 import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
 import Avatar from '../components/Avatar';
 import ChatHistory from '../components/ChatHistory';
 import ImageViewer from '../components/ImageViewer';
+import MessageActions from '../components/MessageActions';
 import Markdown from '../components/Markdown';
 import ModelPicker from '../components/ModelPicker';
+import PausedRunCard from '../components/PausedRunCard';
+import RunsModal from '../components/RunsModal';
+import ReasoningPicker from '../components/ReasoningPicker';
 import {
     deleteConversation,
     decideApproval,
@@ -16,23 +20,32 @@ import {
     getAgents,
     getApprovals,
     getChat,
+    getJob,
+    getPausedRuns,
     getConversation,
     getConversations,
     getModels,
     getPermissions,
     mediaUrl,
+    discardRun,
+    resumeChat,
+    resumeRun,
     setAgentModel,
+    setAgentReasoning,
+    setMessageFeedback,
     stopRun,
     type Activity,
     type Agent,
     type Approval,
     type ChatSummary,
     type Model,
+    type PausedRun,
     type WorkLog,
 } from '../api';
 import { IMAGE_TYPES, MAX_IMAGES, imageProblem, readImage, type Attached } from '../images';
 
 const APPROVAL_CHECK_MS = 800;
+const JOB_WATCH_MS = 5000;
 
 type ChatMessage = {
     role: 'user' | 'assistant';
@@ -41,6 +54,9 @@ type ChatMessage = {
     images?: string[];
     error?: boolean;
     log?: WorkLog | null;
+    id?: number;
+    created_at?: string | null;
+    feedback?: 'up' | 'down' | null;
 };
 
 export default function Home() {
@@ -58,7 +74,10 @@ export default function Home() {
     const [viewing, setViewing] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [approvals, setApprovals] = useState<Approval[]>([]);
+    const [paused, setPaused] = useState<PausedRun[]>([]);
     const [activity, setActivity] = useState<Activity | null>(null);
+    const [watch, setWatch] = useState(0);
+    const [showRuns, setShowRuns] = useState(false);
     const [canChangeModel, setCanChangeModel] = useState(false);
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
@@ -108,6 +127,70 @@ export default function Home() {
         setLoading(false);
         if (agent) refreshChats(agent.id);
     }, [agent?.id]);
+
+    // A run may still be going from before a refresh, so pick it up where it is
+    useEffect(() => {
+        if (!agent) return;
+
+        const agentId = agent.id;
+        let cancelled = false;
+
+        async function pickUp() {
+            const job = await getJob(agentId);
+            if (cancelled || job.status !== 'running') return;
+
+            const saved = job.conversation_id ? await getConversation(job.conversation_id) : null;
+            if (cancelled) return;
+
+            setMessages([
+                ...(saved ? saved.messages.map(m => ({ role: m.role, text: m.content, image: m.image, images: m.images.map(mediaUrl) })) : []),
+                { role: 'user', text: job.message },
+            ]);
+            setConversationId(job.conversation_id);
+            setLoading(true);
+
+            try {
+                const reply = await resumeChat(agentId);
+                if (cancelled) return;
+                await openChat(reply.conversationId);
+                setMessages(prev => prev.map((m, i) => (i === prev.length - 1 ? { ...m, log: reply.log } : m)));
+                refreshChats(agentId);
+            } catch (error) {
+                if (cancelled) return;
+                const reason = error instanceof Error ? error.message : 'Something went wrong.';
+                setMessages(prev => [...prev, { role: 'assistant', text: reason, error: true }]);
+            } finally {
+                if (!cancelled) setLoading(false);
+            }
+        }
+
+        pickUp().catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [agent?.id]);
+
+    // A run that stopped part way, such as when the credit ran out, can be carried on from where it stopped
+    useEffect(() => {
+        setPaused([]);
+    }, [agent?.id]);
+
+    useEffect(() => {
+        if (!agent || loading) return;
+
+        let cancelled = false;
+
+        getPausedRuns(agent.id)
+            .then(found => {
+                if (!cancelled) setPaused(found);
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [agent?.id, loading]);
 
     // Grow the input with its content
     useEffect(() => {
@@ -160,6 +243,41 @@ export default function Home() {
         }
     }, [messages, loading, approvals, activity?.events?.length]);
 
+    async function resumePaused(run: PausedRun) {
+        if (!agent || loading) return;
+
+        const agentId = agent.id;
+        setPaused([]);
+        setLoading(true);
+
+        try {
+            if (run.conversationId) await openChat(run.conversationId);
+            const reply = await resumeRun(run.id, agentId);
+            if (activeId.current === agentId) {
+                await openChat(reply.conversationId);
+                setMessages(prev => prev.map((m, i) => (i === prev.length - 1 ? { ...m, log: reply.log } : m)));
+                refreshChats(agentId);
+            }
+        } catch (error) {
+            if (activeId.current === agentId) {
+                const reason = error instanceof Error ? error.message : 'Something went wrong.';
+                setMessages(prev => [...prev, { role: 'assistant', text: reason, error: true }]);
+            }
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    async function dropPaused(run: PausedRun) {
+        setPaused(prev => prev.filter(item => item.id !== run.id));
+
+        try {
+            await discardRun(run.id);
+        } catch {
+            // It was already gone
+        }
+    }
+
     async function stopAgent() {
         if (!agent) return;
 
@@ -182,12 +300,24 @@ export default function Home() {
         }
     }
 
-    async function answerApproval(approval: Approval, approved: boolean) {
+    async function changeReasoning(level: string) {
+        if (!agent) return;
+
+        try {
+            const updated = await setAgentReasoning(agent.id, level || null);
+            setAgents(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+            setLoadError('');
+        } catch (error) {
+            setLoadError(error instanceof Error ? error.message : 'Could not change the reasoning level.');
+        }
+    }
+
+    async function answerApproval(approval: Approval, approved: boolean, remember = false) {
         answered.current.add(approval.id);
         setApprovals(prev => prev.filter(item => item.id !== approval.id));
 
         try {
-            await decideApproval(approval.id, approved);
+            if (remember) { await decideApproval(approval.id, approved, true); } else { await decideApproval(approval.id, approved); }
         } catch {
             // It already timed out or was answered elsewhere
         }
@@ -259,16 +389,20 @@ export default function Home() {
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        const text = input.trim();
-        if ((!text && attached.length === 0) || loading || !agent) return;
+        await send(input.trim(), attached);
+    }
+
+    async function send(text: string, sent: Attached[], fromBox = true) {
+        if ((!text && sent.length === 0) || loading || !agent) return;
 
         const agentId = agent.id;
-        const sent = attached;
 
         userScrolledUp.current = false;
         setMessages(prev => [...prev, { role: 'user', text, images: sent.map(a => a.preview) }]);
-        setInput('');
-        setAttached([]);
+        if (fromBox) {
+            setInput('');
+            setAttached([]);
+        }
         setAttachError('');
         setLoading(true);
 
@@ -276,8 +410,9 @@ export default function Home() {
             const reply = await getChat(text, agentId, conversationId, sent.map(a => a.data));
             if (activeId.current === agentId) {
                 setConversationId(reply.conversationId);
-                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log }]);
+                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, created_at: new Date().toISOString() }]);
                 refreshChats(agentId);
+                syncSaved(reply.conversationId, agentId);
             }
         } catch (error) {
             if (activeId.current === agentId) {
@@ -289,6 +424,37 @@ export default function Home() {
             }
         } finally {
             setLoading(false);
+        }
+    }
+
+    // A reply is shown before the server has given it an id, so the ids and times are filled in afterwards, once the saved chat matches what is on screen
+    async function syncSaved(id: string, agentId: string) {
+        try {
+            const saved = await getConversation(id);
+            if (!saved?.messages || activeId.current !== agentId) return;
+
+            setMessages(prev => (prev.length !== saved.messages.length ? prev : prev.map((m, i) => (
+                saved.messages[i].role === m.role
+                    ? { ...m, id: saved.messages[i].id, created_at: saved.messages[i].created_at ?? m.created_at, feedback: saved.messages[i].feedback }
+                    : m
+            ))));
+        } catch {
+            // The bar still works without it, apart from rating
+        }
+    }
+
+    async function rate(index: number, value: 'up' | 'down') {
+        const message = messages[index];
+        if (!message?.id) return;
+
+        const next = message.feedback === value ? null : value;
+        setMessages(prev => prev.map((m, i) => (i === index ? { ...m, feedback: next } : m)));
+
+        try {
+            await setMessageFeedback(message.id, next);
+        } catch (error) {
+            setMessages(prev => prev.map((m, i) => (i === index ? { ...m, feedback: message.feedback } : m)));
+            setLoadError(error instanceof Error ? error.message : 'Could not save that rating.');
         }
     }
 
@@ -308,6 +474,9 @@ export default function Home() {
                 text: m.content,
                 image: m.image,
                 images: m.images.map(mediaUrl),
+                id: m.id,
+                created_at: m.created_at,
+                feedback: m.feedback,
             })));
             setConversationId(id);
             setLoadError('');
@@ -352,6 +521,14 @@ export default function Home() {
                 {agent && canChangeModel && models.length > 0 && (
                     <ModelPicker models={models} value={agent.model_id} disabled={loading} onChange={changeModel} />
                 )}
+                {agent && canChangeModel && (
+                    <ReasoningPicker
+                        model={models.find(m => m.id === agent.model_id)}
+                        value={agent.reasoning}
+                        disabled={false}
+                        onChange={changeReasoning}
+                    />
+                )}
                 {agent && (
                     <ChatHistory
                         chats={chats}
@@ -361,6 +538,12 @@ export default function Home() {
                         onNew={startNewChat}
                         onDelete={removeChat}
                     />
+                )}
+                {agent && (
+                    <button type="button" className="pickerButton" disabled={loading} title="Past runs, and branching a new attempt from any step" onClick={() => setShowRuns(true)}>
+                        <GitBranch size={16} />
+                        <span className="pickerName">Runs</span>
+                    </button>
                 )}
                 {loadError && <span className="chatError">{loadError}</span>}
             </div>
@@ -405,6 +588,17 @@ export default function Home() {
                                     onClick={() => setViewing(mediaUrl(m.image as string))}
                                 />
                             )}
+                            {m.role === 'assistant' && !m.error && !(loading && i === messages.length - 1) && (
+                                <MessageActions
+                                    text={m.text}
+                                    createdAt={m.created_at}
+                                    feedback={m.feedback}
+                                    canRate={m.id !== undefined}
+                                    canRetry={i === messages.length - 1 && !loading && i > 0 && messages[i - 1].role === 'user' && !(messages[i - 1].images?.length)}
+                                    onRate={value => rate(i, value)}
+                                    onRetry={() => send(messages[i - 1].text, [], false)}
+                                />
+                            )}
                         </div>
                     </div>
                 ))}
@@ -428,6 +622,13 @@ export default function Home() {
                 )}
 
                 {loading && agent && approvals.length === 0 && activity?.running && <ActivityLine activity={activity} onStop={stopAgent} />}
+
+                {!loading && agent && paused.map(run => (
+                    <div key={run.id} className="chatRow assistant">
+                        <Avatar name={agent.name} headshot={agent.headshot} size={2} />
+                        <PausedRunCard agentName={agent.name} run={run} onResume={resumePaused} onDiscard={dropPaused} />
+                    </div>
+                ))}
 
                 <div ref={endRef} />
             </div>
@@ -498,6 +699,16 @@ export default function Home() {
             )}
 
             {viewing && <ImageViewer src={viewing} onClose={() => setViewing(null)} />}
+            {showRuns && agent && (
+                <RunsModal
+                    agent={agent}
+                    agents={agents}
+                    onClose={() => setShowRuns(false)}
+                    onForked={({ agentId }) => {
+                        if (agentId === agent.id) getPausedRuns(agent.id).then(setPaused).catch(() => {});
+                    }}
+                />
+            )}
         </div>
     );
 }

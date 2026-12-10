@@ -84,7 +84,7 @@ def test_models_endpoint_can_filter_by_kind(monkeypatch):
 
     response = TestClient(app).get("/models?kind=image")
 
-    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image", "capabilities": []}]
+    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image", "capabilities": [], "reasoning": []}]
 
 
 def test_one_broken_provider_does_not_hide_the_others(monkeypatch):
