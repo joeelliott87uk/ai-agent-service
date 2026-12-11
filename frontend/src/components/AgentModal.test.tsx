@@ -8,6 +8,7 @@ import type { Agent, Model } from '../api';
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
   getTools: vi.fn(),
+  getSuggestion: vi.fn(),
 }));
 
 const tools = [
@@ -32,6 +33,7 @@ function renderModal(agent: Agent | null, onSave = vi.fn().mockResolvedValue(und
 
 beforeEach(() => {
   vi.mocked(api.getTools).mockResolvedValue(tools);
+  vi.mocked(api.getSuggestion).mockResolvedValue({ pick: null, confident: false, basis: 'No benchmark runs yet.' });
 });
 
 describe('AgentModal tools', () => {
@@ -74,5 +76,64 @@ describe('AgentModal tools', () => {
     expect(image).toBeDisabled();
     expect(screen.getByLabelText(/read_file/)).toBeEnabled();
     expect(screen.getByText(/not supported by this model/)).toBeInTheDocument();
+  });
+});
+
+function suggestion(model: string, confident: boolean) {
+  return {
+    pick: { model, reasoning: null, runs: 5, passed: 4, pass_rate: 0.8, cost_per_finished: 0.06 },
+    confident,
+    basis: 'Cheapest per finished job: 4 of 5 passed.',
+  };
+}
+
+describe('AgentModal model suggestion', () => {
+  it('marks the suggested model, says why, and switches to it when asked', async () => {
+    vi.mocked(api.getSuggestion).mockResolvedValue(suggestion('small-model', true));
+    const user = userEvent.setup();
+    renderModal(existingAgent('big-model', ['read_file']));
+
+    const hint = await screen.findByTestId('modelSuggestion');
+
+    expect(hint).toHaveTextContent('Suggested: small-model. Cheapest per finished job: 4 of 5 passed.');
+    expect(screen.getByRole('option', { name: 'small-model (suggested)' })).toBeInTheDocument();
+    expect(api.getSuggestion).toHaveBeenCalledWith('small');
+
+    await user.click(screen.getByRole('button', { name: 'Use it' }));
+
+    expect(screen.getByLabelText('Model')).toHaveValue('small-model');
+    expect(screen.queryByRole('button', { name: 'Use it' })).not.toBeInTheDocument();
+  });
+
+  it('says when a suggestion rests on early results', async () => {
+    vi.mocked(api.getSuggestion).mockResolvedValue(suggestion('small-model', false));
+    renderModal(existingAgent('big-model', ['read_file']));
+
+    expect(await screen.findByTestId('modelSuggestion')).toHaveTextContent('Suggested: small-model (early results).');
+  });
+
+  it('asks about bigger jobs once the agent is autonomous', async () => {
+    const user = userEvent.setup();
+    renderModal(existingAgent('big-model', ['read_file']));
+
+    await user.click(await screen.findByLabelText(/Autonomous mode/));
+
+    await vi.waitFor(() => expect(api.getSuggestion).toHaveBeenLastCalledWith('medium'));
+  });
+
+  it('shows no suggestion when there is none, when the model is not on offer, or when the request fails', async () => {
+    vi.mocked(api.getSuggestion).mockResolvedValue(suggestion('a-model-not-listed', true));
+    renderModal(existingAgent('big-model', ['read_file']));
+    await screen.findByLabelText(/read_file/);
+
+    expect(screen.queryByTestId('modelSuggestion')).not.toBeInTheDocument();
+  });
+
+  it('carries on without a suggestion when the request fails', async () => {
+    vi.mocked(api.getSuggestion).mockRejectedValue(new Error('offline'));
+    renderModal(existingAgent('big-model', ['read_file']));
+    await screen.findByLabelText(/read_file/);
+
+    expect(screen.queryByTestId('modelSuggestion')).not.toBeInTheDocument();
   });
 });

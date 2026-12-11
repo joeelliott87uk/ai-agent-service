@@ -1636,6 +1636,368 @@
     opacity: 0.5;
 }
 
+/* The likely cost of the next job: a small pill in the message box, with the reasoning in a tooltip */
+
+.estimatePill{
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 1.75rem;
+    margin-bottom: 0.25rem;
+    padding: 0 0.625rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 999px;
+    background: #fafafa;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    color: #666666;
+    white-space: nowrap;
+    cursor: default;
+    outline: none;
+}
+
+.estimatePill:hover,
+.estimatePill:focus-visible{
+    border-color: #bdbdbd;
+    color: #333333;
+}
+
+.estimateCap{
+    white-space: pre;
+}
+
+.estimateTip{
+    display: none;
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 0.5rem);
+    z-index: 20;
+    width: 16rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: 0.75rem;
+    background: #111111;
+    color: #e5e5e5;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    white-space: normal;
+    text-align: left;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.18);
+}
+
+.estimateTip strong{
+    display: block;
+    margin-bottom: 0.125rem;
+    color: #ffffff;
+}
+
+.estimatePill:hover .estimateTip,
+.estimatePill:focus .estimateTip{
+    display: block;
+}
+
+@media (max-width: 36rem){
+    .estimateCap{
+        display: none;
+    }
+}
+
+/* The chat header: the agent on the left, history and runs on the right */
+
+.headerSpacer{
+    flex: 1;
+}
+
+/* The dials for the next job, docked under the message box: model, reasoning, workflow, and the likely cost */
+
+.composerDock{
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.125rem;
+    min-height: 1.75rem;
+    margin-top: -0.125rem;
+}
+
+.composerDock .modelPicker{
+    max-width: 13rem;
+    height: 1.75rem;
+    padding: 0 0.375rem;
+    border-color: transparent;
+    border-radius: 0.5rem;
+    background: transparent;
+    font-size: 0.75rem;
+    color: #666666;
+}
+
+.composerDock .modelPicker:hover:not(:disabled){
+    background: #f2f2f2;
+    color: #333333;
+}
+
+.composerDock .estimatePill{
+    margin-bottom: 0;
+}
+
+/* Where a run is in its workflow */
+
+.phaseTracker{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.375rem;
+    margin: 0 0 0.625rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.75rem;
+    color: #888888;
+}
+
+.phaseTracker.pinned{
+    margin: 0 0 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    background: #fafafa;
+}
+
+.phaseStep{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+.phaseStep + .phaseStep::before{
+    content: '→';
+    margin-right: 0.125rem;
+    color: #cccccc;
+}
+
+.phaseMark{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 1.5px solid #cccccc;
+    border-radius: 50%;
+}
+
+.phaseStep.done{
+    color: #555555;
+}
+
+.phaseStep.done .phaseMark{
+    border-color: #111111;
+    background: #111111;
+    color: #ffffff;
+}
+
+.phaseStep.current{
+    font-weight: 600;
+    color: #111111;
+}
+
+.phaseStep.current .phaseMark{
+    border-color: #111111;
+    box-shadow: inset 0 0 0 2.5px #ffffff, inset 0 0 0 1rem #111111;
+}
+
+/* The team's task board */
+
+.teamBoard{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0 0 0.625rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.teamBoard.pinned{
+    margin: 0 0 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    background: #fafafa;
+}
+
+.teamPart{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.teamStatus{
+    flex-shrink: 0;
+    padding: 0.0625rem 0.5rem;
+    border: 1px solid #cccccc;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: #555555;
+}
+
+.teamStatus.merged{
+    border-color: #111111;
+    background: #111111;
+    color: #ffffff;
+}
+
+.teamStatus.failed,
+.teamStatus.conflict{
+    border-color: #b42318;
+    color: #b42318;
+}
+
+.teamFiles{
+    overflow: hidden;
+    color: #888888;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.teamCost{
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    color: #888888;
+}
+
+/* Workflows: the list of saved ones, and the form with a card for each phase */
+
+.workflowList{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.75rem 0;
+    padding: 0;
+    list-style: none;
+}
+
+.workflowRow{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.workflowRowText{
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-width: 0;
+}
+
+.workflowForm{
+    gap: 0;
+}
+
+.workflowScroll{
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    max-height: 60vh;
+    padding: 0.25rem 0.5rem 0.75rem 0.125rem;
+    overflow-y: auto;
+}
+
+.workflowFooter{
+    position: sticky;
+    bottom: 0;
+    padding-top: 0.75rem;
+    border-top: 1px solid #eeeeee;
+    background: #ffffff;
+}
+
+.workflowFooter .modalActions{
+    margin-top: 0;
+}
+
+.phaseCard{
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.75rem 1rem 1rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.75rem;
+    background: #f8fafc;
+    transition: box-shadow 0.15s, opacity 0.15s;
+}
+
+.phaseCard.dragging{
+    opacity: 0.5;
+    box-shadow: 0 0.5rem 1.25rem rgba(0, 0, 0, 0.12);
+}
+
+.phaseCardHeader{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.phaseGrip{
+    color: #b0b8c4;
+    cursor: grab;
+}
+
+.phaseBadge{
+    padding: 0.125rem 0.625rem;
+    border-radius: 999px;
+    background: #111111;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+.phaseCardButtons{
+    display: inline-flex;
+    gap: 0.125rem;
+    margin-left: auto;
+}
+
+.agentForm .phaseCard input,
+.agentForm .phaseCard select,
+.agentForm .phaseCard textarea{
+    background: #ffffff;
+}
+
+.agentForm .phaseCard textarea{
+    min-height: 4.5rem;
+}
+
+.primaryButton svg,
+.secondaryButton svg{
+    vertical-align: -0.125rem;
+}
+
+.agentForm .limitSlider{
+    padding: 0;
+    border: none;
+    accent-color: #111111;
+}
+
+.agentForm .limitSlider:focus{
+    box-shadow: none;
+}
+
+/* One focus style for every field in a form: a plain dark ring, never the browser's coloured one */
+
+.agentForm input:focus,
+.agentForm select:focus,
+.agentForm textarea:focus,
+.modelPicker:focus-visible{
+    outline: none;
+    border-color: #111111;
+    box-shadow: 0 0 0 1px #111111;
+}
+
 /* Model picker */
 
 .modelPicker{

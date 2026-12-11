@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI
 
 from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
+from app.api.bench import router as bench_router
 from app.api.media_files import router as media_router
 from app.auth.deps import require_user
 from app.auth.sessions import off
@@ -12,6 +13,7 @@ from app.auth.users import prepare_accounts
 from app.api.approvals import router as approvals_router
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
+from app.api.costs import router as costs_router
 from app.api.headshots import router as headshots_router
 from app.api.files import router as files_router
 from app.api.feedback import router as feedback_router
@@ -23,9 +25,12 @@ from app.api.models import router as models_router
 from app.api.notes import router as notes_router
 from app.api.permissions import router as permissions_router
 from app.api.runs import router as runs_router
+from app.api.settings import router as settings_router
 from app.api.tools import router as tools_router
+from app.api.workflows import router as workflows_router
 from app.media.cleanup import remove_orphan_headshots
 from app.api.auto_resume import auto_resume_loop
+from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
 from app.runtime.checkpoints import prune, recover_interrupted
@@ -55,12 +60,14 @@ async def lifespan(app):
     warm = asyncio.create_task(load_models())
     resumer = asyncio.create_task(auto_resume_loop())
     prices = asyncio.create_task(price_refresh_loop())
+    rates = asyncio.create_task(currency_refresh_loop())
 
     yield
 
     warm.cancel()
     resumer.cancel()
     prices.cancel()
+    rates.cancel()
 
 
 DOCS = not off("DOCS")  # DOCS=off hides /docs and /openapi.json, which list every route, once the service is on a server
@@ -74,8 +81,10 @@ app.include_router(auth_router)
 app.include_router(media_router)
 app.include_router(agents_router)
 app.include_router(approvals_router)
+app.include_router(bench_router)
 app.include_router(chat_router)
 app.include_router(conversations_router)
+app.include_router(costs_router)
 app.include_router(files_router)
 app.include_router(feedback_router)
 app.include_router(forks_router)
@@ -87,5 +96,7 @@ app.include_router(notes_router)
 app.include_router(jobs_router)
 app.include_router(permissions_router)
 app.include_router(runs_router)
+app.include_router(settings_router)
 app.include_router(tools_router)
+app.include_router(workflows_router)
 # /media is served by app/api/media_files.py, which checks the sign-in

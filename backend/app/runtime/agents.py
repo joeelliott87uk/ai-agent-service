@@ -1,8 +1,13 @@
 from functools import lru_cache
 
 from app.providers.openai_provider import OpenAIProvider
+from app.runtime import pricing
 from app.runtime.loop import run_loop
 from app.runtime.permissions import Permissions
+from app.runtime.swarm import TOOL_NAME as SWARM_TOOL
+from app.runtime.team import ASSIGN_TOOL, BOARD_TOOL
+from app.runtime.workflows import MAX_NUDGES
+from app.runtime.workflows import TOOL_NAME as WORKFLOW_TOOL
 from app.tools.catalog import build_tools
 
 PERSONAS = {
@@ -66,6 +71,10 @@ def with_notes(system_prompt, notes):
 async def describe_appearance(provider, portrait):
     messages = [{"role": "user", "content": DESCRIBE_PROMPT, "images": [portrait]}]
     reply = await provider.complete(messages, [])
+    budget = pricing.current_budget.get()
+
+    if budget is not None:
+        budget.add(reply.usage)  # looking at the headshot is a model request like any other, so it is on the run's bill
 
     return (reply.message or "").strip() or None
 
@@ -73,7 +82,7 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
-    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None,
+    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None,
 ):
     provider = provider or default_provider()
 
@@ -81,7 +90,25 @@ async def run_agent(
         messages = resume
     else:
         messages = list(history or [])
-        messages.append({"role": "user", "content": message, **({"images": images} if images else {})})
+        opening = f"{message}\n\n{workflow.brief()}" if workflow is not None else message
+        messages.append({"role": "user", "content": opening, **({"images": images} if images else {})})
+
+    helper_tools = allowed_tools  # a helper gets the tools its recruiter was given, and never the workflow's own
+
+    if workflow is not None and allowed_tools is not None:
+        allowed_tools = [*allowed_tools, WORKFLOW_TOOL]  # following a workflow never depends on which tools an agent has
+
+    recruiting = swarm is not None and swarm.may_recruit and (helper_tools is None or len(helper_tools) > 0)  # an agent with no tools has nothing to hand a helper
+
+    leading = team is not None and team.may_assign and (helper_tools is None or len(helper_tools) > 0)
+
+    if leading:
+        team.allowed_tools = helper_tools
+        allowed_tools = None if allowed_tools is None else [*allowed_tools, ASSIGN_TOOL, BOARD_TOOL]
+
+    if recruiting:
+        swarm.allowed_tools = helper_tools
+        allowed_tools = None if allowed_tools is None else [*allowed_tools, SWARM_TOOL]
 
     permissions = Permissions(None if allowed_tools is None else frozenset(allowed_tools))
 
@@ -92,10 +119,37 @@ async def run_agent(
 
     tools = tools + list(extra_tools or [])
 
+    if recruiting:
+        tools = tools + [swarm.tool()]
+
+    if leading:
+        tools = tools + team.tools()
+
+    if workflow is not None:
+        tools = tools + [workflow.tool()]
+        system = f"{system}\n\n{workflow.system_block()}" if system else workflow.system_block()
+
     limits = {"max_steps": max_steps} if max_steps else {}
 
-    return await run_loop(
-        provider, messages, tools, system=system, permissions=permissions, approve=approve,
-        deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
-        before_tool=snapshots.before if snapshots is not None else None, budget=budget, **limits,
-    )
+    async def go():
+        return await run_loop(
+            provider, messages, tools, system=system, permissions=permissions, approve=approve,
+            deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
+            before_tool=snapshots.before if snapshots is not None else None, budget=budget, **limits,
+        )
+
+    result = await go()
+    nudges = 0
+
+    # A model sometimes answers as if it were done part way through a workflow. It is told where it is and carries on,
+    # a couple of times at most, so a workflow is not left half done without anyone noticing
+    while workflow is not None and not workflow.finished and not result.stopped_early and nudges < MAX_NUDGES:
+        nudges += 1
+        messages.append({"role": "user", "content": workflow.nudge()})
+        more = await go()
+        more.steps = result.steps + more.steps
+        more.trace = result.trace + more.trace
+        more.image = more.image or result.image
+        result = more
+
+    return result

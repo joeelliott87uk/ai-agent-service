@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.chat import ChatRequest, chat
 from app.auth.deps import current_user
-from app.auth.owners import agent_for, guard, run_for
+from app.auth.owners import agent_for, guard, run_for, workflow_for
 from app.persistence import database
 from app.persistence.database import get_session
 from app.persistence.models import Conversation
@@ -29,6 +29,9 @@ async def start_chat(request: ChatRequest, session: Session = Depends(get_sessio
         raise HTTPException(status_code=422, detail="history is only for chats without an agent")
 
     agent_for(session, request.agent_id, user)
+
+    if request.workflow_id:
+        workflow_for(session, request.workflow_id, user)
 
     if jobs.running(request.agent_id):
         raise HTTPException(status_code=409, detail="This agent is already working on something. Stop it or wait for it to finish.")

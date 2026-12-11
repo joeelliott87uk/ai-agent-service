@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -170,6 +171,78 @@ def cost_of(prices, usage):
     return (new_tokens * fresh + written * fresh * 0.25 + cached_tokens * cached + usage.get("output", 0) * output) / 1_000_000
 
 
+# What a tool's own paid request costs, in dollars each, kept here beside the model prices. An image is priced from its
+# token counts when the image model has a token price, and at this flat price when it does not. A web search costs this
+# fee on top of the tokens it used. To change one, put {"tools": {"image": 0.04}} in prices.json
+TOOL_PRICES = {
+    "image": 0.04,
+    "search": 0.01,
+}
+
+
+def tool_price(kind):
+    mine = read_json(OVERRIDE_FILE).get("tools")
+    value = mine.get(kind) if isinstance(mine, dict) else None
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+
+    return TOOL_PRICES.get(kind, 0.0)
+
+
+# The run whose money is being counted. A tool that makes its own paid request (an image, a web search, and later voice
+# and video) charges it here, so nothing an agent does is left off the bill
+current_budget = contextvars.ContextVar("current_budget", default=None)
+
+
+def usage_from(response):
+    """Token counts from a provider's response, whichever of the usual shapes it has. None when it reports none."""
+    usage = getattr(response, "usage", None)
+    names = ("input_tokens", "output_tokens", None)
+
+    if usage is None:
+        usage, names = getattr(response, "usage_metadata", None), ("prompt_token_count", "candidates_token_count", "cached_content_token_count")
+
+    if usage is None:
+        return None
+
+    def count(name):
+        value = getattr(usage, name, 0) if name else 0
+
+        return value if isinstance(value, int) and value > 0 else 0
+
+    found = {"input": count(names[0]), "cached": count(names[2]), "output": count(names[1])}
+
+    return found if found["input"] or found["output"] else None
+
+
+def charge(kind, model_id, response=None, count=1):
+    """Adds what one side request cost to the run in progress, and returns the dollars. An image is priced from its token
+    counts when the image model has a price, and otherwise at a flat price per image. A web search is the model's tokens
+    plus the provider's fee per search. Outside a run (a headshot made from the agent form) nothing is charged."""
+    budget = current_budget.get()
+
+    if budget is None:
+        return 0.0
+
+    usage = usage_from(response) if response is not None else None
+    prices = price_for(model_id)
+    guessed = False
+
+    if kind == "image":
+        if usage and prices:
+            dollars = cost_of(prices, usage)
+        else:
+            dollars, guessed = tool_price("image"), True
+    else:
+        tokens = cost_of(prices or fallback_price(), usage) if usage else 0.0
+        dollars, guessed = tokens + tool_price("search") * count, prices is None
+
+    budget.add_extra(kind, dollars, guessed)
+
+    return dollars
+
+
 class Budget:
     """Adds up what a run costs as it goes, and says when it has spent its limit. With no limit it only measures.
     A model with no known price is costed at a high default, so a limit still works and is never silently skipped."""
@@ -182,6 +255,8 @@ class Budget:
         self.limit = limit
         self.spent = 0.0
         self.requests = 0
+        self.extras = {}  # what images, web searches and other side requests cost, by kind. It is part of spent
+        self.extra_calls = 0
 
     def add(self, usage):
         if not usage:
@@ -189,6 +264,12 @@ class Budget:
 
         self.spent += cost_of(self.prices, usage)
         self.requests += 1
+
+    def add_extra(self, kind, dollars, guessed=False):
+        self.spent += dollars
+        self.extras[kind] = self.extras.get(kind, 0.0) + dollars
+        self.extra_calls += 1
+        self.estimated = self.estimated or guessed
 
     def exceeded(self):
         return self.limit is not None and self.spent >= self.limit

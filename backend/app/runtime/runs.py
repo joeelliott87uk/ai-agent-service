@@ -89,6 +89,8 @@ class Run:
         self.stop = asyncio.Event()
         self.events = []
         self.began = None
+        self.workflow = None  # the workflow this run follows, when it follows one
+        self.team = None  # the team this run leads, when it leads one
 
     def add(self, item):
         self.events.append(item)
@@ -142,6 +144,8 @@ class Run:
             "detail": self.detail,
             "seconds": int(time.monotonic() - self.started),
             "events": [dict(item) for item in self.events[-LIVE_EVENTS:]],
+            **({"workflow": self.workflow.state()} if self.workflow is not None else {}),
+            **({"team": self.team.state()} if self.team is not None and self.team.parts else {}),
         }
 
     def report(self, name, result):

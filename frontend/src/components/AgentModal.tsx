@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { generateHeadshot, getTools, mediaUrl } from '../api';
-import type { Agent, Gender, HeadshotRequest, Model, NewAgent, ToolInfo } from '../api';
+import { generateHeadshot, getSuggestion, getTools, mediaUrl } from '../api';
+import type { Agent, Gender, HeadshotRequest, Model, NewAgent, Suggestion, ToolInfo } from '../api';
 
 const DATED = /-\d{4}-\d{2}-\d{2}$/;
 const MAX_PROMPT_TRIES = 3;
@@ -17,6 +17,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
     const [description, setDescription] = useState(agent?.description ?? '');
     const [gender, setGender] = useState<Gender | ''>(agent?.gender ?? '');
     const [modelId, setModelId] = useState(agent?.model_id ?? '');
+    const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
     const [headshot, setHeadshot] = useState(agent?.headshot ?? '');
     const [systemPrompt, setSystemPrompt] = useState(agent?.system_prompt ?? '');
     const [showAll, setShowAll] = useState(false);
@@ -44,6 +45,17 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
         getTools().then(setToolList).catch(() => setToolList([]));
     }, []);
 
+    // An autonomous agent takes on bigger jobs, so it is advised on those
+    useEffect(() => {
+        let current = true;
+
+        getSuggestion(autonomous ? 'medium' : 'small')
+            .then(found => { if (current) setSuggestion(found); })
+            .catch(() => { if (current) setSuggestion(null); });
+
+        return () => { current = false; };
+    }, [autonomous]);
+
     const enabledTools = chosenTools ?? toolList.map(t => t.name);
     const modelCapabilities = models.find(m => m.id === modelId)?.capabilities ?? null;
 
@@ -58,6 +70,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
     const visibleModels = models.filter(m => showAll || !DATED.test(m.id) || m.id === modelId);
     const providers = [...new Set(visibleModels.map(m => m.provider))];
     const modelIsListed = models.some(m => m.id === modelId);
+    const suggested = suggestion?.pick && models.some(m => m.id === suggestion.pick?.model) ? suggestion.pick.model : null;
     const promptTriesLeft = MAX_PROMPT_TRIES - promptTries;
 
     async function generate(request: HeadshotRequest) {
@@ -149,12 +162,20 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                             {providers.map(provider => (
                                 <optgroup key={provider} label={provider}>
                                     {visibleModels.filter(m => m.provider === provider).map(m => (
-                                        <option key={m.id} value={m.id}>{m.id}</option>
+                                        <option key={m.id} value={m.id}>{m.id}{m.id === suggested ? ' (suggested)' : ''}</option>
                                     ))}
                                 </optgroup>
                             ))}
                         </select>
                     </label>
+                    {suggested && suggestion && (
+                        <div className="headshotHint" data-testid="modelSuggestion">
+                            Suggested: {suggested}{suggestion.confident ? '' : ' (early results)'}. {suggestion.basis}
+                            {suggested !== modelId && (
+                                <> <button type="button" className="linkButton" onClick={() => setModelId(suggested)}>Use it</button></>
+                            )}
+                        </div>
+                    )}
                     <label className="checkRow">
                         <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} />
                         Show dated versions

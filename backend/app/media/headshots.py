@@ -7,6 +7,7 @@ from pathlib import Path
 from openai import AsyncOpenAI
 
 from app.providers.openai_provider import IMAGE_MODEL
+from app.runtime import pricing
 
 MEDIA_DIR = Path(__file__).resolve().parents[2] / "media"
 HEADSHOT_DIR = MEDIA_DIR / "headshots"
@@ -86,6 +87,8 @@ async def generate_image(prompt):
         size="1024x1024",
         quality="low",
     )
+    pricing.charge("image", IMAGE_MODEL, result)  # to the run in progress, or to the ledger when made from the agent form
+
     return base64.b64decode(result.data[0].b64_json)
 
 

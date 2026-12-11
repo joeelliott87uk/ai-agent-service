@@ -1,0 +1,493 @@
+import asyncio
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.chat import ChatRequest
+from app.api.run_service import workflow_run
+from app.persistence.database import get_session
+from app.persistence.models import Agent, RunRecord, User, Workflow
+from app.providers import registry
+from app.providers.fake_provider import FakeProvider
+from app.runtime.agents import run_agent
+from app.runtime.types import ModelInfo, ModelReply, ToolCall
+from app.runtime.workflows import MAX_NUDGES, TOOL_NAME, WorkflowRun, snapshot
+from main import app
+
+PLAN = {"name": "Plan", "instructions": "Write the plan to plan.md.", "gate": "none", "command": None}
+BUILD = {"name": "Build", "instructions": "Build what the plan says.", "gate": "command", "command": "python3 test_app.py"}
+REPORT = {"name": "Report", "instructions": "Tell the user what was built.", "gate": "approval", "command": None}
+SHIP = {"name": "Ship it", "scope": "Only files under app/.", "phases": [PLAN, BUILD, REPORT]}
+
+
+def done(phase, call_id="1"):
+    return ModelReply(tool_calls=[ToolCall(id=call_id, name=TOOL_NAME, arguments={"phase": phase, "summary": f"{phase} is done."})])
+
+
+def say(text):
+    return ModelReply(message=text)
+
+
+def passing(output="Exit code 0.\nok"):
+    calls = []
+
+    async def run_command(command, workspace=None, timeout=None, dev=False):
+        calls.append((command, workspace, dev))
+
+        return output
+
+    run_command.calls = calls
+
+    return run_command
+
+
+def flow(phase=0, save=None, run_command=None, workflow=SHIP):
+    return WorkflowRun(workflow, phase, save, "the-workspace", run_command or passing())
+
+
+# The phase engine.
+
+def test_a_run_starts_in_the_first_phase_and_is_told_only_that_phase():
+    run = flow()
+
+    assert run.state() == {"name": "Ship it", "phase": 0, "phases": 3, "finished": False, "current": "Plan", "names": ["Plan", "Build", "Report"], "max_changed_lines": None}
+    assert run.brief() == "[Workflow phase 1 of 3: Plan]\nWrite the plan to plan.md."
+    assert "Build what the plan says" not in run.brief() + run.system_block()  # later instructions are not given early
+
+
+def test_the_system_block_names_every_phase_and_the_scope_and_never_changes():
+    run = flow()
+    before = run.system_block()
+
+    assert '"Ship it"' in before and "1. Plan\n2. Build\n3. Report" in before
+    assert "Scope, which applies in every phase: Only files under app/." in before and TOOL_NAME in before
+
+    asyncio.run(run.complete("Plan", "s"))
+
+    assert run.system_block() == before  # so it stays in the provider's cache
+    assert "Scope" not in flow(workflow={**SHIP, "scope": None}).system_block()
+
+
+def test_completing_a_phase_moves_on_saves_the_place_and_gives_the_next_instructions():
+    saved = []
+    run = flow(save=saved.append)
+
+    reply = asyncio.run(run.complete("Plan", "Wrote the plan."))
+
+    assert reply == 'Phase "Plan" is complete.\n\n[Workflow phase 2 of 3: Build]\nBuild what the plan says. Before the next phase starts, this check must succeed: python3 test_app.py'
+    assert saved == [1] and run.state()["current"] == "Build"
+
+
+def test_a_phase_cannot_be_skipped_or_finished_out_of_turn():
+    saved = []
+    run = flow(save=saved.append)
+
+    reply = asyncio.run(run.complete("Report", "Skipping ahead."))
+
+    assert reply == 'Error: the phase in hand is "Plan", not "Report". Finish that one first.'
+    assert saved == [] and run.phase == 0
+
+
+def test_a_command_gate_holds_the_phase_until_the_command_succeeds():
+    saved = []
+    failing = passing("Exit code 1.\nAssertionError: 2 != 3")
+    run = flow(1, saved.append, failing)
+
+    reply = asyncio.run(run.complete("Build", "Built it."))
+
+    assert reply.startswith("The check for this phase failed, so it is not complete.") and "$ python3 test_app.py\nExit code 1.\nAssertionError: 2 != 3" in reply
+    assert failing.calls == [("python3 test_app.py", "the-workspace", True)] and saved == [] and run.phase == 1
+
+    run.run_command = passing()
+
+    assert asyncio.run(run.complete("Build", "Fixed it.")).startswith('Phase "Build" is complete.')
+    assert saved == [2] and "The user must approve this phase" in run.brief()
+
+
+def test_only_an_approval_phase_asks_the_user_and_only_for_the_phase_in_hand():
+    assert not flow(0).needs_approval({"phase": "Plan", "summary": "s"})
+    assert flow(2).needs_approval({"phase": "Report", "summary": "s"})
+    assert not flow(2).needs_approval({"phase": "Plan", "summary": "s"})  # a wrong name is refused by the tool itself, with no card
+    assert not flow(3).needs_approval({"phase": "Report", "summary": "s"})
+
+
+def test_after_the_last_phase_the_workflow_is_finished():
+    saved = []
+    run = flow(2, saved.append)
+
+    reply = asyncio.run(run.complete("Report", "Reported."))
+
+    assert reply == 'Phase "Report" is complete.\n\nEvery phase of the workflow is complete. Give the user your final report now.'
+    assert run.finished and run.current is None and saved == [3]
+    assert run.state() == {"name": "Ship it", "phase": 3, "phases": 3, "finished": True, "current": None, "names": ["Plan", "Build", "Report"], "max_changed_lines": None}
+    assert asyncio.run(run.complete("Report", "again")) == "Every phase is already complete. Give the user your final report."
+
+
+def test_a_saved_place_outside_the_workflow_is_brought_back_inside():
+    assert flow(99).finished and flow(-4).phase == 0
+
+
+def test_a_run_keeps_a_copy_of_its_workflow():
+    workflow = Workflow(name="Ship it", scope="", phases=[dict(PLAN)])
+
+    copy = snapshot(workflow)
+    workflow.phases[0]["name"] = "Changed later"
+
+    assert copy == {"name": "Ship it", "scope": None, "phases": [PLAN], "max_changed_lines": None}
+
+
+# A workflow through the real agent loop.
+
+def run(provider, workflow_run, **options):
+    return asyncio.run(run_agent("Ship the feature.", provider=provider, system="Be precise.", workflow=workflow_run, **options))
+
+
+def test_an_agent_works_through_the_phases_in_order():
+    provider = FakeProvider([done("Plan", "1"), done("Build", "2"), done("Report", "3"), say("All shipped.")])
+    workflow_run = flow()
+
+    async def approve(tool, arguments):
+        return True
+
+    result = run(provider, workflow_run, approve=approve)
+
+    assert result.text == "All shipped." and workflow_run.finished
+    assert [step["tool"] for step in result.steps] == [TOOL_NAME] * 3
+    assert provider.calls[0][0]["content"] == "Ship the feature.\n\n[Workflow phase 1 of 3: Plan]\nWrite the plan to plan.md."
+    assert provider.systems[0].startswith("Be precise.\n\nYou are following a workflow") and len(set(provider.systems)) == 1
+    assert TOOL_NAME in provider.tool_names[0]
+    assert "[Workflow phase 2 of 3: Build]" in result.steps[0]["result"]
+
+
+def test_a_phase_that_needs_approval_waits_for_the_user():
+    asked = []
+
+    async def refuse(tool, arguments):
+        asked.append((tool, arguments))
+
+        return False
+
+    provider = FakeProvider([done("Report"), say("Waiting for your approval.")] + [say("Still waiting.")] * MAX_NUDGES)
+    workflow_run = flow(2)
+
+    result = run(provider, workflow_run, approve=refuse)
+
+    assert asked == [(TOOL_NAME, {"phase": "Report", "summary": "Report is done."})]
+    assert "did not approve" in result.steps[0]["result"] and not workflow_run.finished and workflow_run.phase == 2
+
+
+def test_an_agent_with_few_tools_can_still_follow_a_workflow():
+    provider = FakeProvider([done("Plan"), say("Stopping here.")] + [say("Done.")] * MAX_NUDGES)
+    workflow_run = flow()
+
+    result = run(provider, workflow_run, allowed_tools=["web_fetch"])
+
+    assert provider.tool_names[0] == ["web_fetch", TOOL_NAME]
+    assert result.steps[0]["result"].startswith('Phase "Plan" is complete.') and workflow_run.phase == 1
+
+
+def test_an_agent_that_stops_part_way_is_told_to_carry_on():
+    provider = FakeProvider([say("I think that is everything."), done("Plan"), done("Build", "2"), done("Report", "3"), say("Now it is done.")])
+    workflow_run = flow(workflow={**SHIP, "phases": [PLAN, {**BUILD, "gate": "none"}, {**REPORT, "gate": "none"}]})
+
+    result = run(provider, workflow_run)
+
+    assert result.text == "Now it is done." and workflow_run.finished and len(result.steps) == 3
+    nudge = provider.calls[1][-1]
+    assert nudge == {"role": "user", "content": f"The workflow is not finished. You are in phase 1 of 3, Plan. Carry on with it, and call {TOOL_NAME} when it is done."}
+    assert sum(1 for entry in result.trace if entry["kind"] == "model") == 5  # the work before the nudge is kept in the record
+
+
+def test_the_nudging_gives_up_after_a_couple_of_tries():
+    provider = FakeProvider([say("Done.")] * (MAX_NUDGES + 1))
+    workflow_run = flow()
+
+    result = run(provider, workflow_run)
+
+    assert len(provider.calls) == MAX_NUDGES + 1 and not workflow_run.finished and result.text == "Done."
+
+
+def test_a_run_that_was_stopped_is_not_nudged():
+    provider = FakeProvider([ModelReply(tool_calls=[ToolCall(id=str(n), name="read_file", arguments={"path": f"{n}.txt"})]) for n in range(3)])
+    workflow_run = flow()
+
+    result = run(provider, workflow_run, max_steps=2)
+
+    assert result.stopped_early and len(provider.calls) == 2
+
+
+def test_without_a_workflow_a_run_is_as_it_was():
+    provider = FakeProvider([say("Hello.")])
+
+    result = asyncio.run(run_agent("Hi", provider=provider, system="Be precise."))
+
+    assert result.text == "Hello." and provider.calls[0][0]["content"] == "Hi" and provider.systems == ["Be precise."]
+    assert TOOL_NAME not in provider.tool_names[0]
+
+
+# Chat, and the place a run has reached.
+
+@pytest.fixture
+def provider(session, monkeypatch):
+    fake = FakeProvider([], models=[ModelInfo(id="fake-chat", provider="fake", kind="chat")])
+    monkeypatch.setattr(registry, "PROVIDERS", {"fake": lambda model_id=None: fake})
+    registry.clear_cache()
+    app.dependency_overrides[get_session] = lambda: session
+
+    yield fake
+
+    app.dependency_overrides.clear()
+    registry.clear_cache()
+
+
+def save_agent(session, owner=None):
+    agent = Agent(name="Atlas", description="", gender="female", model_id="fake-chat", voice_id=None, headshot="", system_prompt="Be precise.", owner_id=owner)
+    session.add(agent)
+    session.commit()
+
+    return agent
+
+
+def save_workflow(session, owner=None, phases=None):
+    workflow = Workflow(name="Ship it", scope=None, owner_id=owner, phases=phases or [dict(PLAN), {**REPORT, "gate": "none"}])
+    session.add(workflow)
+    session.commit()
+
+    return workflow
+
+
+def test_a_chat_follows_the_workflow_it_was_given_and_reports_where_it_got_to(provider, session):
+    agent, workflow = save_agent(session), save_workflow(session)
+    provider.replies = [done("Plan"), say("Planned. Stopping for today.")] + [say("Stopping.")] * MAX_NUDGES
+
+    reply = TestClient(app).post("/chat", json={"message": "Ship it", "agent_id": str(agent.id), "workflow_id": str(workflow.id)}).json()
+
+    assert reply["workflow"] == {"name": "Ship it", "phase": 1, "phases": 2, "finished": False, "current": "Report", "names": ["Plan", "Report"], "max_changed_lines": None}
+
+    session.expire_all()
+    record = session.get(RunRecord, uuid.UUID(reply["run"]["id"]))
+
+    assert record.phase == 1 and record.workflow["phases"][0]["name"] == "Plan"
+
+
+def test_a_chat_without_a_workflow_reports_none_and_an_unknown_one_is_not_found(provider, session):
+    agent = save_agent(session)
+    provider.replies = [say("Hello.")]
+    client = TestClient(app)
+
+    assert client.post("/chat", json={"message": "hi", "agent_id": str(agent.id)}).json()["workflow"] is None
+    assert client.post("/chat", json={"message": "hi", "agent_id": str(agent.id), "workflow_id": str(uuid.uuid4())}).status_code == 404
+    assert client.post("/chat/start", json={"message": "hi", "agent_id": str(agent.id), "workflow_id": str(uuid.uuid4())}).status_code == 404
+
+
+def test_a_resumed_run_carries_on_in_the_phase_it_had_reached_with_the_copy_it_started_with(session):
+    agent, workflow = save_agent(session), save_workflow(session)
+    record = RunRecord(agent_id=agent.id, goal="Ship it", status="paused", workflow=snapshot(workflow), phase=1)
+    session.add(record)
+    session.commit()
+    workflow.phases = [{**PLAN, "name": "Rewritten since"}]
+    session.commit()
+
+    resumed = workflow_run(session, ChatRequest(message="Ship it", agent_id=agent.id, resume_run=record.id, workflow_id=workflow.id), record.id, "w")
+
+    assert resumed.state() == {"name": "Ship it", "phase": 1, "phases": 2, "finished": False, "current": "Report", "names": ["Plan", "Report"], "max_changed_lines": None}
+
+    asyncio.run(resumed.complete("Report", "Reported."))
+    session.expire_all()
+
+    assert session.get(RunRecord, record.id).phase == 2
+
+
+def test_a_run_with_no_workflow_has_none(session):
+    agent = save_agent(session)
+    record = RunRecord(agent_id=agent.id, goal="hi", status="running")
+    session.add(record)
+    session.commit()
+
+    assert workflow_run(session, ChatRequest(message="hi", agent_id=agent.id), record.id, "w") is None
+
+
+# Writing workflows.
+
+def body(**changes):
+    return {"name": "Ship it", "description": "How we ship.", "scope": "Only app/.", "phases": [PLAN, BUILD, REPORT], **changes}
+
+
+def test_a_workflow_can_be_written_read_changed_and_deleted(provider, session):
+    client = TestClient(app)
+
+    made = client.post("/workflows", json=body())
+
+    assert made.status_code == 201
+    workflow = made.json()
+    assert (workflow["name"], workflow["scope"], len(workflow["phases"])) == ("Ship it", "Only app/.", 3)
+    assert workflow["phases"][1] == BUILD and workflow["phases"][0]["command"] is None
+    assert client.get("/workflows").json() == [workflow] and client.get(f"/workflows/{workflow['id']}").json() == workflow
+
+    changed = client.put(f"/workflows/{workflow['id']}", json=body(name="Ship faster", scope="", phases=[PLAN])).json()
+
+    assert (changed["name"], changed["scope"], len(changed["phases"])) == ("Ship faster", None, 1)
+    assert client.delete(f"/workflows/{workflow['id']}").status_code == 204
+    assert client.get("/workflows").json() == [] and client.get(f"/workflows/{workflow['id']}").status_code == 404
+
+
+@pytest.mark.parametrize("bad", [
+    body(name="  "),
+    body(phases=[]),
+    body(phases=[PLAN] * 2),  # two phases with one name
+    body(phases=[{**PLAN, "name": "plan"}, PLAN]),
+    body(phases=[{**BUILD, "command": None}]),  # a command gate with no command
+    body(phases=[{**PLAN, "gate": "vibes"}]),
+    body(phases=[{**PLAN, "instructions": ""}]),
+    body(phases=[{**PLAN, "name": f"Phase {n}"} for n in range(21)]),
+    body(extra="field"),
+])
+def test_a_workflow_that_makes_no_sense_is_refused(provider, bad):
+    assert TestClient(app).post("/workflows", json=bad).status_code == 422
+
+
+def test_a_command_is_only_kept_for_a_command_gate(provider):
+    made = TestClient(app).post("/workflows", json=body(phases=[{**PLAN, "command": "rm -rf /"}])).json()
+
+    assert made["phases"][0]["command"] is None
+
+
+def test_with_sign_in_on_a_workflow_belongs_to_whoever_wrote_it(provider, session, monkeypatch):
+    from app.auth.sessions import COOKIE, start_session
+
+    monkeypatch.setenv("AUTH", "on")
+    joe, sam = User(username="joe", password_hash="x"), User(username="sam", password_hash="x")
+    session.add_all([joe, sam])
+    session.commit()
+
+    def client(user=None):
+        made = TestClient(app)
+
+        if user is not None:
+            made.cookies.set(COOKIE, start_session(session, user))
+
+        return made
+
+    workflow = client(joe).post("/workflows", json=body()).json()
+    path = f"/workflows/{workflow['id']}"
+
+    assert client(joe).get("/workflows").json() == [workflow] and client(sam).get("/workflows").json() == []
+    assert client(sam).get(path).status_code == 404
+    assert client(sam).put(path, json=body(name="Mine now")).status_code == 404
+    assert client(sam).delete(path).status_code == 404
+    assert client().get("/workflows").status_code == 401 and client().post("/workflows", json=body()).status_code == 401
+
+    sams_agent = save_agent(session, owner=sam.id)
+    chat = {"message": "Ship it", "agent_id": str(sams_agent.id), "workflow_id": workflow["id"]}
+
+    assert client(sam).post("/chat", json=chat).status_code == 404  # nobody can run an agent on someone else's workflow
+    assert client(sam).post("/chat/start", json=chat).status_code == 404
+    assert client(joe).get(path).json()["name"] == "Ship it"
+
+
+# Staying on the plan in a long run, and showing where the run is while it works.
+
+def test_a_phases_instructions_are_never_shortened_however_long_the_run_gets():
+    from app.runtime.loop import KEEP_RECENT, SHRINK_ABOVE, compact
+
+    long_phase = {**PLAN, "instructions": "Follow every rule below. " + "rule " * 600}
+    brief = flow(workflow={**SHIP, "phases": [PLAN, long_phase]}, phase=1).brief()
+    messages = [{"role": "tool", "tool_call_id": "0", "content": f'Phase "Plan" is complete.\n\n{brief}'}]
+    messages += [{"role": "tool", "tool_call_id": str(n), "content": "x" * (SHRINK_ABOVE + 500)} for n in range(1, KEEP_RECENT + 3)]
+
+    compact(messages)
+
+    assert len(brief) > SHRINK_ABOVE and messages[0]["content"].endswith(brief)  # the plan is whole
+    assert "more characters of this older output were removed" in messages[1]["content"]  # ordinary old output is still shortened
+
+
+def test_a_run_in_progress_reports_its_phase(provider, session):
+    from app.runtime.runs import Run
+
+    run = Run()
+
+    assert "workflow" not in run.snapshot()
+
+    run.workflow = flow(1)
+
+    assert run.snapshot()["workflow"] == {"name": "Ship it", "phase": 1, "phases": 3, "finished": False, "current": "Build", "names": ["Plan", "Build", "Report"], "max_changed_lines": None}
+
+
+# The limit on how much a job may change.
+
+def limited(limit, size, phase=0):
+    return WorkflowRun({**SHIP, "max_changed_lines": limit}, phase, None, "w", passing(), changed_lines=lambda: size)
+
+
+def test_a_job_over_its_change_limit_cannot_complete_a_phase():
+    run = limited(100, 4000)
+
+    reply = asyncio.run(run.complete("Plan", "Rewrote everything."))
+
+    assert reply.startswith("This job has changed 4000 lines, which is over the limit of 100 the user set, so the phase is not complete.")
+    assert "revert_to_checkpoint" in reply and run.phase == 0
+
+
+def test_a_job_within_its_limit_carries_on_and_the_limit_is_told_up_front():
+    run = limited(100, 100)
+
+    assert asyncio.run(run.complete("Plan", "A small fix.")).startswith('Phase "Plan" is complete.')
+    assert "at most 100 lines in total" in run.system_block() and run.state()["max_changed_lines"] == 100
+
+
+def test_with_no_limit_or_no_way_to_measure_nothing_is_held_back():
+    assert asyncio.run(limited(None, 99999).complete("Plan", "s")).startswith('Phase "Plan" is complete.')
+    assert asyncio.run(limited(100, None).complete("Plan", "s")).startswith('Phase "Plan" is complete.')
+    assert "lines in total" not in flow().system_block()
+
+
+def test_changed_lines_are_counted_against_the_workspace_before_the_runs_first_change(tmp_path):
+    from app.runtime.snapshots import Snapshots
+
+    workspace = tmp_path / "agent"
+    workspace.mkdir()
+    (workspace / "app.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    snapshots = Snapshots(workspace, uuid.uuid4())
+
+    if not snapshots.available():
+        pytest.skip("git is not installed")
+
+    assert snapshots.changed_lines() == 0  # nothing has been changed by this run yet
+
+    snapshots.take("before the first edit")
+    (workspace / "app.py").write_text("one\nTWO\nthree\nfour\n", encoding="utf-8")
+    (workspace / "new.py").write_text("a\nb\n", encoding="utf-8")
+
+    assert snapshots.changed_lines() == 5  # one line replaced (2), one added (1), two in a new file (2)
+
+    (workspace / "app.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    (workspace / "new.py").unlink()
+
+    assert snapshots.changed_lines() == 0  # putting it back brings the count back down
+
+
+def test_a_job_can_set_its_own_limit_over_the_workflows(session):
+    agent, workflow = save_agent(session), save_workflow(session)
+    workflow.max_changed_lines = 500
+    session.commit()
+
+    def started(**extra):
+        record = RunRecord(agent_id=agent.id, goal="g", status="running")
+        session.add(record)
+        session.commit()
+
+        return workflow_run(session, ChatRequest(message="g", agent_id=agent.id, workflow_id=workflow.id, **extra), record.id, "w").limit
+
+    assert started() == 500 and started(max_changed_lines=50) == 50 and started(max_changed_lines=0) is None
+
+
+def test_a_workflow_saves_its_change_limit_and_refuses_one_that_makes_no_sense(provider):
+    client = TestClient(app)
+
+    made = client.post("/workflows", json=body(max_changed_lines=200)).json()
+
+    assert made["max_changed_lines"] == 200 and client.post("/workflows", json=body()).json()["max_changed_lines"] is None
+    assert client.put(f"/workflows/{made['id']}", json=body(max_changed_lines=None)).json()["max_changed_lines"] is None
+    assert client.post("/workflows", json=body(max_changed_lines=0)).status_code == 422
+    assert client.post("/chat", json={"message": "x", "agent_id": str(uuid.uuid4()), "max_changed_lines": -1}).status_code == 422

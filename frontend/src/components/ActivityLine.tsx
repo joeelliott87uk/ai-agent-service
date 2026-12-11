@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Square, X } from 'lucide-react';
-import type { Activity, WorkEvent, WorkLog } from '../api';
+import { money } from '../api';
+import type { Activity, RunCost, WorkEvent, WorkLog } from '../api';
 
 const PHRASES: Record<string, string> = {
     read_file: 'Reading a file',
@@ -81,12 +82,30 @@ export function WorkList({ events }: { events?: WorkEvent[] }) {
     );
 }
 
+// Side costs that are part of a run's total, named as the user knows them
+const EXTRAS: Record<string, string> = { image: 'images', search: 'web searches', helpers: 'helper agents', team: 'team' };
+
+// What the run cost next to what it was expected to cost, or nothing when the model gave no token counts to price
+export function costText(cost?: RunCost | null) {
+    if (!cost || cost.dollars === null) return null;
+
+    const extras = Object.entries(cost.extras ?? {}).filter(([, dollars]) => dollars > 0);
+    const guess = (extras.length ? ` (${extras.map(([kind, dollars]) => `${EXTRAS[kind] ?? kind} ${money(dollars)}`).join(', ')})` : '')
+        + (cost.price_is_a_guess ? ' (price is a guess)' : '');
+
+    if (cost.estimate === null) return `cost ${money(cost.dollars)}${guess}`;
+
+    return `cost ${money(cost.dollars)}${guess} · ${cost.over ? 'over the' : 'estimate'} ${money(cost.over && cost.high !== null ? cost.high : cost.estimate)}${cost.over ? ' estimate' : ''}`;
+}
+
 export function WorkSummary({ log }: { log: WorkLog }) {
-    if (log.events.length === 0) return null;
+    const cost = costText(log.cost);
+
+    if (log.events.length === 0) return cost ? <div className="workSummary">{cost.charAt(0).toUpperCase() + cost.slice(1)}</div> : null;
 
     return (
         <details className="workSummary">
-            <summary>Worked for {clock(log.seconds)} · {stepCount(log.steps)}</summary>
+            <summary>Worked for {clock(log.seconds)} · {stepCount(log.steps)}{cost ? ` · ${cost}` : ''}</summary>
             <WorkList events={log.events} />
         </details>
     );

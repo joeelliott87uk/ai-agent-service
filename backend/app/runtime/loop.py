@@ -14,6 +14,8 @@ from app.runtime import failures
 from app.runtime.permissions import Permissions
 from app.runtime.types import ToolResult
 
+PHASE_MARK = "[Workflow phase "  # the same mark app/runtime/workflows.py puts at the start of a phase's instructions
+
 load_dotenv()
 
 LOG = logging.getLogger("uvicorn.error")
@@ -129,6 +131,9 @@ def compact(messages):
     for step in steps[:-KEEP_RECENT]:
         message = messages[step]
         text = message["content"]
+
+        if PHASE_MARK in text:
+            continue  # a workflow phase's instructions are the plan the run is following: they stay whole however long it runs
 
         if len(text) > SHRINK_ABOVE:
             message["content"] = (

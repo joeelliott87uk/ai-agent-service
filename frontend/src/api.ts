@@ -58,12 +58,73 @@ export type SavedMessage = {
   feedback?: 'up' | 'down' | null;
 };
 
+// A structure the user wrote for an agent to follow: phases done in order, each with an optional gate before the next
+export type Gate = 'none' | 'approval' | 'command';
+export type Phase = { name: string; instructions: string; gate: Gate; command: string | null };
+export type Workflow = {
+  id: string; name: string; description: string; scope: string | null; phases: Phase[];
+  max_changed_lines?: number | null;  // the most lines a job may add and remove, or null for no limit
+  updated_at?: string;
+};
+export type NewWorkflow = Omit<Workflow, 'id' | 'updated_at'>;
+
+// One part of a job a team is doing, as it stands on the task board
+export type TeamPart = { name: string; status: 'building' | 'checking' | 'merged' | 'failed' | 'conflict' | 'interrupted'; files: string[]; model: string; note: string; dollars: number };
+
+// The limits on agents recruiting helpers and leading teams. Every one is a setting, changed here and never in code
+export type SwarmSettings = {
+  enabled: boolean; confirm: boolean; max_helpers: number; max_depth: number; helper_budget_dollars: number; helper_steps: number;
+  team_enabled: boolean; max_parts: number; check_rounds: number;
+};
+
+export async function getSwarmSettings(): Promise<SwarmSettings> {
+  const response = await fetch('/api/settings/swarm');
+  if (!response.ok) throw new Error('Could not load the settings');
+  return response.json();
+}
+
+export async function saveSwarmSettings(settings: SwarmSettings): Promise<SwarmSettings> {
+  const response = await fetch('/api/settings/swarm', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the settings');
+  return response.json();
+}
+
+// Where a run has got to in its workflow
+export type WorkflowState = { name: string; phase: number; phases: number; finished: boolean; current: string | null; names?: string[] };
+
+export async function getWorkflows(): Promise<Workflow[]> {
+  const response = await fetch('/api/workflows');
+  if (!response.ok) throw new Error('Could not load workflows');
+  return response.json();
+}
+
+export async function saveWorkflow(workflow: NewWorkflow, id?: string): Promise<Workflow> {
+  const response = await fetch(id ? `/api/workflows/${id}` : '/api/workflows', {
+    method: id ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(workflow),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the workflow');
+  return response.json();
+}
+
+export async function deleteWorkflow(id: string): Promise<void> {
+  const response = await fetch(`/api/workflows/${id}`, { method: 'DELETE' });
+  if (!response.ok) throw new Error('Could not delete the workflow');
+}
+
 export async function getChat(
   message: string,
   agentId: string,
   conversationId: string | null,
   images: string[] = [],
-): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null }> {
+  workflowId: string | null = null,
+  maxChangedLines: number | null = null,
+): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -72,6 +133,8 @@ export async function getChat(
       agent_id: agentId,
       conversation_id: conversationId ?? undefined,
       images: images.length ? images : undefined,
+      workflow_id: workflowId ?? undefined,
+      max_changed_lines: maxChangedLines ?? undefined,
     }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
@@ -133,9 +196,83 @@ export type WorkEvent =
       seconds: number | null;
     };
 
-export type WorkLog = { seconds: number; steps: number; events: WorkEvent[] };
+// What a run cost, with what it was expected to cost before it started. dollars is null when the model reported no token counts
+export type RunCost = {
+  dollars: number | null;
+  estimate: number | null;
+  high: number | null;
+  basis: string | null;
+  over: boolean;
+  price_is_a_guess: boolean;
+  extras?: Record<string, number>;  // what images and web searches cost. It is already part of dollars
+};
 
-export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[]; running?: boolean };
+export type WorkLog = { seconds: number; steps: number; events: WorkEvent[]; cost?: RunCost | null };
+
+export type Estimate = { dollars: number; high: number; basis: string; runs: number; cap: number | null; price_is_a_guess: boolean };
+
+export async function getEstimate(agentId: string): Promise<Estimate> {
+  const response = await fetch(`/api/agents/${agentId}/estimate`);
+  if (!response.ok) throw new Error('Could not estimate the cost');
+  return response.json();
+}
+
+export type Suggestion = {
+  pick: { model: string; reasoning: string | null; runs: number; passed: number; pass_rate: number; cost_per_finished: number | null } | null;
+  confident: boolean;
+  basis: string;
+};
+
+export async function getSuggestion(size: 'small' | 'medium' | 'large'): Promise<Suggestion> {
+  const response = await fetch(`/api/bench/suggest?size=${size}`);
+  if (!response.ok) throw new Error('Could not get a suggestion');
+  return response.json();
+}
+
+// The currency costs are shown in and how many of it one dollar buys. Every figure from the server is in dollars
+export type Currency = { code: string; rate: number };
+
+let currency: Currency = { code: 'USD', rate: 1 };
+
+export function setCurrency(next: Currency) {
+  currency = next;
+}
+
+export async function getCurrency(): Promise<Currency> {
+  const response = await fetch('/api/currency');
+  if (!response.ok) throw new Error('Could not load the currency');
+  return response.json();
+}
+
+function formatter(code: string, digits: number) {
+  return new Intl.NumberFormat(undefined, {
+    style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+}
+
+function format(amount: number, digits: number): string {
+  try {
+    return formatter(currency.code, digits).format(amount);
+  } catch {
+    return formatter('USD', digits).format(amount / (currency.rate || 1));  // a currency code the browser does not know
+  }
+}
+
+// A cost in the user's currency, always to the penny, so a small job reads as $0.14 and never as a row of zeros
+export function money(dollars: number): string {
+  const amount = dollars * currency.rate;
+
+  return amount > 0 && amount < 0.005 ? `<${format(0.01, 2)}` : format(amount, 2);
+}
+
+// A round figure such as a spending cap: $20 when it is whole, $15.36 when it is not
+export function roundMoney(dollars: number): string {
+  const amount = Math.round(dollars * currency.rate * 100) / 100;
+
+  return format(amount, Number.isInteger(amount) ? 0 : 2);
+}
+
+export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[]; running?: boolean; workflow?: WorkflowState; team?: TeamPart[] };
 
 export async function getActivity(agentId: string): Promise<Activity> {
   const response = await fetch(`/api/agents/${agentId}/activity`);

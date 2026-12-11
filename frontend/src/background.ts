@@ -1,6 +1,6 @@
-import type { WorkLog } from './api';
+import type { TeamPart, WorkLog, WorkflowState } from './api';
 
-export type ChatReply = { text: string; image: string | null; conversationId: string; log?: WorkLog | null };
+export type ChatReply = { text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[] };
 
 export type JobState =
   | { status: 'none' }
@@ -9,7 +9,7 @@ export type JobState =
       status: 'done';
       message: string;
       conversation_id: string | null;
-      result: { response: string; image: string | null; conversation_id: string; log?: WorkLog | null };
+      result: { response: string; image: string | null; conversation_id: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[] };
     }
   | { status: 'failed'; message: string; conversation_id: string | null; error: string };
 
@@ -52,7 +52,7 @@ export async function resumeChat(agentId: string, pollMs = POLL_MS): Promise<Cha
 
     if (job.status === 'done') {
       const { result } = job;
-      return { text: result.response, image: result.image, conversationId: result.conversation_id, ...(result.log ? { log: result.log } : {}) };
+      return { text: result.response, image: result.image, conversationId: result.conversation_id, ...(result.log ? { log: result.log } : {}), ...(result.workflow ? { workflow: result.workflow } : {}), ...(result.team?.length ? { team: result.team } : {}) };
     }
 
     if (job.status === 'failed') throw new Error(job.error);

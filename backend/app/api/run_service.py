@@ -1,9 +1,11 @@
 import logging
 
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
-from app.persistence.models import Agent, RunRecord
+from app.persistence.models import Agent, RunRecord, Workflow
 from app.runtime import checkpoints
+from app.runtime.workflows import WorkflowRun, snapshot
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +39,65 @@ def start_run(session, request, agent, conversation, text):
     checkpoints.set_status(engine, record.id, "running", None)
 
     return record.id, messages, checkpoint, saved_turn
+
+
+def workflow_run(session, request, run_id, workspace, changed_lines=None):
+    """The workflow a run follows, or None. A new run takes a copy of the workflow it was asked to follow. A resumed run
+    carries on with the copy it already has, in the phase it had reached, whatever has happened to the workflow since."""
+    engine = session.get_bind()
+
+    if request.resume_run is None and request.workflow_id is not None:
+        chosen = session.get(Workflow, request.workflow_id)
+
+        if chosen is None:
+            raise HTTPException(status_code=404, detail="Workflow not found")
+
+        copy = snapshot(chosen)
+
+        if request.max_changed_lines is not None:
+            copy["max_changed_lines"] = request.max_changed_lines or None  # this job's own limit. 0 lifts the limit for this job
+
+        with Session(engine) as own:
+            record = own.get(RunRecord, run_id)
+            record.workflow = copy
+            record.phase = 0
+            own.commit()
+
+    with Session(engine) as own:
+        record = own.get(RunRecord, run_id)
+        copy, phase = (record.workflow, record.phase) if record is not None else (None, 0)
+
+    if not copy:
+        return None
+
+    def save(reached):
+        with Session(engine) as own:
+            saved = own.get(RunRecord, run_id)
+
+            if saved is not None:
+                saved.phase = reached
+                own.commit()
+
+    return WorkflowRun(copy, phase, save, workspace, changed_lines=changed_lines)
+
+
+def team_board(session, run_id):
+    """The saved task board of a run that leads a team, and the function that saves it as it changes."""
+    engine = session.get_bind()
+
+    with Session(engine) as own:
+        record = own.get(RunRecord, run_id)
+        board = list(record.team or []) if record is not None else []
+
+    def save(parts):
+        with Session(engine) as own:
+            saved = own.get(RunRecord, run_id)
+
+            if saved is not None:
+                saved.team = parts
+                own.commit()
+
+    return board, save
 
 
 def finish_run(session, run_id, conversation_id, result):

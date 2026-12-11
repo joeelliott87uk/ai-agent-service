@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-from app.runtime import reasoning
+from app.runtime import pricing, reasoning
 from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
@@ -224,6 +224,8 @@ class GoogleProvider:
             model=IMAGE_MODEL,
             contents=[prompt],
         )
+        pricing.charge("image", IMAGE_MODEL, response)
+
         return first_image(response)
 
     async def edit_image(self, png, prompt):
@@ -231,6 +233,8 @@ class GoogleProvider:
             model=IMAGE_MODEL,
             contents=[types.Part.from_bytes(data=png, mime_type="image/png"), prompt],
         )
+        pricing.charge("image", IMAGE_MODEL, response)
+
         return first_image(response)
 
     async def search(self, query):
@@ -239,4 +243,6 @@ class GoogleProvider:
             contents=query,
             config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
         )
+        pricing.charge("search", self.model, response)
+
         return response.text or "", grounded_sources(response)

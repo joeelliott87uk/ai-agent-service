@@ -235,6 +235,31 @@ class Snapshots:
             LOG.exception("Could not save a workspace snapshot")
             return None
 
+    def changed_lines(self):
+        """How many lines this run has added and removed so far, counted against the workspace as it was before the run's
+        first change. 0 when the run has changed nothing, and None when it cannot be worked out (git is missing, say)."""
+        try:
+            if not self.available():
+                return None
+
+            own = self.numbers()
+
+            if not own:
+                return 0
+
+            self.keep_out()
+            self.git("add", "-A", "--ignore-errors", check=False)
+            total = 0
+
+            for line in self.text("diff", "--numstat", own[0]["commit"], self.text("write-tree")).splitlines():
+                added, removed = line.split("\t")[:2]
+                total += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)  # a binary file shows as "-"
+
+            return total
+        except Exception:
+            LOG.exception("Could not measure how much a run has changed")
+            return None
+
     async def before(self, call, messages):
         """Called just before each tool runs: saves the workspace first if the tool can change it."""
         if call.name in MUTATING and not (call.name == "run_command" and read_only(getattr(call, "arguments", {}).get("command"))):

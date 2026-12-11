@@ -6,12 +6,17 @@ import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine'
 import ApprovalCard from '../components/ApprovalCard';
 import Avatar from '../components/Avatar';
 import ChatHistory from '../components/ChatHistory';
+import EstimatePill from '../components/EstimatePill';
 import ImageViewer from '../components/ImageViewer';
 import MessageActions from '../components/MessageActions';
 import Markdown from '../components/Markdown';
 import ModelPicker from '../components/ModelPicker';
 import PausedRunCard from '../components/PausedRunCard';
+import PhaseTracker from '../components/PhaseTracker';
 import RunsModal from '../components/RunsModal';
+import SwarmSettingsModal from '../components/SwarmSettingsModal';
+import TeamBoard from '../components/TeamBoard';
+import WorkflowsModal from '../components/WorkflowsModal';
 import ReasoningPicker from '../components/ReasoningPicker';
 import {
     deleteConversation,
@@ -24,9 +29,14 @@ import {
     getPausedRuns,
     getConversation,
     getConversations,
+    getCurrency,
+    getEstimate,
     getModels,
     getPermissions,
+    getSuggestion,
+    getWorkflows,
     mediaUrl,
+    setCurrency,
     discardRun,
     resumeChat,
     resumeRun,
@@ -38,14 +48,21 @@ import {
     type Agent,
     type Approval,
     type ChatSummary,
+    type Estimate,
     type Model,
     type PausedRun,
+    type TeamPart,
     type WorkLog,
+    type Workflow,
+    type WorkflowState,
 } from '../api';
 import { IMAGE_TYPES, MAX_IMAGES, imageProblem, readImage, type Attached } from '../images';
 
 const APPROVAL_CHECK_MS = 800;
 const JOB_WATCH_MS = 5000;
+const LIMITS = [50, 200, 500, 2000];  // change limits offered for one job
+const SWARM = '__swarm';  // the entry in the workflow menu that opens the limits on helpers and teams
+const MANAGE = '__manage';  // the entry in the workflow menu that opens the editor
 
 type ChatMessage = {
     role: 'user' | 'assistant';
@@ -54,6 +71,8 @@ type ChatMessage = {
     images?: string[];
     error?: boolean;
     log?: WorkLog | null;
+    workflow?: WorkflowState | null;
+    team?: TeamPart[];
     id?: number;
     created_at?: string | null;
     feedback?: 'up' | 'down' | null;
@@ -79,6 +98,14 @@ export default function Home() {
     const [watch, setWatch] = useState(0);
     const [showRuns, setShowRuns] = useState(false);
     const [canChangeModel, setCanChangeModel] = useState(false);
+    const [estimate, setEstimate] = useState<Estimate | null>(null);
+    const [suggested, setSuggested] = useState<string | null>(null);
+    const [, setCurrencyCode] = useState('USD');
+    const [workflows, setWorkflows] = useState<Workflow[]>([]);
+    const [workflowId, setWorkflowId] = useState('');
+    const [limit, setLimit] = useState('');  // this job's own change limit, or '' for the workflow's
+    const [showWorkflows, setShowWorkflows] = useState(false);
+    const [showSwarm, setShowSwarm] = useState(false);
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -98,8 +125,12 @@ export default function Home() {
         getAgents().then(setAgents).catch(() => setLoadError('Could not load agents.'));
         getModels('chat').then(setModels).catch(() => {});
         getPermissions().then(p => setCanChangeModel(p.change_model)).catch(() => {});
+        // Costs are shown in the currency the service is set to. Until it is known, and if it cannot be loaded, they are in dollars
+        getCurrency().then(found => { setCurrency(found); setCurrencyCode(found.code); }).catch(() => {});
+        getWorkflows().then(setWorkflows).catch(() => {});
     }, []);
 
+    const picked = workflows.find(w => w.id === workflowId) ?? null;
     const wanted = searchParams.get('agent');
     const agent = agents.find(a => a.id === wanted) ?? agents[0] ?? null;
 
@@ -125,8 +156,32 @@ export default function Home() {
         setAttached([]);
         setAttachError('');
         setLoading(false);
+        setEstimate(null);
         if (agent) refreshChats(agent.id);
     }, [agent?.id]);
+
+    // What the next job is likely to cost, shown before it is sent. It is worked out again after each reply, from the real costs so far
+    useEffect(() => {
+        if (!agent || loading) return;
+
+        const agentId = agent.id;
+
+        getEstimate(agentId)
+            .then(found => { if (activeId.current === agentId) setEstimate(found); })
+            .catch(() => { if (activeId.current === agentId) setEstimate(null); });
+    }, [agent?.id, agent?.model_id, agent?.autonomous, loading]);
+
+    useEffect(() => {
+        if (!agent) return;
+
+        let current = true;
+
+        getSuggestion(agent.autonomous ? 'medium' : 'small')
+            .then(found => { if (current) setSuggested(found.pick?.model ?? null); })
+            .catch(() => { if (current) setSuggested(null); });
+
+        return () => { current = false; };
+    }, [agent?.id, agent?.autonomous]);
 
     // A run may still be going from before a refresh, so pick it up where it is
     useEffect(() => {
@@ -407,10 +462,15 @@ export default function Home() {
         setLoading(true);
 
         try {
-            const reply = await getChat(text, agentId, conversationId, sent.map(a => a.data));
+            const chosen = workflows.some(w => w.id === workflowId) ? workflowId : null;
+            const reply = chosen && limit !== ''
+                ? await getChat(text, agentId, conversationId, sent.map(a => a.data), chosen, Number(limit))
+                : chosen
+                    ? await getChat(text, agentId, conversationId, sent.map(a => a.data), chosen)
+                    : await getChat(text, agentId, conversationId, sent.map(a => a.data));
             if (activeId.current === agentId) {
                 setConversationId(reply.conversationId);
-                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, created_at: new Date().toISOString() }]);
+                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, workflow: reply.workflow, team: reply.team, created_at: new Date().toISOString() }]);
                 refreshChats(agentId);
                 syncSaved(reply.conversationId, agentId);
             }
@@ -518,17 +578,7 @@ export default function Home() {
                     selected={agent}
                     onSelect={a => setSearchParams({ agent: a.id })}
                 />
-                {agent && canChangeModel && models.length > 0 && (
-                    <ModelPicker models={models} value={agent.model_id} disabled={loading} onChange={changeModel} />
-                )}
-                {agent && canChangeModel && (
-                    <ReasoningPicker
-                        model={models.find(m => m.id === agent.model_id)}
-                        value={agent.reasoning}
-                        disabled={false}
-                        onChange={changeReasoning}
-                    />
-                )}
+                <span className="headerSpacer" />
                 {agent && (
                     <ChatHistory
                         chats={chats}
@@ -579,6 +629,8 @@ export default function Home() {
                                 </div>
                             )}
                             {m.role === 'assistant' && m.log && <WorkSummary log={m.log} />}
+                            {m.role === 'assistant' && m.workflow && <PhaseTracker state={m.workflow} />}
+                            {m.role === 'assistant' && m.team && <TeamBoard parts={m.team} />}
                             {m.role === 'assistant' && !m.error ? <Markdown text={m.text} /> : m.text}
                             {m.image && (
                                 <img
@@ -635,6 +687,9 @@ export default function Home() {
 
             {attachError && <div className="chatError">{attachError}</div>}
 
+            {loading && activity?.workflow && <PhaseTracker state={activity.workflow} pinned />}
+            {loading && activity?.team && <TeamBoard parts={activity.team} pinned />}
+
             <form className="composer" onSubmit={handleSubmit}>
                 {attached.length > 0 && (
                     <div className="attachStrip">
@@ -689,6 +744,50 @@ export default function Home() {
                 >
                     <ArrowUp size={18} />
                 </button>
+                <div className="composerDock">
+                    {agent && canChangeModel && models.length > 0 && (
+                        <ModelPicker models={models} value={agent.model_id} disabled={loading} suggested={suggested} onChange={changeModel} />
+                    )}
+                    {agent && canChangeModel && (
+                        <ReasoningPicker
+                            model={models.find(m => m.id === agent.model_id)}
+                            value={agent.reasoning}
+                            disabled={false}
+                            onChange={changeReasoning}
+                        />
+                    )}
+                    {agent && (
+                        <select
+                            className="modelPicker"
+                            aria-label="Workflow"
+                            title="The structure the next job follows"
+                            value={workflows.some(w => w.id === workflowId) ? workflowId : ''}
+                            disabled={loading}
+                            onChange={e => (e.target.value === MANAGE ? setShowWorkflows(true) : e.target.value === SWARM ? setShowSwarm(true) : setWorkflowId(e.target.value))}
+                        >
+                            <option value="">No workflow</option>
+                            {workflows.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                            <option value={MANAGE}>Manage workflows…</option>
+                            <option value={SWARM}>Helpers and teams…</option>
+                        </select>
+                    )}
+                    {agent && picked && (
+                        <select
+                            className="modelPicker"
+                            aria-label="Change limit"
+                            title="The most lines this job may add and remove"
+                            value={limit}
+                            disabled={loading}
+                            onChange={e => setLimit(e.target.value)}
+                        >
+                            <option value="">Limit: {picked.max_changed_lines ? `${picked.max_changed_lines} lines` : 'none'}</option>
+                            {LIMITS.map(lines => <option key={lines} value={lines}>Limit: {lines} lines</option>)}
+                            <option value="0">Limit: none for this job</option>
+                        </select>
+                    )}
+                    <span className="headerSpacer" />
+                    {agent && estimate && !loading && <EstimatePill estimate={estimate} autonomous={Boolean(agent.autonomous)} />}
+                </div>
             </form>
 
             {dragging && (
@@ -699,6 +798,8 @@ export default function Home() {
             )}
 
             {viewing && <ImageViewer src={viewing} onClose={() => setViewing(null)} />}
+            {showSwarm && <SwarmSettingsModal onClose={() => setShowSwarm(false)} />}
+            {showWorkflows && <WorkflowsModal workflows={workflows} onChange={setWorkflows} onClose={() => setShowWorkflows(false)} />}
             {showRuns && agent && (
                 <RunsModal
                     agent={agent}

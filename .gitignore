@@ -13,5 +13,7 @@ backend/workspace/
 backend/media/
 image.png
 backend/model_prices.json
+backend/bench_runs.jsonl
+backend/currency_rate.json
 backend/smoke.png
 *.tsbuildinfo

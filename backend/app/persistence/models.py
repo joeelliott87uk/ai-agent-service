@@ -34,6 +34,7 @@ class Agent(Base):
     conversations: Mapped[list["Conversation"]] = relationship(cascade="all, delete-orphan")
     notes: Mapped[list["Note"]] = relationship(cascade="all, delete-orphan")
     run_records: Mapped[list["RunRecord"]] = relationship(cascade="all, delete-orphan")
+    job_costs: Mapped[list["JobCost"]] = relationship(cascade="all, delete-orphan")
 
 
 class Conversation(Base):
@@ -110,6 +111,9 @@ class RunRecord(Base):
     saved_turn: Mapped[bool] = mapped_column(default=False)  # whether the question and the reply are in the conversation yet
     auto_resumes: Mapped[int] = mapped_column(default=0, server_default=text("0"))  # how many times it has carried on by itself
     resume_after: Mapped[datetime | None]  # when a paused run should carry on by itself, if it should
+    workflow: Mapped[dict | None] = mapped_column(JSON)  # the workflow this run follows, copied when it started so a later edit cannot change a run in progress
+    phase: Mapped[int] = mapped_column(default=0, server_default=text("0"))  # which phase of that workflow it has reached
+    team: Mapped[list | None] = mapped_column(JSON)  # the task board of a run that leads a team: its parts and how each one stands
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
     messages: Mapped[list["RunMessage"]] = relationship(cascade="all, delete-orphan", order_by="RunMessage.seq")
@@ -125,3 +129,76 @@ class RunMessage(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("run_records.id"), index=True)
     seq: Mapped[int]
     data: Mapped[dict] = mapped_column(JSON)
+
+
+class Workflow(Base):
+    """A structure its owner wrote for an agent to follow: named phases, done in order, each with its own instructions
+    and an optional gate that must be passed before the next one starts."""
+
+    __tablename__ = "workflows"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    name: Mapped[str]
+    description: Mapped[str] = mapped_column(Text, default="")
+    scope: Mapped[str | None] = mapped_column(Text)  # what the job may and may not touch, shown to the agent in every phase
+    phases: Mapped[list] = mapped_column(JSON)
+    max_changed_lines: Mapped[int | None]  # the most lines a job may add and remove, so a small job cannot rewrite the project. Empty for no limit
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Setting(Base):
+    """One group of settings for one owner, such as the limits on recruiting helper agents. Nothing they hold is fixed
+    in code: the code only has the defaults for a setting nobody has changed."""
+
+    __tablename__ = "settings"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    name: Mapped[str]
+    value: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class UsageEntry(Base):
+    """Money spent outside any run, such as a headshot made from the agent form, so that everything the service pays
+    for is written down somewhere and can be added up. What runs cost is in JobCost."""
+
+    __tablename__ = "usage_ledger"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # no foreign key: a headshot is often made before its agent exists
+    context: Mapped[str] = mapped_column(index=True)  # what the money was for, such as agent_headshot_creation
+    kind: Mapped[str]  # image, search or tokens
+    model_id: Mapped[str]
+    dollars: Mapped[float]
+    price_is_a_guess: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class JobCost(Base):
+    """What one piece of work by an agent cost, kept so the next job can be estimated from real work instead of a guess.
+    A run that was paused and carried on has a line for each stretch, with the same run id."""
+
+    __tablename__ = "job_costs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"), index=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)  # no foreign key: old runs are pruned, their cost is kept
+    model_id: Mapped[str] = mapped_column(index=True)
+    reasoning: Mapped[str | None]
+    autonomous: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str]  # finished, paused or stopped
+    dollars: Mapped[float]
+    price_is_a_guess: Mapped[bool] = mapped_column(default=False)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    cached_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    requests: Mapped[int] = mapped_column(default=0)
+    steps: Mapped[int] = mapped_column(default=0)
+    seconds: Mapped[float] = mapped_column(default=0)
+    estimate: Mapped[float | None]  # what the job was expected to cost before it started
+    created_at: Mapped[datetime] = mapped_column(default=now)

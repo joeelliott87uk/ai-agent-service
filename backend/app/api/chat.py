@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from typing import Annotated, Literal
 
@@ -6,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
-from app.api.run_service import finish_run, give_up, start_run
+from app.api.run_service import finish_run, give_up, start_run, team_board, workflow_run
 from app.auth.deps import current_user
-from app.auth.owners import agent_for
+from app.auth.owners import agent_for, workflow_for
 from app.media.headshots import load_portrait, save_chat_image
 from app.media.images import MAX_IMAGE_CHARS, MAX_IMAGES, prepare_image
 from app.persistence.database import get_session
@@ -18,12 +19,16 @@ from app.providers.registry import get_provider
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
+from app.runtime import job_costs, swarm
 from app.runtime.loop import env_int
+from app.runtime import pricing
 from app.runtime.pricing import Budget
 from app.runtime.recall import recall_output_tool
 from app.runtime import reasoning
 from app.runtime.runs import detail_for, runs
 from app.runtime.snapshots import Snapshots
+from app.runtime.swarm import Swarm
+from app.runtime.team import Team
 from app.tools.share_tools import share_file_tool
 from app.tools.workspace_tools import agent_workspace
 
@@ -69,6 +74,8 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     images: list[Annotated[str, Field(max_length=MAX_IMAGE_CHARS)]] = Field(default_factory=list, max_length=MAX_IMAGES)
     resume_run: uuid.UUID | None = None
+    workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
+    max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -131,6 +138,9 @@ async def chat_route(request: ChatRequest, session: Session = Depends(get_sessio
     if request.agent_id:
         agent_for(session, request.agent_id, user)
 
+    if request.workflow_id:
+        workflow_for(session, request.workflow_id, user)
+
     return await chat(request, session)
 
 
@@ -175,6 +185,8 @@ async def chat(request: ChatRequest, session):
             raise HTTPException(status_code=422, detail=str(error))
 
     text = request.message if request.message.strip() else IMAGE_ONLY_MESSAGE
+    budget = Budget(agent.model_id, JOB_BUDGET_DOLLARS if agent.autonomous else None)
+    pricing.current_budget.set(budget)  # so an image, a web search or a look at the headshot during the run is charged to it
     appearance = await appearance_of(agent, provider, session)
     notebook = Notebook(session, agent.id)
     identity = with_identity(agent.system_prompt, agent.name, agent.gender, appearance)
@@ -185,18 +197,37 @@ async def chat(request: ChatRequest, session):
         if agent.autonomous else {}
     )
     run_id, resume, checkpoint, saved_turn = start_run(session, request, agent, conversation, text)
-    budget = Budget(agent.model_id, JOB_BUDGET_DOLLARS if agent.autonomous else None)
+    snapshots = Snapshots(agent_workspace(agent.id), run_id)
+    flow = workflow_run(session, request, run_id, agent_workspace(agent.id), snapshots.changed_lines)
+    guess = job_costs.estimate_for(session, agent)
+    started = time.monotonic()
     reasoning.chosen.set(agent.reasoning)
     run = runs.start(agent.id)
+    run.workflow = flow  # so the page can show which phase the run is in while it works
+    trusted = agent.autonomous and TRUST_AUTONOMOUS
+    limits_on_helpers = swarm.load(session, agent.owner_id)
+    board, save_board = team_board(session, run_id)
+    team = Team(
+        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, agent_workspace(agent.id) if agent.autonomous else None, trusted,
+        budget, workflow=flow, approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments), progress=run.record, stop=run.stop,
+        board=board, save=save_board,
+    )  # only an autonomous agent, which is trusted with long jobs, leads a team
+    run.team = team
+    helpers = Swarm(
+        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, agent_workspace(agent.id), trusted, budget,
+        workflow=flow, snapshots=snapshots, approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
+        progress=run.record, stop=run.stop,
+    )
 
     try:
         result = await run_agent(
             text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
             approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
             progress=run.record, stop=run.stop, **limits,
-            workspace=agent_workspace(agent.id), trusted=agent.autonomous and TRUST_AUTONOMOUS,
-            checkpoint=checkpoint.save, resume=resume, snapshots=Snapshots(agent_workspace(agent.id), run_id),
+            workspace=agent_workspace(agent.id), trusted=trusted,
+            checkpoint=checkpoint.save, resume=resume, snapshots=snapshots,
             budget=budget, extra_tools=[recall_output_tool(session.get_bind(), run_id), share_file_tool(agent_workspace(agent.id), agent.id)],
+            workflow=flow, swarm=helpers, team=team,
         )
     except BaseException:
         give_up(session, run_id)
@@ -206,6 +237,7 @@ async def chat(request: ChatRequest, session):
 
     run.report(agent.name, result)
     budget.report(agent.name)
+    cost = job_costs.record(session, agent, run_id, result, budget, time.monotonic() - started, guess)
 
     image = save_chat_image(result.image) if result.image else None
 
@@ -224,7 +256,9 @@ async def chat(request: ChatRequest, session):
         "response": result.text or "",
         "image": image,
         "steps": result.steps,
-        "log": run.log(),
+        "log": {**run.log(), "cost": cost},
         "conversation_id": str(conversation.id),
         "run": finish_run(session, run_id, conversation.id, result),
+        "workflow": flow.state() if flow else None,
+        "team": team.state(),
     }

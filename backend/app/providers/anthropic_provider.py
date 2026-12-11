@@ -3,7 +3,7 @@ import os
 from anthropic import AsyncAnthropic
 from dotenv import load_dotenv
 
-from app.runtime import reasoning
+from app.runtime import pricing, reasoning
 from app.runtime.capabilities import VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
@@ -234,6 +234,8 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": query}],
             tools=[{"type": SEARCH_TOOL, "name": "web_search", "max_uses": 5}],
         )
+        searches = getattr(getattr(getattr(response, "usage", None), "server_tool_use", None), "web_search_requests", None)
+        pricing.charge("search", self.model, response, count=searches if isinstance(searches, int) and searches > 0 else 1)
 
         return "".join(block.text for block in response.content if block.type == "text"), search_sources(response)
 

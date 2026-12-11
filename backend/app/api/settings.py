@@ -1,0 +1,35 @@
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from app.auth.deps import current_user
+from app.persistence.database import get_session
+from app.runtime import swarm
+
+router = APIRouter(prefix="/settings")
+
+
+class SwarmSettings(BaseModel):
+    """The limits on agents recruiting helpers. They belong to whoever is signed in and apply to that person's agents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = swarm.DEFAULTS["enabled"]
+    confirm: bool = swarm.DEFAULTS["confirm"]
+    max_helpers: int = Field(default=swarm.DEFAULTS["max_helpers"], ge=0, le=20)
+    max_depth: int = Field(default=swarm.DEFAULTS["max_depth"], ge=1, le=3)
+    helper_budget_dollars: float = Field(default=swarm.DEFAULTS["helper_budget_dollars"], gt=0, le=1000)
+    helper_steps: int = Field(default=swarm.DEFAULTS["helper_steps"], ge=1, le=500)
+    team_enabled: bool = swarm.DEFAULTS["team_enabled"]
+    max_parts: int = Field(default=swarm.DEFAULTS["max_parts"], ge=1, le=30)
+    check_rounds: int = Field(default=swarm.DEFAULTS["check_rounds"], ge=1, le=5)
+
+
+@router.get("/swarm")
+def get_swarm_settings(session: Session = Depends(get_session), user=Depends(current_user)):
+    return swarm.load(session, user.id if user else None)
+
+
+@router.put("/swarm")
+def set_swarm_settings(body: SwarmSettings, session: Session = Depends(get_session), user=Depends(current_user)):
+    return swarm.save(session, user.id if user else None, body.model_dump())

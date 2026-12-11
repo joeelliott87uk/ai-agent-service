@@ -4,7 +4,7 @@ does not exist, so nobody can tell which ids are real."""
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from app.persistence.models import Agent, Conversation, Message, Note, RunRecord, User
+from app.persistence.models import Agent, Conversation, Message, Note, RunRecord, User, Workflow
 
 
 def owns(agent, user):
@@ -56,6 +56,15 @@ def run_for(db, run_id, user):
         raise HTTPException(status_code=404, detail="Run not found")
 
     return record
+
+
+def workflow_for(db, workflow_id, user):
+    workflow = db.get(Workflow, workflow_id)
+
+    if workflow is None or not (user is None or workflow.owner_id == user.id):
+        raise HTTPException(status_code=404, detail="Workflow not found")
+
+    return workflow
 
 
 def claim_unowned(db):

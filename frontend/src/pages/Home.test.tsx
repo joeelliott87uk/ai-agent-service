@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -16,6 +16,10 @@ vi.mock('../api', async importOriginal => ({
   getConversations: vi.fn(),
   getConversation: vi.fn(),
   deleteConversation: vi.fn(),
+  getEstimate: vi.fn(),
+  getSuggestion: vi.fn(),
+  getCurrency: vi.fn(),
+  getWorkflows: vi.fn(),
 }));
 
 function agent(id: string, name: string): Agent {
@@ -51,6 +55,10 @@ beforeEach(() => {
   vi.mocked(api.getConversations).mockResolvedValue([]);
   vi.mocked(api.getApprovals).mockResolvedValue([]);
   vi.mocked(api.getModels).mockResolvedValue([model(['tool_use', 'vision'])]);
+  vi.mocked(api.getEstimate).mockRejectedValue(new Error('no estimate'));
+  vi.mocked(api.getSuggestion).mockRejectedValue(new Error('no suggestion'));
+  vi.mocked(api.getCurrency).mockRejectedValue(new Error('no currency'));
+  vi.mocked(api.getWorkflows).mockResolvedValue([]);
 });
 
 describe('Home', () => {
@@ -416,5 +424,174 @@ describe('approvals', () => {
     await screen.findByPlaceholderText('Message Luna...');
 
     expect(api.getApprovals).not.toHaveBeenCalled();
+  });
+});
+
+describe('Home costs', () => {
+  const estimate = { dollars: 0.2, high: 0.3, basis: '3 earlier chat messages by this agent on this model', runs: 3, cap: null, price_is_a_guess: false };
+
+  afterEach(() => {
+    api.setCurrency({ code: 'USD', rate: 1 });
+  });
+
+  it('shows the likely cost of the next message as a compact pill in the message box', async () => {
+    vi.mocked(api.getEstimate).mockResolvedValue(estimate);
+    renderHome();
+
+    const pill = await screen.findByTestId('estimate');
+
+    expect(pill.childNodes[0].textContent).toBe('Est: ~$0.20 – $0.30');
+    expect(pill.closest('form')).toHaveClass('composer');
+    expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('From 3 earlier chat messages by this agent on this model.');
+    expect(api.getEstimate).toHaveBeenCalledWith('1');
+  });
+
+  it('shows the cap for an autonomous agent', async () => {
+    vi.mocked(api.getAgents).mockResolvedValue([{ ...luna, autonomous: true }]);
+    vi.mocked(api.getEstimate).mockResolvedValue({ ...estimate, dollars: 2.5, high: 3.75, cap: 20, runs: 0 });
+    renderHome();
+
+    expect(await screen.findByTestId('estimate')).toHaveTextContent('Est: ~$2.50 – $3.75 · Cap: $20');
+    expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Baseline estimate (medium task)');
+  });
+
+  it('shows costs in the currency the service is set to', async () => {
+    vi.mocked(api.getCurrency).mockResolvedValue({ code: 'GBP', rate: 0.5 });
+    vi.mocked(api.getEstimate).mockResolvedValue(estimate);
+    renderHome();
+
+    await vi.waitFor(() => expect(screen.getByTestId('estimate').childNodes[0].textContent).toBe('Est: ~£0.10 – £0.15'));
+  });
+
+  it('shows no estimate when there is none to show', async () => {
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByTestId('estimate')).not.toBeInTheDocument();
+  });
+
+  it('shows what a reply cost, and works the estimate out again afterwards', async () => {
+    vi.mocked(api.getEstimate).mockResolvedValue(estimate);
+    vi.mocked(api.getChat).mockResolvedValue({
+      text: 'done', image: null, conversationId: 'c-1',
+      log: { seconds: 3, steps: 0, events: [], cost: { dollars: 0.04, estimate: 0.2, high: 0.3, basis: 'x', over: false, price_is_a_guess: false } },
+    });
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByTestId('estimate');
+    const before = vi.mocked(api.getEstimate).mock.calls.length;
+
+    await send(user, 'Luna', 'hello');
+
+    expect(await screen.findByText('Cost $0.04 · estimate $0.20')).toBeInTheDocument();
+    await vi.waitFor(() => expect(vi.mocked(api.getEstimate).mock.calls.length).toBeGreaterThan(before));
+  });
+});
+
+describe('Home workflows', () => {
+  const ship = { id: 'w-1', name: 'Ship it', description: '', scope: null, phases: [{ name: 'Plan', instructions: 'Plan it.', gate: 'none' as const, command: null }] };
+
+  it('sends a job on the workflow that is picked, and says where the run got to', async () => {
+    vi.mocked(api.getWorkflows).mockResolvedValue([ship]);
+    vi.mocked(api.getChat).mockResolvedValue({
+      text: 'Planned.', image: null, conversationId: 'c-1',
+      workflow: { name: 'Ship it', phase: 1, phases: 3, finished: false, current: 'Build', names: ['Plan', 'Build', 'Report'] },
+    });
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.selectOptions(await screen.findByLabelText('Workflow'), await screen.findByRole('option', { name: 'Ship it' }));
+    await send(user, 'Luna', 'ship the feature');
+
+    expect(api.getChat).toHaveBeenCalledWith('ship the feature', '1', null, [], 'w-1');
+    expect(await screen.findByTestId('workflowState')).toHaveAccessibleName('Workflow Ship it: phase 2 of 3, Build');
+    expect(within(screen.getByTestId('workflowState')).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Phase 1: Plan', 'Phase 2: Build', 'Phase 3: Report']);
+  });
+
+  it('says when every phase is complete', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({
+      text: 'Done.', image: null, conversationId: 'c-1',
+      workflow: { name: 'Ship it', phase: 3, phases: 3, finished: true, current: null },
+    });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'go');
+
+    expect(await screen.findByTestId('workflowState')).toHaveAccessibleName('Workflow Ship it: all 3 phases complete');
+  });
+
+  it('sends without a workflow when none is picked', async () => {
+    vi.mocked(api.getWorkflows).mockResolvedValue([ship]);
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'hi', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'hello');
+
+    expect(api.getChat).toHaveBeenCalledWith('hello', '1', null, []);
+    expect(screen.queryByTestId('workflowState')).not.toBeInTheDocument();
+  });
+
+  it('opens the workflow editor from the workflow menu, with no separate button', async () => {
+    vi.mocked(api.getWorkflows).mockResolvedValue([ship]);
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.selectOptions(await screen.findByLabelText('Workflow'), await screen.findByRole('option', { name: 'Manage workflows…' }));
+
+    expect(screen.getByRole('dialog', { name: 'Workflows' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Workflow')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: 'Workflows' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the dials for the next job in the message box, not in the header', async () => {
+    renderHome();
+
+    const workflow = await screen.findByLabelText('Workflow');
+
+    expect(workflow.closest('form')).toHaveClass('composer');
+    expect(workflow.closest('.chatHeader')).toBeNull();
+  });
+
+  it('offers a change limit for one job only once a workflow is picked', async () => {
+    vi.mocked(api.getWorkflows).mockResolvedValue([{ ...ship, max_changed_lines: 300 }]);
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'ok', image: null, conversationId: 'c-1' });
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByLabelText('Workflow');
+
+    expect(screen.queryByLabelText('Change limit')).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Workflow'), await screen.findByRole('option', { name: 'Ship it' }));
+
+    expect(screen.getByRole('option', { name: 'Limit: 300 lines' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Change limit'), '50');
+    await send(user, 'Luna', 'fix the typo');
+
+    expect(api.getChat).toHaveBeenCalledWith('fix the typo', '1', null, [], 'w-1', 50);
+  });
+
+  it('opens the limits on helpers and teams from the workflow menu', async () => {
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.selectOptions(await screen.findByLabelText('Workflow'), await screen.findByRole('option', { name: 'Helpers and teams…' }));
+
+    expect(screen.getByRole('dialog', { name: 'Helpers and teams' })).toBeInTheDocument();
+  });
+
+  it('shows the team board with the reply of a job a team worked on', async () => {
+    vi.mocked(api.getChat).mockResolvedValue({
+      text: 'Shipped.', image: null, conversationId: 'c-1',
+      team: [{ name: 'cart-api', status: 'merged', files: ['app/cart/'], model: 'm', note: '3 files merged', dollars: 0.42 }],
+    });
+    const user = userEvent.setup();
+    renderHome();
+
+    await send(user, 'Luna', 'ship the cart');
+
+    expect(await screen.findByTestId('teamBoard')).toHaveTextContent('Mergedcart-apiapp/cart/$0.42');
   });
 });

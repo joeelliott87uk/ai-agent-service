@@ -6,10 +6,11 @@ type ModelPickerProps = {
     models: Model[];
     value: string;
     disabled: boolean;
+    suggested?: string | null;
     onChange: (modelId: string) => void;
 };
 
-export default function ModelPicker({ models, value, disabled, onChange }: ModelPickerProps) {
+export default function ModelPicker({ models, value, disabled, suggested, onChange }: ModelPickerProps) {
     const shown = models.filter(m => !DATED.test(m.id) || m.id === value);
     const providers = [...new Set(shown.map(m => m.provider))];
     const listed = models.some(m => m.id === value);
@@ -26,7 +27,7 @@ export default function ModelPicker({ models, value, disabled, onChange }: Model
             {providers.map(provider => (
                 <optgroup key={provider} label={provider}>
                     {shown.filter(m => m.provider === provider).map(m => (
-                        <option key={m.id} value={m.id}>{m.id}</option>
+                        <option key={m.id} value={m.id}>{m.id}{m.id === suggested ? ' (suggested)' : ''}</option>
                     ))}
                 </optgroup>
             ))}

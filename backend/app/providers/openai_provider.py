@@ -4,7 +4,7 @@ import json
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-from app.runtime import reasoning
+from app.runtime import pricing, reasoning
 from app.runtime.capabilities import IMAGE_GENERATION, VISION, WEB_SEARCH, capabilities_for
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
 
@@ -175,6 +175,7 @@ class OpenAIProvider:
             tools=[{"type": "web_search"}],
             **options,
         )
+        pricing.charge("search", self.model, response)
 
         sources = [
             (note.title, note.url)
@@ -194,6 +195,8 @@ class OpenAIProvider:
             size="1024x1024",
             quality="low",
         )
+        pricing.charge("image", IMAGE_MODEL, result)
+
         return base64.b64decode(result.data[0].b64_json)
 
     async def edit_image(self, png, prompt):
@@ -204,6 +207,8 @@ class OpenAIProvider:
             size="1024x1024",
             quality="low",
         )
+        pricing.charge("image", IMAGE_MODEL, result)
+
         return base64.b64decode(result.data[0].b64_json)
 
     async def list_models(self):

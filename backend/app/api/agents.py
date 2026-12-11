@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.media.headshots import (
     chat_image_urls,
+    IMAGE_MODEL as HEADSHOT_MODEL,
     client_key,
     random_headshot_url,
     remove_chat_images,
@@ -18,6 +19,7 @@ from app.auth.owners import agent_for
 from app.persistence.database import get_session
 from app.persistence.models import Agent
 from app.providers.registry import find_model
+from app.runtime import ledger
 from app.tools.catalog import tool_names
 
 router = APIRouter(prefix="/agents")
@@ -88,14 +90,20 @@ async def create_agent(request: AgentCreate, http_request: Request, session: Ses
     await check_model(request.model_id)
 
     data = request.model_dump()
+    spend = None
+
     if not data["headshot"]:
-        data["headshot"] = await random_headshot_url(
-            data["name"], data["description"], data["gender"], client_key(http_request)
-        )
+        with ledger.metered(HEADSHOT_MODEL) as spend:
+            data["headshot"] = await random_headshot_url(
+                data["name"], data["description"], data["gender"], client_key(http_request)
+            )
 
     agent = Agent(**data, owner_id=user.id if user else None)
     session.add(agent)
     session.commit()
+
+    if spend is not None and spend.spent > 0:
+        ledger.record(session, ledger.HEADSHOT, spend, owner_id=agent.owner_id, agent_id=agent.id)
     session.refresh(agent)
 
     return agent
