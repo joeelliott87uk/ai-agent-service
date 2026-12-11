@@ -34,6 +34,8 @@ from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
 from app.runtime.checkpoints import prune, recover_interrupted
+from app.runtime.team import sweep
+from app.tools.file_tools import WORKSPACE
 from app.providers.registry import load_models
 
 
@@ -56,6 +58,8 @@ async def lifespan(app):
 
     if interrupted:
         print(f"Paused {interrupted} run(s) that the last shutdown cut off. They can be resumed.")
+
+    sweep(WORKSPACE / "agents")  # builders' copies left by a run that was cut off
 
     warm = asyncio.create_task(load_models())
     resumer = asyncio.create_task(auto_resume_loop())

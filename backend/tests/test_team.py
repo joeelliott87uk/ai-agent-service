@@ -325,3 +325,16 @@ def test_only_an_autonomous_agent_is_offered_a_team(session, monkeypatch):
     finally:
         app.dependency_overrides.clear()
         registry.clear_cache()
+
+
+def test_copies_left_by_a_run_that_was_cut_off_are_swept_away_at_startup(workspace):
+    from app.runtime.team import sweep
+
+    left = workspace.parent / ".team"
+    (left / "mackenzie-1a2b" / "tiny").mkdir(parents=True)
+    (left / "mackenzie-1a2b" / "tiny" / "calc.py").write_text("x", encoding="utf-8")
+    (left / "mackenzie-3c4d").mkdir()
+
+    assert sweep(workspace.parent) == 2 and list(left.iterdir()) == []
+    assert sweep(workspace.parent) == 0 and sweep(workspace.parent / "nowhere") == 0
+    assert (workspace / "app" / "cart.py").exists()  # the agents' own workspaces are never touched

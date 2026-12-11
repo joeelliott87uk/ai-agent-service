@@ -169,7 +169,7 @@ class Swarm:
                 "properties": {
                     "role": {"type": "string", "description": "The helper's speciality in a few words, for example: test writer."},
                     "task": {"type": "string", "description": "Everything the helper needs to know to do its part: what to do, where, and what done looks like."},
-                    "model": {"type": "string", "description": "A model id for the helper, or an empty string to use your own model."},
+                    "model": {"type": "string", "description": "Leave this empty, which gives the helper your own model. Name a model only when the user asked for one."},
                 },
                 "required": ["role", "task", "model"],
                 "additionalProperties": False,

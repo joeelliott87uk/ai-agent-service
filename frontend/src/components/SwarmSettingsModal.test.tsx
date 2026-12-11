@@ -27,10 +27,10 @@ describe('SwarmSettingsModal', () => {
     const onClose = vi.fn();
     render(<SwarmSettingsModal onClose={onClose} />);
 
-    expect(await screen.findByLabelText('Helpers one job may recruit')).toHaveValue(3);
+    expect(await screen.findByLabelText('Helpers one job may use')).toHaveValue(3);
     expect(screen.getByLabelText('Ask me before each helper or builder starts')).toBeChecked();
 
-    fireEvent.change(screen.getByLabelText('Helpers one job may recruit'), { target: { value: '6' } });
+    fireEvent.change(screen.getByLabelText('Helpers one job may use'), { target: { value: '6' } });
     fireEvent.change(screen.getByLabelText('Most one helper or builder may spend (US dollars)'), { target: { value: '0.5' } });
     await user.click(screen.getByLabelText('Ask me before each helper or builder starts'));
     await user.click(screen.getByLabelText('Autonomous agents may lead a team of builders'));

@@ -163,7 +163,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 copy .env.example .env   # then add your API keys
-python -m uvicorn main:app --reload
+python -m uvicorn main:app --reload --reload-dir app
 ```
 
 Add `OPENAI_API_KEY` and/or `GEMINI_API_KEY` to `.env`. Either provider works on its own; the models of a provider without a key simply don't appear. Headshots need the OpenAI key. The database is created on first start with a default agent, Luna.

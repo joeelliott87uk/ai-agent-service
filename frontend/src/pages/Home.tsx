@@ -659,8 +659,7 @@ export default function Home() {
 
                 {agent && approvals.map(approval => (
                     <div key={approval.id} className="chatRow assistant">
-                        <Avatar name={agent.name} headshot={agent.headshot} size={2} />
-                        <ApprovalCard agentName={agent.name} approval={approval} onAnswer={answerApproval} />
+                        <ApprovalCard agentName={agent.name} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} />
                     </div>
                 ))}
 
@@ -677,8 +676,7 @@ export default function Home() {
 
                 {!loading && agent && paused.map(run => (
                     <div key={run.id} className="chatRow assistant">
-                        <Avatar name={agent.name} headshot={agent.headshot} size={2} />
-                        <PausedRunCard agentName={agent.name} run={run} onResume={resumePaused} onDiscard={dropPaused} />
+                        <PausedRunCard agentName={agent.name} headshot={agent.headshot} run={run} onResume={resumePaused} onDiscard={dropPaused} />
                     </div>
                 ))}
 
@@ -687,8 +685,12 @@ export default function Home() {
 
             {attachError && <div className="chatError">{attachError}</div>}
 
-            {loading && activity?.workflow && <PhaseTracker state={activity.workflow} pinned />}
-            {loading && activity?.team && <TeamBoard parts={activity.team} pinned />}
+            {loading && (activity?.workflow || (activity?.team && activity.team.length > 0)) && (
+                <div className="runStatus" data-testid="runStatus">
+                    {activity.workflow && <PhaseTracker state={activity.workflow} pinned />}
+                    {activity.team && <TeamBoard parts={activity.team} pinned />}
+                </div>
+            )}
 
             <form className="composer" onSubmit={handleSubmit}>
                 {attached.length > 0 && (

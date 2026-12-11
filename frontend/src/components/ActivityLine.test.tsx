@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { WorkSummary, costText } from './ActivityLine';
+import { WorkList, WorkSummary, costText, plainTool } from './ActivityLine';
 import type { RunCost, WorkLog } from '../api';
 
 function cost(changes: Partial<RunCost> = {}): RunCost {
@@ -61,5 +61,24 @@ describe('WorkSummary', () => {
     const { container } = render(<WorkSummary log={{ seconds: 2, steps: 0, events: [] }} />);
 
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('WorkList', () => {
+  it('names delegation and team work in plain words', () => {
+    render(<WorkList events={[
+      { kind: 'tool', tool: 'recruit_helper', detail: 'reviewer', status: 'ok', note: null, seconds: 4 },
+      { kind: 'tool', tool: 'assign_part', detail: 'build-calc', status: 'ok', note: null, seconds: 9 },
+      { kind: 'tool', tool: 'order_pizza', detail: null, status: 'ok', note: null, seconds: 1 },
+    ]} />);
+
+    expect(screen.getByText('Delegated to')).toBeInTheDocument();
+    expect(screen.getByText('Assigned')).toBeInTheDocument();
+    expect(screen.getByText('Order pizza')).toBeInTheDocument();
+    expect(screen.queryByText(/_/)).not.toBeInTheDocument();
+  });
+
+  it('turns a tool name into words', () => {
+    expect(plainTool('recruit_helper')).toBe('recruit helper');
   });
 });

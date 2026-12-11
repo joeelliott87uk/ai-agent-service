@@ -27,6 +27,18 @@ PART_TIMEOUT_SECONDS = 2 * 60 * 60
 OPEN = ("building", "checking")  # a part in one of these states still holds its files
 
 
+def sweep(agents_folder):
+    """Removes builders' copies left behind by a run that was cut off before it could tidy up. Called when the server
+    starts, when no team can be at work. Returns how many were removed."""
+    left = Path(agents_folder) / ".team"
+    copies = [path for path in left.iterdir() if path.is_dir()] if left.is_dir() else []
+
+    for copy in copies:
+        shutil.rmtree(copy, ignore_errors=True)
+
+    return len(copies)
+
+
 def hashes(folder):
     """Every file under a folder with a fingerprint of what is in it, leaving out the folders that are only ever built."""
     found = {}
@@ -285,7 +297,7 @@ class Team:
                         "name": {"type": "string", "description": "A short name for the part, for example: cart-api."},
                         "task": {"type": "string", "description": "What to build, where, and what done looks like."},
                         "files": {"type": "array", "items": {"type": "string"}, "description": "The files this part may change. A folder ends in a slash, for example app/cart/."},
-                        "model": {"type": "string", "description": "A model id for the builder and its checker, or an empty string to use your own."},
+                        "model": {"type": "string", "description": "Leave this empty, which gives the builder and its checker your own model. Name a model only when the user asked for one."},
                         "check": {"type": "string", "description": "A command that must succeed before the checker looks, for example python3 -m pytest. Empty for none."},
                     },
                     "required": ["name", "task", "files", "model", "check"],

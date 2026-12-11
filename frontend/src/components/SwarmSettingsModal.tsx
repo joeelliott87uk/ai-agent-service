@@ -5,8 +5,8 @@ import type { SwarmSettings } from '../api';
 type NumberKey = 'max_helpers' | 'max_depth' | 'helper_budget_dollars' | 'helper_steps' | 'max_parts' | 'check_rounds';
 
 const NUMBERS: { key: NumberKey; label: string; min: number; max: number; step: number }[] = [
-    { key: 'max_helpers', label: 'Helpers one job may recruit', min: 0, max: 20, step: 1 },
-    { key: 'max_depth', label: 'How deep helpers may recruit helpers', min: 1, max: 3, step: 1 },
+    { key: 'max_helpers', label: 'Helpers one job may use', min: 0, max: 20, step: 1 },
+    { key: 'max_depth', label: 'How deep helpers may delegate in turn', min: 1, max: 3, step: 1 },
     { key: 'helper_budget_dollars', label: 'Most one helper or builder may spend (US dollars)', min: 0.01, max: 1000, step: 0.01 },
     { key: 'helper_steps', label: 'Most steps one helper or builder may take', min: 1, max: 500, step: 1 },
     { key: 'max_parts', label: 'Parts one job may hand to builders', min: 1, max: 30, step: 1 },
@@ -52,7 +52,7 @@ export default function SwarmSettingsModal({ onClose }: { onClose: () => void })
             <div className="modal" role="dialog" aria-modal="true" aria-label="Helpers and teams">
                 <h2>Helpers and teams</h2>
                 <p className="headshotHint">
-                    The limits on your agents recruiting helper agents and leading teams of builders. They apply to every job from the next one.
+                    The limits on your agents delegating tasks to helper agents and leading teams of builders. They apply to every job from the next one.
                 </p>
 
                 {error && <div className="agentError">{error}</div>}
@@ -61,7 +61,7 @@ export default function SwarmSettingsModal({ onClose }: { onClose: () => void })
                     <form className="agentForm" onSubmit={handleSave}>
                         <label className="checkRow">
                             <input type="checkbox" checked={settings.enabled} onChange={e => setSettings({ ...settings, enabled: e.target.checked })} />
-                            Agents may recruit helper agents
+                            Agents may delegate tasks to helper agents
                         </label>
                         <label className="checkRow">
                             <input type="checkbox" checked={settings.team_enabled} onChange={e => setSettings({ ...settings, team_enabled: e.target.checked })} />

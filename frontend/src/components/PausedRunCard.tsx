@@ -1,10 +1,12 @@
 import { Play, Trash2 } from 'lucide-react';
 import type { PausedRun } from '../api';
+import Avatar from './Avatar';
 
 const GOAL_CHARS = 160;
 
 type PausedRunCardProps = {
     agentName: string;
+    headshot?: string;
     run: PausedRun;
     onResume: (run: PausedRun) => void;
     onDiscard: (run: PausedRun) => void;
@@ -16,10 +18,14 @@ function shortened(text: string) {
     return line.length <= GOAL_CHARS ? line : `${line.slice(0, GOAL_CHARS - 1).trimEnd()}…`;
 }
 
-export default function PausedRunCard({ agentName, run, onResume, onDiscard }: PausedRunCardProps) {
+export default function PausedRunCard({ agentName, headshot = '', run, onResume, onDiscard }: PausedRunCardProps) {
     return (
         <div className="approvalCard" role="group" aria-label="Paused run">
-            <div className="approvalTitle">{agentName}'s work is paused</div>
+            <div className="approvalHeader">
+                <Avatar name={agentName} headshot={headshot} size={2} />
+                <div className="approvalTitle">{agentName}'s work is paused</div>
+                <span className="approvalBadge">Paused</span>
+            </div>
 
             <div className="approvalValue">{run.reason ?? 'The run stopped before it finished.'}</div>
             <div className="approvalNote">The task was: {shortened(run.goal)}</div>

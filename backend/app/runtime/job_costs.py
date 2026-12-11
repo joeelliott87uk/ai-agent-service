@@ -3,6 +3,7 @@ so the estimate gets better as the service is used and nobody has to pay for tes
 import logging
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.evaluation.bench import store
 from app.evaluation.bench.estimate import estimate, figure
@@ -69,20 +70,68 @@ def estimate_for(session, agent):
     return estimate(store.load_runs(), agent.model_id, "medium" if agent.autonomous else "small")
 
 
-def record(session, agent, run_id, result, budget, seconds, guess):
-    """Writes down what a run cost and returns the figures for the reply. It is added to the session and saved with the
-    rest of the turn. Keeping the books must never be able to break a chat, so a failure here is only logged."""
-    tokens = tokens_of(result)
-    known = budget.requests > 0 or budget.extra_calls > 0  # some models do not report token counts, and then there is no cost to show
+def begin(session, agent, run_id, budget, guess):
+    """Opens the run's line in the books as it starts, and keeps it up to date after every charge. So a run that is cut
+    off by a crash or a restart has still been billed for what it spent, instead of vanishing from the books.
+    Returns the line's id, or None if it could not be opened."""
+    engine = session.get_bind()
+    tokens = {"input": 0, "cached": 0, "output": 0}
 
     try:
-        session.add(JobCost(
-            agent_id=agent.id, run_id=run_id, model_id=agent.model_id, reasoning=agent.reasoning, autonomous=bool(agent.autonomous),
-            status=status_for(result)[0], dollars=round(budget.spent, 6), price_is_a_guess=budget.estimated,
-            input_tokens=tokens["input"], cached_tokens=tokens["cached"], output_tokens=tokens["output"],
-            requests=budget.requests, steps=len(getattr(result, "steps", None) or []), seconds=round(seconds, 2),
-            estimate=guess["dollars"] if guess else None,
-        ))
+        with Session(engine) as own:
+            row = JobCost(
+                agent_id=agent.id, run_id=run_id, model_id=agent.model_id, reasoning=agent.reasoning, autonomous=bool(agent.autonomous),
+                status="running", dollars=round(budget.spent, 6), price_is_a_guess=budget.estimated, requests=budget.requests,
+                estimate=guess["dollars"] if guess else None,
+            )
+            own.add(row)
+            own.commit()
+            row_id = row.id
+    except Exception:
+        log.exception("Could not open a run's line in the books")
+
+        return None
+
+    def save(usage):
+        for part in tokens:
+            tokens[part] += (usage or {}).get(part, 0)
+
+        with Session(engine) as own:
+            row = own.get(JobCost, row_id)
+
+            if row is not None:
+                row.dollars, row.requests, row.price_is_a_guess = round(budget.spent, 6), budget.requests, budget.estimated
+                row.input_tokens, row.cached_tokens, row.output_tokens = tokens["input"], tokens["cached"], tokens["output"]
+                own.commit()
+
+    budget.on_spend = save
+
+    return row_id
+
+
+def record(session, agent, run_id, result, budget, seconds, guess, row_id=None):
+    """Writes down what a run cost and returns the figures for the reply. A run whose line was opened when it started
+    has that line finished off. Otherwise a line is added. Keeping the books must never be able to break a chat, so a
+    failure here is only logged."""
+    tokens = tokens_of(result)
+    known = budget.requests > 0 or budget.extra_calls > 0  # some models do not report token counts, and then there is no cost to show
+    budget.on_spend = None
+
+    try:
+        row = session.get(JobCost, row_id) if row_id is not None else None
+
+        if row is not None:
+            row.status, row.dollars, row.price_is_a_guess = status_for(result)[0], round(budget.spent, 6), budget.estimated
+            row.input_tokens, row.cached_tokens, row.output_tokens = tokens["input"], tokens["cached"], tokens["output"]
+            row.requests, row.steps, row.seconds = budget.requests, len(getattr(result, "steps", None) or []), round(seconds, 2)
+        else:
+            session.add(JobCost(
+                agent_id=agent.id, run_id=run_id, model_id=agent.model_id, reasoning=agent.reasoning, autonomous=bool(agent.autonomous),
+                status=status_for(result)[0], dollars=round(budget.spent, 6), price_is_a_guess=budget.estimated,
+                input_tokens=tokens["input"], cached_tokens=tokens["cached"], output_tokens=tokens["output"],
+                requests=budget.requests, steps=len(getattr(result, "steps", None) or []), seconds=round(seconds, 2),
+                estimate=guess["dollars"] if guess else None,
+            ))
     except Exception:
         log.exception("Could not record what a run cost")
 

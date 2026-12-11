@@ -21,10 +21,11 @@ describe('ApprovalCard', () => {
     expect(screen.queryByText(/replaces the file/)).not.toBeInTheDocument();
   });
 
-  it('names tools it has no wording for', () => {
+  it('names tools it has no wording for in plain words', () => {
     render(<ApprovalCard agentName="MacKenzie" approval={{ id: 'a-2', tool: 'order_pizza', arguments: {} }} onAnswer={vi.fn()} />);
 
-    expect(screen.getByText('MacKenzie wants to use order_pizza')).toBeInTheDocument();
+    expect(screen.getByText('MacKenzie wants to use order pizza')).toBeInTheDocument();
+    expect(screen.queryByText(/order_pizza/)).not.toBeInTheDocument();
   });
 
   it('explains that a pull request merges nothing', () => {
@@ -52,6 +53,44 @@ describe('ApprovalCard', () => {
     render(<ApprovalCard agentName="MacKenzie" approval={{ ...offline, arguments: { command: 'pip install x', network: true } }} onAnswer={vi.fn()} />);
 
     expect(screen.getByText(/can reach the internet/)).toBeInTheDocument();
+  });
+
+  it('asks about a helper in plain words and leaves out a model nobody chose', () => {
+    const request = { id: 'a-5', tool: 'recruit_helper', arguments: { role: 'reviewer', task: 'Check tiny/calc.py', model: '' } };
+    render(<ApprovalCard agentName="Scratch" approval={request} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Scratch wants to delegate a task')).toBeInTheDocument();
+    expect(screen.getByText('Specialist')).toBeInTheDocument();
+    expect(screen.getByText('reviewer')).toBeInTheDocument();
+    expect(screen.queryByText('Model')).not.toBeInTheDocument();
+    expect(screen.queryByText(/recruit/i)).not.toBeInTheDocument();
+  });
+
+  it('shows a model that was chosen', () => {
+    const request = { id: 'a-6', tool: 'recruit_helper', arguments: { role: 'reviewer', task: 'Check it', model: 'gemini-3.8-flash' } };
+    render(<ApprovalCard agentName="Scratch" approval={request} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Model')).toBeInTheDocument();
+    expect(screen.getByText('gemini-3.8-flash')).toBeInTheDocument();
+  });
+
+  it('lists the files of a part and skips an empty check', () => {
+    const request = { id: 'a-7', tool: 'assign_part', arguments: { name: 'build-calc', task: 'Write add', files: ['tiny/calc.py', 'tiny/test_calc.py'], model: '', check: '' } };
+    render(<ApprovalCard agentName="Scratch" approval={request} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Scratch wants to assign a part to a builder')).toBeInTheDocument();
+    expect(screen.getByText('Part')).toBeInTheDocument();
+    expect(screen.getByText('tiny/calc.py, tiny/test_calc.py')).toBeInTheDocument();
+    expect(screen.queryByText('Check command')).not.toBeInTheDocument();
+    expect(screen.queryByText('Model')).not.toBeInTheDocument();
+  });
+
+  it('carries the agent and a badge in its header', () => {
+    render(<ApprovalCard agentName="MacKenzie" approval={approval} onAnswer={vi.fn()} />);
+
+    const card = screen.getByRole('group', { name: 'Approval needed' });
+    expect(card.querySelector('.approvalHeader .avatar')).not.toBeNull();
+    expect(screen.getByText('Needs approval')).toBeInTheDocument();
   });
 
   it('reports the answer', async () => {

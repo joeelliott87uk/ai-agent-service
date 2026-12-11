@@ -200,6 +200,7 @@ async def chat(request: ChatRequest, session):
     snapshots = Snapshots(agent_workspace(agent.id), run_id)
     flow = workflow_run(session, request, run_id, agent_workspace(agent.id), snapshots.changed_lines)
     guess = job_costs.estimate_for(session, agent)
+    bill = job_costs.begin(session, agent, run_id, budget, guess)  # saved as it grows, so a run cut off part way is still billed
     started = time.monotonic()
     reasoning.chosen.set(agent.reasoning)
     run = runs.start(agent.id)
@@ -237,7 +238,7 @@ async def chat(request: ChatRequest, session):
 
     run.report(agent.name, result)
     budget.report(agent.name)
-    cost = job_costs.record(session, agent, run_id, result, budget, time.monotonic() - started, guess)
+    cost = job_costs.record(session, agent, run_id, result, budget, time.monotonic() - started, guess, bill)
 
     image = save_chat_image(result.image) if result.image else None
 

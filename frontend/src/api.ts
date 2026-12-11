@@ -71,7 +71,7 @@ export type NewWorkflow = Omit<Workflow, 'id' | 'updated_at'>;
 // One part of a job a team is doing, as it stands on the task board
 export type TeamPart = { name: string; status: 'building' | 'checking' | 'merged' | 'failed' | 'conflict' | 'interrupted'; files: string[]; model: string; note: string; dollars: number };
 
-// The limits on agents recruiting helpers and leading teams. Every one is a setting, changed here and never in code
+// The limits on agents delegating to helpers and leading teams. Every one is a setting, changed here and never in code
 export type SwarmSettings = {
   enabled: boolean; confirm: boolean; max_helpers: number; max_depth: number; helper_budget_dollars: number; helper_steps: number;
   team_enabled: boolean; max_parts: number; check_rounds: number;
@@ -168,7 +168,7 @@ export async function deleteConversation(id: string): Promise<void> {
   if (!response.ok) throw new Error('Could not delete that chat');
 }
 
-export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean> };
+export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean | string[] | null> };
 
 export async function getApprovals(agentId: string): Promise<Approval[]> {
   const response = await fetch(`/api/agents/${agentId}/approvals`);

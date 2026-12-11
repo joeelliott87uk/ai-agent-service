@@ -20,6 +20,10 @@ const PHRASES: Record<string, string> = {
     list_files: 'Looking through files',
     search_files: 'Searching files',
     pull_request_from_workspace: 'Opening a pull request',
+    recruit_helper: 'Delegating a task',
+    assign_part: 'Assigning a part to a builder',
+    team_board: 'Checking the task board',
+    complete_phase: 'Finishing a phase',
 };
 
 // How a finished call reads in the work log, with its detail (a path, a command, a URL) after it
@@ -40,7 +44,20 @@ const LABELS: Record<string, string> = {
     list_files: 'Listed',
     search_files: 'Searched',
     pull_request_from_workspace: 'Opened pull request',
+    recruit_helper: 'Delegated to',
+    assign_part: 'Assigned',
+    team_board: 'Checked the task board',
+    complete_phase: 'Finished phase',
 };
+
+// A tool with no wording of its own still reads as words, never as its name in code
+export function plainTool(tool: string) {
+    return tool.replace(/[_-]+/g, ' ').trim();
+}
+
+function sentence(text: string) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 const STATUS_TITLES = { running: 'Running', ok: 'Done', failed: 'Failed' };
 
@@ -72,7 +89,7 @@ export function WorkList({ events }: { events?: WorkEvent[] }) {
                         {event.status === 'ok' && <Check size={12} />}
                         {event.status === 'failed' && <X size={12} />}
                     </span>
-                    <span className="workLabel">{LABELS[event.tool] ?? event.tool}</span>
+                    <span className="workLabel">{LABELS[event.tool] ?? sentence(plainTool(event.tool))}</span>
                     {event.detail && <code className="workDetail">{event.detail}</code>}
                     {event.note && <span className="workNote">{event.note}</span>}
                     {event.status !== 'running' && event.seconds !== null && <span className="workTime">{event.seconds}s</span>}
@@ -116,7 +133,7 @@ export default function ActivityLine({ activity, onStop }: ActivityLineProps) {
 
     if (!activity) return null;
 
-    const phrase = activity.tool ? (PHRASES[activity.tool] ?? `Using ${activity.tool}`) : 'Thinking';
+    const phrase = activity.tool ? (PHRASES[activity.tool] ?? `Using ${plainTool(activity.tool)}`) : 'Thinking';
 
     function handleStop() {
         setStopping(true);

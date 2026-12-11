@@ -262,3 +262,74 @@ def test_with_sign_in_on_an_estimate_is_only_for_the_agents_owner(provider, sess
     assert get(sam).status_code == 404  # the same answer as for an agent that does not exist
     assert get().status_code == 401
     assert get(path="/bench/suggest").status_code == 401 and get(sam, "/bench/suggest").status_code == 200
+
+
+# A run that is cut off part way.
+
+def test_a_runs_bill_is_saved_as_it_grows_so_a_run_that_is_cut_off_is_still_billed(session):
+    agent = save_agent(session, autonomous=True)
+    budget = Budget(MODEL)
+    run_id = uuid.uuid4()
+
+    bill = job_costs.begin(session, agent, run_id, budget, {"dollars": 0.5, "high": 0.75, "basis": "b", "runs": 1})
+    budget.add(USAGE)
+    budget.add_extra("team", 0.02)
+    budget.add(USAGE)
+    # The server stops here: record() is never reached
+    session.expire_all()
+    row = session.scalars(select(JobCost)).one()
+
+    assert row.id == bill and row.status == "running" and row.run_id == run_id and row.estimate == 0.5
+    assert row.dollars == round(2 * pricing.cost_of(pricing.price_for(MODEL), USAGE) + 0.02, 6) and row.requests == 2
+    assert (row.input_tokens, row.cached_tokens, row.output_tokens) == (8000, 2000, 1000)
+
+
+def test_a_run_that_finishes_closes_the_line_it_opened_instead_of_adding_another(session):
+    agent = save_agent(session)
+    budget = Budget(MODEL)
+    run_id = uuid.uuid4()
+    bill = job_costs.begin(session, agent, run_id, budget, None)
+    budget.add(USAGE)
+
+    job_costs.record(session, agent, run_id, AgentResult(text="done", steps=[{}], trace=[{"kind": "model", "usage": USAGE}]), budget, 3.21, None, bill)
+    session.commit()
+    session.expire_all()
+    row = session.scalars(select(JobCost)).one()
+
+    assert (row.status, row.steps, row.seconds, row.requests) == ("finished", 1, 3.21, 1) and budget.on_spend is None
+    assert (row.input_tokens, row.cached_tokens, row.output_tokens) == (4000, 1000, 500)
+
+
+def test_a_resumed_run_adds_to_what_the_cut_off_stretch_already_cost(session):
+    agent = save_agent(session, autonomous=True)
+    run_id = uuid.uuid4()
+    first, second = Budget(MODEL), Budget(MODEL)
+    job_costs.begin(session, agent, run_id, first, None)
+    first.add(USAGE)
+    bill = job_costs.begin(session, agent, run_id, second, None)
+    second.add(USAGE)
+    job_costs.record(session, agent, run_id, AgentResult(text="done"), second, 1, None, bill)
+    session.commit()
+
+    found = job_costs.estimate_for(session, agent)
+
+    assert found["runs"] == 1 and found["dollars"] == round(2 * pricing.cost_of(pricing.price_for(MODEL), USAGE), 4)
+
+
+def test_a_chat_leaves_one_finished_line_in_the_books(provider, session):
+    agent = save_agent(session)
+
+    say(agent)
+
+    assert [row.status for row in session.scalars(select(JobCost))] == ["finished"]
+
+
+def test_books_that_cannot_be_written_never_break_a_run(session, monkeypatch):
+    agent = save_agent(session)
+    budget = Budget(MODEL)
+    job_costs.begin(session, agent, uuid.uuid4(), budget, None)
+    budget.on_spend = lambda usage: (_ for _ in ()).throw(RuntimeError("database is away"))
+
+    budget.add(USAGE)
+
+    assert budget.requests == 1 and budget.spent > 0

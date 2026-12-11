@@ -257,6 +257,7 @@ class Budget:
         self.requests = 0
         self.extras = {}  # what images, web searches and other side requests cost, by kind. It is part of spent
         self.extra_calls = 0
+        self.on_spend = None  # called after every charge, so the bill can be saved as it grows and survives a crash
 
     def add(self, usage):
         if not usage:
@@ -264,12 +265,21 @@ class Budget:
 
         self.spent += cost_of(self.prices, usage)
         self.requests += 1
+        self.told(usage)
 
     def add_extra(self, kind, dollars, guessed=False):
         self.spent += dollars
         self.extras[kind] = self.extras.get(kind, 0.0) + dollars
         self.extra_calls += 1
         self.estimated = self.estimated or guessed
+        self.told(None)
+
+    def told(self, usage):
+        if self.on_spend is not None:
+            try:
+                self.on_spend(usage)
+            except Exception:
+                LOG.exception("Could not save what a run has spent so far")
 
     def exceeded(self):
         return self.limit is not None and self.spent >= self.limit
