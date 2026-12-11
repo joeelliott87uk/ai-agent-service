@@ -37,6 +37,8 @@ def env_int(name, default):
 MODEL_TIMEOUT_SECONDS = env_int("MODEL_TIMEOUT_SECONDS", 300)
 TOOL_TIMEOUT_SECONDS = env_int("TOOL_TIMEOUT_SECONDS", 60)
 CLEANUP_SECONDS = 5
+SPEND_CHECK = "keep_spending"  # what the owner is asked to approve when a job's spend reaches the amount they set
+PARALLEL_TOOL_CALLS = env_int("PARALLEL_TOOL_CALLS", 8)  # the most calls of one turn that run at the same time. 1 runs them one by one
 MAX_SAME_RESULT = 2
 COMPACT_EVERY = 12  # tool results between clean-ups of old output
 KEEP_RECENT = 8  # the newest tool results are always kept whole
@@ -222,6 +224,27 @@ async def refusal(approve, call, stop):
     return None if approved else f"Error: the user did not approve this {call.name} call, so it was not run."
 
 
+def batches(calls, tool_map):
+    """The calls of one turn in the groups they run in. Calls next to each other that are safe side by side make one
+    group and run at the same time. Every other call is a group of its own, so anything that changes something still
+    happens in the order the model asked for it."""
+    groups = []
+    together = False
+
+    for call in calls:
+        tool = tool_map.get(call.name)
+        side_by_side = tool is not None and tool.parallel
+
+        if side_by_side and together:
+            groups[-1].append(call)
+        else:
+            groups.append([call])
+
+        together = side_by_side
+
+    return groups
+
+
 async def run_loop(
     provider,
     messages,
@@ -260,6 +283,9 @@ async def run_loop(
             text=STOPPED_TEXT, image=image, steps=steps, stopped_early=True, stop_reason="stopped", trace=trace,
         )
 
+    gate = asyncio.Semaphore(PARALLEL_TOOL_CALLS)
+    saving = asyncio.Lock()
+
     saved(checkpoint, messages)
 
     for _ in range(max_steps):
@@ -274,6 +300,23 @@ async def run_loop(
 
         if budget is not None and budget.exceeded():
             return AgentResult(text=budget.stop_text(), image=image, steps=steps, stopped_early=True, stop_reason="budget", trace=trace)
+
+        if budget is not None and budget.check_due() and approve is not None:
+            # The owner asked to be consulted as a job's spend grows. Nothing more is bought until they answer
+            try:
+                carry_on = await interruptible(approve(SPEND_CHECK, {"spent_so_far": f"${budget.spent:.2f}", "asked_every": f"${budget.ask_every:.2f}"}), stop)
+            except Stopped:
+                return halted()
+            except Exception:
+                carry_on = False
+
+            if not carry_on:
+                return AgentResult(
+                    text=f"Stopped: the job had spent ${budget.spent:.2f} and was not given the go-ahead to spend more. Its work is saved, so it can be resumed.",
+                    image=image, steps=steps, stopped_early=True, stop_reason="spend_check", trace=trace,
+                )
+
+            budget.check_passed()
 
         notify(progress, {"kind": "model"})
         started = time.perf_counter()
@@ -353,57 +396,76 @@ async def run_loop(
 
         looked = []
 
-        for call in reply.tool_calls:
+        async def run_call(call, repeated):
+            """One tool call from start to finish. It never raises: whatever goes wrong comes back as the result the model reads."""
             tool = tool_map.get(call.name)
-            started = time.perf_counter()
-            ok = True
+            began = time.perf_counter()
+            picture = None
+            look = False
+            ok = False
 
             if tool is None:
                 result = f"Error: unknown tool {call.name}"
-                ok = False
             elif reason := permissions.check(tool.permission or call.name):
                 result = f"Error: permission denied: {reason}"
-                ok = False
             elif problem := check_arguments(tool, call.arguments):
                 result = f"Error: invalid arguments for {call.name}: {problem}"
-                ok = False
-            elif stuck(seen, call):
+            elif repeated:
                 result = REPEAT_TEXT
-                ok = False
             elif approval_needed(tool, call) and (declined := await refusal(approve, call, stop)):
                 result = declined
-                ok = False
             else:
-                notify(progress, {"kind": "tool", "name": call.name, "arguments": call.arguments})
-                await hook(before_tool, call, messages)
-                started = time.perf_counter()
-                limit = tool.timeout or tool_timeout
-                try:
-                    output = await interruptible(asyncio.wait_for(execute(tool, call.arguments), limit), stop)
-                    if isinstance(output, ToolResult):
-                        result = output.text
-                        image = output.image or image
-                        if output.look and output.image:
-                            looked.append(output.image)
-                    else:
-                        result = str(output)
-                except Stopped:
-                    result = INTERRUPTED_TEXT
-                    ok = False
-                except asyncio.TimeoutError:
-                    result = f"Error: tool {call.name} timed out after {limit:g} seconds"
-                    ok = False
-                except Exception as e:
-                    result = f"Error: {e}"
-                    ok = False
+                async with gate:
+                    notify(progress, {"kind": "tool", "name": call.name, "arguments": call.arguments})
 
-            remember(seen, call, result)
+                    async with saving:  # a snapshot is of the whole workspace, so two are never taken at once
+                        await hook(before_tool, call, messages)
+
+                    began = time.perf_counter()
+                    limit = tool.timeout or tool_timeout
+                    try:
+                        output = await interruptible(asyncio.wait_for(execute(tool, call.arguments), limit), stop)
+                        ok = True
+                        if isinstance(output, ToolResult):
+                            result = output.text
+                            picture = output.image
+                            look = bool(output.look and output.image)
+                        else:
+                            result = str(output)
+                    except Stopped:
+                        result = INTERRUPTED_TEXT
+                    except asyncio.TimeoutError:
+                        result = f"Error: tool {call.name} timed out after {limit:g} seconds"
+                    except Exception as e:
+                        result = f"Error: {e}"
+
             notify(progress, {"kind": "result", "name": call.name, "arguments": call.arguments, "result": result})
-            trace.append({"kind": "tool", "name": call.name, "seconds": time.perf_counter() - started, "ok": ok})
-            steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-            saved(checkpoint, messages)
-            results += 1
+
+            return result, ok, time.perf_counter() - began, picture, look
+
+        for group in batches(reply.tool_calls, tool_map):
+            repeats = []
+
+            for index, call in enumerate(group):  # the same call twice in one group counts as a repeat too
+                repeats.append(stuck(seen, call) or sum(call_key(call) == call_key(other) for other in group[:index]) >= MAX_SAME_RESULT)
+
+            if len(group) == 1:
+                outcomes = [await run_call(group[0], repeats[0])]
+            else:
+                outcomes = await asyncio.gather(*(run_call(call, repeated) for call, repeated in zip(group, repeats)))
+
+            for call, (result, ok, seconds, picture, look) in zip(group, outcomes):
+                image = picture or image
+
+                if look:
+                    looked.append(picture)
+
+                remember(seen, call, result)
+                trace.append({"kind": "tool", "name": call.name, "seconds": seconds, "ok": ok})
+                steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+                saved(checkpoint, messages)
+                results += 1
 
             if stopped():
                 return halted()

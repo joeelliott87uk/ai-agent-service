@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, GitBranch, ImagePlus, Paperclip, X } from 'lucide-react';
+import { ArrowUp, Folder, FolderPlus, GitBranch, ImagePlus, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
 import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
@@ -15,6 +15,7 @@ import PausedRunCard from '../components/PausedRunCard';
 import PhaseTracker from '../components/PhaseTracker';
 import RunsModal from '../components/RunsModal';
 import SwarmSettingsModal from '../components/SwarmSettingsModal';
+import FolderModal from '../components/FolderModal';
 import TeamBoard from '../components/TeamBoard';
 import WorkflowsModal from '../components/WorkflowsModal';
 import ReasoningPicker from '../components/ReasoningPicker';
@@ -31,6 +32,7 @@ import {
     getConversations,
     getCurrency,
     getEstimate,
+    getFolders,
     getModels,
     getPermissions,
     getSuggestion,
@@ -49,6 +51,7 @@ import {
     type Approval,
     type ChatSummary,
     type Estimate,
+    type FolderList,
     type Model,
     type PausedRun,
     type TeamPart,
@@ -106,6 +109,9 @@ export default function Home() {
     const [limit, setLimit] = useState('');  // this job's own change limit, or '' for the workflow's
     const [showWorkflows, setShowWorkflows] = useState(false);
     const [showSwarm, setShowSwarm] = useState(false);
+    const [showAdd, setShowAdd] = useState(false);  // the menu behind the plus button
+    const [showFolders, setShowFolders] = useState(false);
+    const [folders, setFolders] = useState<FolderList>({ folders: [], max_folders: 1 });
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -131,6 +137,7 @@ export default function Home() {
     }, []);
 
     const picked = workflows.find(w => w.id === workflowId) ?? null;
+    const inUse = folders.folders.find(folder => folder.in_use && !folder.missing) ?? null;
     const wanted = searchParams.get('agent');
     const agent = agents.find(a => a.id === wanted) ?? agents[0] ?? null;
 
@@ -154,6 +161,9 @@ export default function Home() {
         setChats([]);
         setConversationId(null);
         setAttached([]);
+        setFolders({ folders: [], max_folders: 1 });
+        setShowAdd(false);
+        if (agent) getFolders(agent.id).then(found => { if (activeId.current === agent.id) setFolders(found); }).catch(() => {});
         setAttachError('');
         setLoading(false);
         setEstimate(null);
@@ -719,16 +729,41 @@ export default function Home() {
                     data-testid="file-input"
                     onChange={handleFilePick}
                 />
-                <button
-                    type="button"
-                    className="attachButton"
-                    aria-label="Attach image"
-                    title={canSee ? 'Attach an image' : 'This model cannot look at images'}
-                    disabled={!agent || loading}
-                    onClick={() => fileRef.current?.click()}
-                >
-                    <Paperclip size={18} />
-                </button>
+                <div className="addMenuAnchor">
+                    <button
+                        type="button"
+                        className="attachButton"
+                        aria-label="Add"
+                        aria-haspopup="menu"
+                        aria-expanded={showAdd}
+                        title="Add files or a folder"
+                        disabled={!agent}
+                        onClick={() => setShowAdd(open => !open)}
+                    >
+                        <Plus size={18} />
+                    </button>
+                    {showAdd && (
+                        <>
+                            <div className="addMenuShade" onClick={() => setShowAdd(false)} />
+                            <div className="addMenu" role="menu">
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={loading}
+                                    title={canSee ? 'Attach images to your message' : 'This model cannot look at images'}
+                                    onClick={() => { setShowAdd(false); fileRef.current?.click(); }}
+                                >
+                                    <Paperclip size={16} />
+                                    Add files
+                                </button>
+                                <button type="button" role="menuitem" onClick={() => { setShowAdd(false); setShowFolders(true); }}>
+                                    <FolderPlus size={16} />
+                                    Add a folder
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </div>
                 <textarea
                     ref={inputRef}
                     rows={1}
@@ -787,6 +822,12 @@ export default function Home() {
                             <option value="0">Limit: none for this job</option>
                         </select>
                     )}
+                    {agent && inUse && (
+                        <button type="button" className="folderChip" title={`${agent.name} works in ${inUse.path}`} onClick={() => setShowFolders(true)}>
+                            <Folder size={14} />
+                            {inUse.name}
+                        </button>
+                    )}
                     <span className="headerSpacer" />
                     {agent && estimate && !loading && <EstimatePill estimate={estimate} autonomous={Boolean(agent.autonomous)} />}
                 </div>
@@ -801,6 +842,9 @@ export default function Home() {
 
             {viewing && <ImageViewer src={viewing} onClose={() => setViewing(null)} />}
             {showSwarm && <SwarmSettingsModal onClose={() => setShowSwarm(false)} />}
+            {showFolders && agent && (
+                <FolderModal agentId={agent.id} agentName={agent.name} folders={folders} onChange={setFolders} onClose={() => setShowFolders(false)} />
+            )}
             {showWorkflows && <WorkflowsModal workflows={workflows} onChange={setWorkflows} onClose={() => setShowWorkflows(false)} />}
             {showRuns && agent && (
                 <RunsModal

@@ -11,12 +11,14 @@ const ACTIONS: Record<string, string> = {
     run_command: 'run a command',
     recruit_helper: 'delegate a task',
     assign_part: 'assign a part to a builder',
+    keep_spending: 'keep spending on this job',
 };
 
 // What each detail of a call is called on the card, where the plain name would not say enough
 const FIELDS: Record<string, Record<string, string>> = {
     recruit_helper: { role: 'Specialist' },
     assign_part: { name: 'Part', check: 'Check command' },
+    keep_spending: { spent_so_far: 'Spent so far', asked_every: 'You asked to be asked every' },
 };
 
 type ApprovalCardProps = {
@@ -80,6 +82,9 @@ export default function ApprovalCard({ agentName, headshot = '', approval, onAns
             )}
             {approval.tool === 'recruit_helper' && (
                 <div className="approvalNote">A helper agent does this task and reports back. It works under the same limits as this job.</div>
+            )}
+            {approval.tool === 'keep_spending' && (
+                <div className="approvalNote">Deny stops the job here. Its work is saved, so it can be resumed later.</div>
             )}
             {approval.tool === 'assign_part' && (
                 <div className="approvalNote">A builder works on a copy of the project. Its work is merged only if it passes the check.</div>

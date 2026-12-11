@@ -93,6 +93,16 @@ describe('ApprovalCard', () => {
     expect(screen.getByText('Needs approval')).toBeInTheDocument();
   });
 
+  it('asks whether a job may keep spending, in plain words', () => {
+    const request = { id: 'a-8', tool: 'keep_spending', arguments: { spent_so_far: '$2.40', asked_every: '$1.00' } };
+    render(<ApprovalCard agentName="Scratch" approval={request} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Scratch wants to keep spending on this job')).toBeInTheDocument();
+    expect(screen.getByText('Spent so far')).toBeInTheDocument();
+    expect(screen.getByText('$2.40')).toBeInTheDocument();
+    expect(screen.getByText('Deny stops the job here. Its work is saved, so it can be resumed later.')).toBeInTheDocument();
+  });
+
   it('reports the answer', async () => {
     const onAnswer = vi.fn();
     const user = userEvent.setup();

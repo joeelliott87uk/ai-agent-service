@@ -8,6 +8,7 @@ const LABELS: Record<TeamPart['status'], string> = {
     failed: 'Failed',
     conflict: 'Not merged',
     interrupted: 'Interrupted',
+    blocked: 'Blocked',
 };
 
 // The team's task board: every part of the job, who has which files, and how each part stands

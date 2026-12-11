@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from pathlib import Path
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -8,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.persistence.models import Agent, RunMessage, RunRecord, now
 from app.runtime.loop import SCREENSHOT_TEXT, compact, env_int
-from app.runtime.snapshots import Snapshots
 from app.runtime.types import ToolCall
 
 RESUMABLE = ("paused", "stopped")
@@ -63,10 +63,10 @@ def decode(data):
     return message
 
 
-def begin_run(engine, agent_id, conversation_id, goal):
+def begin_run(engine, agent_id, conversation_id, goal, folder=None):
     """Writes down that a run has started, and returns its id."""
     with Session(engine) as own:
-        record = RunRecord(agent_id=agent_id, conversation_id=conversation_id, goal=goal, status="running")
+        record = RunRecord(agent_id=agent_id, conversation_id=conversation_id, goal=goal, status="running", folder=folder)
         own.add(record)
         own.commit()
 
@@ -209,6 +209,11 @@ def resume_state(engine, run_id):
     return messages, Checkpointer(engine, run_id, saved=saved)
 
 
+def resumable_boards(session):
+    """The task boards of every run that can still be resumed."""
+    return list(session.scalars(select(RunRecord.team).where(RunRecord.status.in_(RESUMABLE), RunRecord.team.is_not(None))))
+
+
 def resumable_runs(session, agent_id, limit=10):
     return session.scalars(
         select(RunRecord)
@@ -221,12 +226,13 @@ def resumable_runs(session, agent_id, limit=10):
 def forget_snapshots(record):
     """Drops the workspace snapshots a run took. It never gets in the way of clearing the run itself."""
     try:
+        from app.runtime import folders
         from app.tools.workspace_tools import agent_workspace
 
-        workspace = agent_workspace(record.agent_id)
+        workspace = Path(record.folder) if record.folder else agent_workspace(record.agent_id)
 
         if workspace.exists():
-            Snapshots(workspace, record.id).forget()
+            folders.snapshots_for(record.agent_id, workspace, record.id).forget()
     except Exception:
         LOG.exception("Could not drop a run's snapshots")
 

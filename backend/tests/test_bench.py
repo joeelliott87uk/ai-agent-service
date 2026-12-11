@@ -452,3 +452,79 @@ def test_runs_written_as_json_lines_can_be_read_by_anything(tmp_path):
     store.save_run(record(), path)
 
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[0])["task"] == "slugify"
+
+
+# A team on the same tasks.
+
+def test_a_task_can_be_run_by_a_team_under_the_same_check(tmp_path):
+    task = find_task("clean-contacts")
+    path, content = next(iter(task.solution.items()))
+    builder = FakeProvider([
+        ModelReply(tool_calls=[ToolCall(id="w", name="write_file", arguments={"path": path, "content": content, "overwrite": True})]),
+        ModelReply(message="Cleaned."), ModelReply(message="VERDICT: PASS"),
+    ])
+    lead = FakeProvider([
+        ModelReply(tool_calls=[ToolCall(id="a", name="assign_part", arguments={"name": "clean", "task": task.prompt, "files": [path], "model": "", "check": ""})]),
+        ModelReply(message="Done."),
+    ])
+
+    async def get_provider(model_id):
+        return builder
+
+    result = asyncio.run(runner.run_task(task, lead, PRICED, with_run=False, history=[], root=tmp_path, team=True, get_provider=get_provider))
+
+    assert result["passed"] and result["mode"] == "team" and result["parts"] == [{"name": "clean", "status": "merged"}]
+    assert "assign_part" in lead.tool_names[0] and lead.systems[0].startswith("You lead a team on one task")
+    assert list(tmp_path.iterdir()) == []  # the run's folder and the builders' copies are both removed
+
+
+def test_a_run_by_one_agent_is_marked_as_single_and_is_not_offered_a_team(tmp_path):
+    task = find_task("clean-contacts")
+    provider = FakeProvider(copy.deepcopy(runner.scripted(task)))
+
+    result = asyncio.run(runner.run_task(task, provider, PRICED, with_run=False, history=[], root=tmp_path))
+
+    assert result["mode"] == "single" and result["parts"] == [] and "assign_part" not in provider.tool_names[0]
+
+
+def test_team_runs_do_not_change_the_tables_the_estimate_or_the_suggestion():
+    alone = [record(passed=True, cost=0.10) for _ in range(3)]
+    history = alone + [record(passed=False, cost=5.0, mode="team") for _ in range(3)]
+
+    assert report.table(history) == report.table(alone) and report.task_table(history) == report.task_table(alone)
+    assert report.baseline_of(history) == report.baseline_of(alone)
+    assert estimate(history, "m1", "small", "code") == estimate(alone, "m1", "small", "code")
+    assert suggest(history, "small") == suggest(alone, "small")
+
+
+def test_the_team_table_compares_the_two_ways_on_the_tasks_both_have_done():
+    history = [
+        record(task="a", passed=True, cost=0.10, seconds=100), record(task="a", passed=False, cost=0.10, seconds=100),
+        record(task="b", passed=True, cost=0.10, seconds=100),  # no team run of b, so it does not count
+        record(task="a", passed=True, cost=0.30, seconds=40, mode="team"), record(task="a", passed=True, cost=0.30, seconds=40, mode="team"),
+        record(task="c", passed=False, cost=0.30, seconds=40, mode="team"),  # and no single run of c
+    ]
+    row = report.team_rows(history)[0]
+
+    assert (row["model"], row["tasks"], row["better"]) == ("m1", 1, "team")
+    assert row["single"] == {"runs": 2, "passed": 1, "pass_rate": 0.5, "cost_per_finished": 0.2, "median_seconds": 100}
+    assert row["team"] == {"runs": 2, "passed": 2, "pass_rate": 1.0, "cost_per_finished": 0.3, "median_seconds": 40}
+    assert "| m1 | default | 1 | 1/2 (50%) | 2/2 (100%) | $0.2000 | $0.3000 |" in report.team_table(history)
+
+
+def test_finishing_more_jobs_counts_before_time_and_a_tie_is_called_level():
+    slower_but_passes = [record(task="a", passed=False, seconds=10), record(task="a", passed=True, seconds=500, mode="team")]
+    same_jobs_faster_alone = [record(task="a", passed=True, seconds=10), record(task="a", passed=True, seconds=500, mode="team")]
+    level = [record(task="a", passed=True, seconds=10), record(task="a", passed=True, seconds=10, mode="team")]
+
+    assert report.team_rows(slower_but_passes)[0]["better"] == "team"
+    assert report.team_rows(same_jobs_faster_alone)[0]["better"] == "single"
+    assert report.team_rows(level)[0]["better"] == "level"
+    assert report.team_table([record()]) == "No task has been run both by one agent and by a team on the same model yet."
+
+
+def test_the_command_line_can_ask_for_a_team():
+    args = build_parser().parse_args(["run", "--model", "m", "--team", "--checker", "strong"])
+
+    assert args.team and args.checker == "strong" and not build_parser().parse_args(["run", "--model", "m"]).team
+    assert build_parser().parse_args(["team"]).command == "team"

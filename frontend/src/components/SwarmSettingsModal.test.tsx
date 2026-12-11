@@ -8,15 +8,18 @@ import type { SwarmSettings } from '../api';
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
   getSwarmSettings: vi.fn(),
+  getModels: vi.fn(),
   saveSwarmSettings: vi.fn(),
 }));
 
 const defaults: SwarmSettings = {
-  enabled: true, confirm: true, max_helpers: 3, max_depth: 1, helper_budget_dollars: 2, helper_steps: 40, team_enabled: true, max_parts: 6, check_rounds: 2,
+  enabled: true, confirm: true, max_helpers: 3, max_depth: 1, helper_budget_dollars: 2, helper_steps: 40, team_enabled: true, max_parts: 6, check_rounds: 2, builders_at_once: 3,
+  spend_check_dollars: 0, helper_own_workspace: true, checker_model: '',
 };
 
 beforeEach(() => {
   vi.mocked(api.getSwarmSettings).mockResolvedValue(defaults);
+  vi.mocked(api.getModels).mockResolvedValue([{ id: 'cheap', provider: 'p', kind: 'chat', capabilities: [] }, { id: 'strong', provider: 'p', kind: 'chat', capabilities: [] }]);
   vi.mocked(api.saveSwarmSettings).mockReset();
 });
 
@@ -32,11 +35,19 @@ describe('SwarmSettingsModal', () => {
 
     fireEvent.change(screen.getByLabelText('Helpers one job may use'), { target: { value: '6' } });
     fireEvent.change(screen.getByLabelText('Most one helper or builder may spend (US dollars)'), { target: { value: '0.5' } });
+    expect(screen.getByLabelText('Builders working at the same time')).toHaveValue(3);
+    fireEvent.change(screen.getByLabelText('Builders working at the same time'), { target: { value: '5' } });
     await user.click(screen.getByLabelText('Ask me before each helper or builder starts'));
     await user.click(screen.getByLabelText('Autonomous agents may lead a team of builders'));
+    fireEvent.change(screen.getByLabelText('Ask me each time a job has spent another (US dollars, 0 for never)'), { target: { value: '2' } });
+    await user.click(screen.getByLabelText('Helpers work in their own copy, so they can work at the same time'));
+    await user.selectOptions(screen.getByLabelText('Model that checks every part'), 'strong');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
-    expect(api.saveSwarmSettings).toHaveBeenCalledWith({ ...defaults, max_helpers: 6, helper_budget_dollars: 0.5, confirm: false, team_enabled: false });
+    expect(api.saveSwarmSettings).toHaveBeenCalledWith({
+      ...defaults, max_helpers: 6, helper_budget_dollars: 0.5, confirm: false, team_enabled: false, builders_at_once: 5,
+      spend_check_dollars: 2, helper_own_workspace: false, checker_model: 'strong',
+    });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
@@ -58,5 +69,13 @@ describe('SwarmSettingsModal', () => {
 
     expect(await screen.findByText('Could not load the settings')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('keeps a checker model that is no longer listed, so saving does not change it', async () => {
+    vi.mocked(api.getSwarmSettings).mockResolvedValue({ ...defaults, checker_model: 'retired' });
+    render(<SwarmSettingsModal onClose={vi.fn()} />);
+
+    expect(await screen.findByLabelText('Model that checks every part')).toHaveValue('retired');
+    expect(screen.getByRole('option', { name: 'The model that built the part' })).toBeInTheDocument();
   });
 });

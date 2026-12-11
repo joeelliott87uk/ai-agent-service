@@ -12,7 +12,7 @@ from app.providers import registry
 from app.providers.fake_provider import FakeProvider
 from app.runtime.agents import run_agent
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
-from app.runtime.workflows import MAX_NUDGES, TOOL_NAME, WorkflowRun, snapshot
+from app.runtime.workflows import MAX_NUDGES, REOPEN_TOOL, TOOL_NAME, WorkflowRun, snapshot
 from main import app
 
 PLAN = {"name": "Plan", "instructions": "Write the plan to plan.md.", "gate": "none", "command": None}
@@ -183,7 +183,7 @@ def test_an_agent_with_few_tools_can_still_follow_a_workflow():
 
     result = run(provider, workflow_run, allowed_tools=["web_fetch"])
 
-    assert provider.tool_names[0] == ["web_fetch", TOOL_NAME]
+    assert provider.tool_names[0] == ["web_fetch", TOOL_NAME, REOPEN_TOOL]
     assert result.steps[0]["result"].startswith('Phase "Plan" is complete.') and workflow_run.phase == 1
 
 
@@ -491,3 +491,78 @@ def test_a_workflow_saves_its_change_limit_and_refuses_one_that_makes_no_sense(p
     assert client.put(f"/workflows/{made['id']}", json=body(max_changed_lines=None)).json()["max_changed_lines"] is None
     assert client.post("/workflows", json=body(max_changed_lines=0)).status_code == 422
     assert client.post("/chat", json={"message": "x", "agent_id": str(uuid.uuid4()), "max_changed_lines": -1}).status_code == 422
+
+
+# Going back a phase.
+
+def back(phase, reason, call_id="b"):
+    return ModelReply(tool_calls=[ToolCall(id=call_id, name=REOPEN_TOOL, arguments={"phase": phase, "reason": reason})])
+
+
+def test_a_run_can_step_back_to_an_earlier_phase_with_a_reason():
+    saved = []
+    run = flow(phase=1, save=saved.append)
+
+    answer = asyncio.run(run.reopen("Plan", "The API has no bulk endpoint, so the plan cannot work."))
+
+    assert run.phase == 0 and saved == [0] and run.reopened == 1
+    assert answer.startswith('Phase "Plan" is open again, because: The API has no bulk endpoint, so the plan cannot work.')
+    assert "Every check and approval from here on applies again." in answer and "1 of 3: Plan]\nWrite the plan to plan.md." in answer
+
+
+def test_only_an_earlier_phase_can_be_reopened_and_only_with_a_reason():
+    run = flow(phase=1)
+
+    assert asyncio.run(run.reopen("Build", "x")) == 'Error: "Build" is not an earlier phase. It is the phase in hand.'
+    assert asyncio.run(run.reopen("Report", "x")).startswith('Error: "Report" is not an earlier phase. Finish the phase in hand')
+    assert asyncio.run(run.reopen("Deploy", "x")) == 'Error: there is no phase called "Deploy". The phases are: Plan, Build, Report.'
+    assert asyncio.run(run.reopen("Plan", "  ")) == "Error: say why the phase has to be done again."
+    assert run.phase == 1 and run.reopened == 0
+
+
+def test_a_finished_workflow_can_still_be_reopened():
+    run = flow(phase=3)
+
+    assert asyncio.run(run.reopen("Build", "The report showed a test was skipped.")).startswith('Phase "Build" is open again')
+    assert run.phase == 1 and not run.finished
+
+
+def test_the_checks_and_approvals_apply_again_on_the_way_forward():
+    commands, asked = [], []
+
+    async def check(command, workspace=None, timeout=None, dev=False):
+        commands.append(command)
+
+        return "Exit code 0.\nok"
+
+    async def approve(tool, arguments):
+        asked.append((tool, arguments["phase"]))
+
+        return True
+
+    workflow = {**SHIP, "phases": [{**PLAN, "gate": "approval"}, BUILD, {**REPORT, "gate": "none"}]}
+    provider = FakeProvider([
+        done("Plan", "1"), back("Plan", "The build showed the plan was wrong."), done("Plan", "2"), done("Build", "3"), done("Report", "4"), say("Shipped."),
+    ])
+    workflow_run = flow(workflow=workflow, run_command=check)
+
+    result = run(provider, workflow_run, approve=approve)
+
+    assert result.text == "Shipped." and workflow_run.finished and workflow_run.reopened == 1
+    assert asked == [(TOOL_NAME, "Plan"), (TOOL_NAME, "Plan")]  # the changed plan was approved again
+    assert commands == ["python3 test_app.py"]
+    assert result.steps[1]["result"].startswith('Phase "Plan" is open again, because: The build showed the plan was wrong.')
+
+
+def test_an_agent_is_told_it_may_go_back_and_a_one_phase_workflow_has_no_way_back():
+    run = flow()
+    alone = flow(workflow={**SHIP, "phases": [PLAN]})
+
+    assert f"call {REOPEN_TOOL} with that phase's name and the reason" in run.system_block() and [tool.name for tool in run.tools()] == [TOOL_NAME, REOPEN_TOOL]
+    assert REOPEN_TOOL not in alone.system_block() and [tool.name for tool in alone.tools()] == [TOOL_NAME]
+
+
+def test_reopening_a_phase_never_needs_the_users_approval_itself():
+    run = flow(phase=1)
+
+    assert not next(tool for tool in run.tools() if tool.name == REOPEN_TOOL).needs_approval

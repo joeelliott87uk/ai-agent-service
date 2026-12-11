@@ -13,6 +13,14 @@ from app.media import headshots
 from app.persistence.models import Base
 
 
+@pytest.fixture(autouse=True)
+def throwaway_workspace(tmp_path_factory, monkeypatch):
+    """Every test gets its own empty place for agents' workspaces, so a test run leaves nothing behind in the real one."""
+    from app.tools import file_tools
+
+    monkeypatch.setattr(file_tools, "WORKSPACE", tmp_path_factory.mktemp("workspace"))
+
+
 @pytest.fixture
 def session():
     engine = create_engine(

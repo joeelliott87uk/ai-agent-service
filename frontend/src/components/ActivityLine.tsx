@@ -24,6 +24,8 @@ const PHRASES: Record<string, string> = {
     assign_part: 'Assigning a part to a builder',
     team_board: 'Checking the task board',
     complete_phase: 'Finishing a phase',
+    reopen_phase: 'Going back a phase',
+    team_note: 'Adding a team note',
 };
 
 // How a finished call reads in the work log, with its detail (a path, a command, a URL) after it
@@ -48,6 +50,8 @@ const LABELS: Record<string, string> = {
     assign_part: 'Assigned',
     team_board: 'Checked the task board',
     complete_phase: 'Finished phase',
+    reopen_phase: 'Went back to phase',
+    team_note: 'Added a team note',
 };
 
 // A tool with no wording of its own still reads as words, never as its name in code

@@ -69,12 +69,13 @@ export type Workflow = {
 export type NewWorkflow = Omit<Workflow, 'id' | 'updated_at'>;
 
 // One part of a job a team is doing, as it stands on the task board
-export type TeamPart = { name: string; status: 'building' | 'checking' | 'merged' | 'failed' | 'conflict' | 'interrupted'; files: string[]; model: string; note: string; dollars: number };
+export type TeamPart = { name: string; status: 'building' | 'checking' | 'merged' | 'failed' | 'conflict' | 'interrupted' | 'blocked'; files: string[]; model: string; note: string; dollars: number };
 
 // The limits on agents delegating to helpers and leading teams. Every one is a setting, changed here and never in code
 export type SwarmSettings = {
   enabled: boolean; confirm: boolean; max_helpers: number; max_depth: number; helper_budget_dollars: number; helper_steps: number;
-  team_enabled: boolean; max_parts: number; check_rounds: number;
+  team_enabled: boolean; max_parts: number; check_rounds: number; builders_at_once: number;
+  spend_check_dollars: number; helper_own_workspace: boolean; checker_model: string;
 };
 
 export async function getSwarmSettings(): Promise<SwarmSettings> {
@@ -90,6 +91,50 @@ export async function saveSwarmSettings(settings: SwarmSettings): Promise<SwarmS
     body: JSON.stringify(settings),
   });
   if (!response.ok) throw await readError(response, 'Could not save the settings');
+  return response.json();
+}
+
+// A real folder on this computer that an agent is trusted to work in. Removing one only ends the trust
+export type TrustedFolder = { id: string; path: string; name: string; in_use: boolean; missing: boolean };
+export type FolderList = { folders: TrustedFolder[]; max_folders: number };
+export type FolderBrowse = { path: string; name: string; parent: string | null; folders: { name: string; path: string }[]; roots: { name: string; path: string }[] };
+
+export async function getFolders(agentId: string): Promise<FolderList> {
+  const response = await fetch(`/api/agents/${agentId}/folders`);
+  if (!response.ok) throw new Error('Could not load the folders');
+  return response.json();
+}
+
+export async function browseFolders(path: string): Promise<FolderBrowse> {
+  const response = await fetch(`/api/folders/browse?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not open that folder');
+  return response.json();
+}
+
+// Only ever called after the person has answered yes to "do you trust this folder?"
+export async function trustFolder(agentId: string, path: string): Promise<FolderList> {
+  const response = await fetch(`/api/agents/${agentId}/folders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, trusted: true }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not add that folder');
+  return response.json();
+}
+
+export async function putFolderInUse(agentId: string, folderId: string | null): Promise<FolderList> {
+  const response = await fetch(`/api/agents/${agentId}/folders/use`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_id: folderId }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change the folder');
+  return response.json();
+}
+
+export async function forgetFolder(agentId: string, folderId: string): Promise<FolderList> {
+  const response = await fetch(`/api/agents/${agentId}/folders/${folderId}`, { method: 'DELETE' });
+  if (!response.ok) throw await readError(response, 'Could not remove that folder');
   return response.json();
 }
 

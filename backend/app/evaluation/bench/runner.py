@@ -10,7 +10,9 @@ from app.evaluation.bench import store
 from app.evaluation.bench.estimate import estimate
 from app.evaluation.bench.tasks import TASKS
 from app.runtime import pricing, reasoning
+from app.runtime import swarm as swarm_settings
 from app.runtime.agents import run_agent
+from app.runtime.team import Team
 from app.runtime.pricing import Budget
 from app.runtime.types import ModelReply, ToolCall
 from app.tools import sandbox_tools
@@ -23,6 +25,12 @@ DEADLINE_SECONDS = {"small": 600, "medium": 1800, "large": 3600}
 SYSTEM = (
     "You are working alone on one task in your workspace folder. Nobody is there to answer questions, so make sensible choices and carry on. "
     "Do the whole task, check your own work before you finish, then reply with one short sentence saying what you did."
+)
+TEAM_SYSTEM = (
+    "You lead a team on one task in your workspace folder. Nobody is there to answer questions, so make sensible choices and carry on. "
+    "Where the task has parts that do not share files, hand them to builders with assign_part, all in the same turn, and do the rest yourself. "
+    "A task with nothing to split is quicker done alone. Make sure the whole task is done and checked before you finish, "
+    "then reply with one short sentence saying what you did."
 )
 TRAIL_STEPS = 60  # how many of a run's last steps are kept in its record
 TRAIL_CHARS = 100
@@ -130,9 +138,13 @@ def scripted(task):
     return writes + [ModelReply(message="Done.")]
 
 
-async def run_task(task, provider, model_id, level=None, with_run=True, budget_dollars=None, history=None, root=None, hidden=run_hidden):
-    """Runs one task once and returns its record: whether it passed, what it cost and how long it took."""
-    history = history if history is not None else store.load_runs()
+async def run_task(
+    task, provider, model_id, level=None, with_run=True, budget_dollars=None, history=None, root=None, hidden=run_hidden,
+    team=False, checker_model=None, get_provider=None,
+):
+    """Runs one task once and returns its record: whether it passed, what it cost and how long it took. With team, the
+    agent leads builders and a checker instead of working alone, under the same budget and the same hidden check."""
+    history = store.solo(history if history is not None else store.load_runs())
     guess = estimate(history, model_id, task.size, task.kind, task.name, level)
     budget = Budget(model_id, budget_dollars or BUDGET_DOLLARS[task.size])
     workspace = set_up(task, root)
@@ -141,10 +153,16 @@ async def run_task(task, provider, model_id, level=None, with_run=True, budget_d
     result = None
     started = time.perf_counter()
 
+    crew = None
+
+    if team:
+        limits = {**swarm_settings.DEFAULTS, "confirm": False, "checker_model": checker_model or ""}
+        crew = Team(limits, run_agent, "the lead", model_id, None, workspace, True, budget, get_provider=get_provider, copies=workspace.parent / f"{workspace.name}.team")
+
     try:
         result = await run_agent(
-            task.prompt, provider=provider, system=SYSTEM, allowed_tools=FILE_TOOLS + (["run_command"] if with_run else []),
-            workspace=workspace, trusted=True, max_steps=task.max_steps, deadline_seconds=DEADLINE_SECONDS[task.size], budget=budget,
+            task.prompt, provider=provider, system=TEAM_SYSTEM if team else SYSTEM, allowed_tools=FILE_TOOLS + (["run_command"] if with_run else []),
+            workspace=workspace, trusted=True, max_steps=task.max_steps, deadline_seconds=DEADLINE_SECONDS[task.size], budget=budget, team=crew,
         )
         seconds = time.perf_counter() - started
         reason = await judge(task, workspace, result, hidden)
@@ -154,10 +172,12 @@ async def run_task(task, provider, model_id, level=None, with_run=True, budget_d
     finally:
         reasoning.chosen.set(None)
         await asyncio.to_thread(shutil.rmtree, workspace, True)
+        await asyncio.to_thread(shutil.rmtree, workspace.parent / f"{workspace.name}.team", True)
 
     return {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "task": task.name, "size": task.size, "kind": task.kind, "model": model_id, "reasoning": level,
+        "mode": "team" if team else "single", "parts": [{"name": part["name"], "status": part["status"]} for part in crew.state()] if crew else [],
         "passed": reason is None, "reason": reason,
         "cost": round(budget.spent, 6), "price_is_a_guess": budget.estimated,
         "estimate": guess["dollars"], "estimate_basis": guess["basis"], "over_estimate": budget.spent > guess["high"],
@@ -178,6 +198,7 @@ def chosen_tasks(sizes=None, kinds=None, names=None):
 
 async def run_benchmark(
     provider, model_id, level=None, tasks=None, runs=1, with_run=None, budget_dollars=None, show=print, runs_file=None, root=None, hidden=run_hidden,
+    team=False, checker_model=None, get_provider=None,
 ):
     """Runs each task the given number of times, saving every record as it finishes so nothing is lost if a run is cut short."""
     with_run = docker_ready() if with_run is None else with_run
@@ -190,13 +211,14 @@ async def run_benchmark(
             continue
 
         for number in range(runs):
-            record = await run_task(task, provider, model_id, level, with_run, budget_dollars, history, root, hidden)
+            record = await run_task(task, provider, model_id, level, with_run, budget_dollars, history, root, hidden, team, checker_model, get_provider)
             store.save_run(record, runs_file)
             history.append(record)
             records.append(record)
             show(
                 f"{task.name} run {number + 1}/{runs}: {'PASS' if record['passed'] else 'FAIL'}  ${record['cost']:.4f} "
                 f"(estimate ${record['estimate']:.4f}, from {record['estimate_basis']})  {record['seconds']:.0f}s  {record['steps']} steps"
+                + (f"  {len(record['parts'])} part(s)" if team else "")
                 + ("" if record["passed"] else f"\n    {str(record['reason'])[:200]}")
             )
 

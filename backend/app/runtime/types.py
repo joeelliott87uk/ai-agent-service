@@ -36,6 +36,7 @@ class Tool:
     timeout: float | None = None
     needs_approval: bool | Callable = False  # or a function of the call's arguments, for a tool that only sometimes asks
     permission: str | None = None  # the catalog tool that allows this one, when it is a part of a bigger tool
+    parallel: bool = False  # True when calls to it in one turn can safely run at the same time as each other
 
     def __post_init__(self):
         Draft202012Validator.check_schema(self.parameters)

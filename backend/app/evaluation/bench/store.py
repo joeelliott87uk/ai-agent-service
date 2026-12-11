@@ -48,3 +48,13 @@ def load_baseline(path=None):
 
 def save_baseline(baseline, path=None):
     Path(path or BASELINE_FILE).write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def solo(history):
+    """The runs made by one agent working alone. The tables, the estimates and the suggestion are about these."""
+    return [run for run in history if run.get("mode") != "team"]
+
+
+def team(history):
+    """The runs made with a lead, builders and a checker."""
+    return [run for run in history if run.get("mode") == "team"]

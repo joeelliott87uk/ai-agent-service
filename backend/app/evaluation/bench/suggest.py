@@ -37,7 +37,7 @@ def suggest(history, size, kind=None):
     scopes += [(f"{size} jobs", lambda run: run.get("size") == size), ("jobs of every size", lambda run: True)]
 
     for label, wanted in scopes:
-        ranked = options([run for run in history if wanted(run)])
+        ranked = options([run for run in history if wanted(run) and run.get("mode") != "team"])  # the suggestion is for one agent working alone
 
         if ranked:
             break

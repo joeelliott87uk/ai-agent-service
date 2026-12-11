@@ -5,9 +5,9 @@ from app.runtime import pricing
 from app.runtime.loop import run_loop
 from app.runtime.permissions import Permissions
 from app.runtime.swarm import TOOL_NAME as SWARM_TOOL
-from app.runtime.team import ASSIGN_TOOL, BOARD_TOOL
+from app.runtime.team import ASSIGN_TOOL, BOARD_TOOL, NOTE_TOOL
 from app.runtime.workflows import MAX_NUDGES
-from app.runtime.workflows import TOOL_NAME as WORKFLOW_TOOL
+from app.runtime.workflows import REOPEN_TOOL, TOOL_NAME as WORKFLOW_TOOL
 from app.tools.catalog import build_tools
 
 PERSONAS = {
@@ -50,6 +50,8 @@ AUTONOMOUS = (
     "Work through it with your tools until it is done, without asking permission for each small step. "
     "Actions that need the user's approval will ask them, so do not ask in advance. "
     "The user sees each tool call as it happens, so do not narrate routine steps. "
+    "When several things you need do not depend on each other, such as reading several files or searching for several things, "
+    "ask for them all in the same turn: they run at the same time, which is faster and cheaper than one per turn. "
     "Instead, when something fails or changes your plan, and every few steps otherwise, write one or two plain sentences "
     "in the same turn as your next tool call: what happened and what you are doing about it, or where you are against the goal. "
     "Keep a short PLAN.md in your workspace with the goal, what is done and what comes next, and update it as you go. Read it first if it exists. "
@@ -96,7 +98,7 @@ async def run_agent(
     helper_tools = allowed_tools  # a helper gets the tools its recruiter was given, and never the workflow's own
 
     if workflow is not None and allowed_tools is not None:
-        allowed_tools = [*allowed_tools, WORKFLOW_TOOL]  # following a workflow never depends on which tools an agent has
+        allowed_tools = [*allowed_tools, WORKFLOW_TOOL, REOPEN_TOOL]  # following a workflow never depends on which tools an agent has
 
     recruiting = swarm is not None and swarm.may_recruit and (helper_tools is None or len(helper_tools) > 0)  # an agent with no tools has nothing to hand a helper
 
@@ -104,7 +106,7 @@ async def run_agent(
 
     if leading:
         team.allowed_tools = helper_tools
-        allowed_tools = None if allowed_tools is None else [*allowed_tools, ASSIGN_TOOL, BOARD_TOOL]
+        allowed_tools = None if allowed_tools is None else [*allowed_tools, ASSIGN_TOOL, BOARD_TOOL, NOTE_TOOL]
 
     if recruiting:
         swarm.allowed_tools = helper_tools
@@ -126,7 +128,7 @@ async def run_agent(
         tools = tools + team.tools()
 
     if workflow is not None:
-        tools = tools + [workflow.tool()]
+        tools = tools + workflow.tools()
         system = f"{system}\n\n{workflow.system_block()}" if system else workflow.system_block()
 
     limits = {"max_steps": max_steps} if max_steps else {}

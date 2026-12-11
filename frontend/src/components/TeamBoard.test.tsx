@@ -20,6 +20,13 @@ describe('TeamBoard', () => {
     expect(screen.getByText('checkout').closest('li')).toHaveAttribute('title', 'Passed but not merged');
   });
 
+  it('shows a part that is waiting for a wider claim as blocked, with the reason', () => {
+    render(<TeamBoard parts={[{ name: 'cart', status: 'blocked', files: ['app/cart.py'], model: 'm', note: 'Needs a wider claim: app/tax.py: wrong sign', dollars: 0.02 }]} />);
+
+    expect(screen.getByText('Blocked')).toHaveClass('blocked');
+    expect(screen.getByText('cart').closest('li')).toHaveAttribute('title', 'Needs a wider claim: app/tax.py: wrong sign');
+  });
+
   it('is pinned while the team works, and shows nothing when there are no parts', () => {
     const { rerender, container } = render(<TeamBoard parts={parts} pinned />);
 

@@ -16,6 +16,7 @@ from app.api.conversations import router as conversations_router
 from app.api.costs import router as costs_router
 from app.api.headshots import router as headshots_router
 from app.api.files import router as files_router
+from app.api.folders import router as folders_router
 from app.api.feedback import router as feedback_router
 from app.api.forks import router as forks_router
 from app.api.reasoning import router as reasoning_router
@@ -33,8 +34,8 @@ from app.api.auto_resume import auto_resume_loop
 from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
-from app.runtime.checkpoints import prune, recover_interrupted
-from app.runtime.team import sweep
+from app.runtime.checkpoints import prune, recover_interrupted, resumable_boards
+from app.runtime.team import sweep, unfinished_copies
 from app.tools.file_tools import WORKSPACE
 from app.providers.registry import load_models
 
@@ -55,11 +56,12 @@ async def lifespan(app):
     with SessionLocal() as session:
         interrupted = recover_interrupted(session)
         prune(session)
+        carried = unfinished_copies(resumable_boards(session))  # parts a paused run can still carry on with keep their copies
 
     if interrupted:
         print(f"Paused {interrupted} run(s) that the last shutdown cut off. They can be resumed.")
 
-    sweep(WORKSPACE / "agents")  # builders' copies left by a run that was cut off
+    sweep(WORKSPACE / "agents", keep=carried)  # builders' copies that no run can use any more
 
     warm = asyncio.create_task(load_models())
     resumer = asyncio.create_task(auto_resume_loop())
@@ -90,6 +92,7 @@ app.include_router(chat_router)
 app.include_router(conversations_router)
 app.include_router(costs_router)
 app.include_router(files_router)
+app.include_router(folders_router)
 app.include_router(feedback_router)
 app.include_router(forks_router)
 app.include_router(reasoning_router)

@@ -114,10 +114,10 @@ class Snapshots:
     git history, if the workspace holds a project, is not touched. Only files are saved: a pull request that was already
     opened, or a message already sent, cannot be taken back."""
 
-    def __init__(self, workspace, run_id):
+    def __init__(self, workspace, run_id, store=None):
         self.workspace = Path(workspace).resolve()
         self.run_id = str(run_id)
-        self.git_dir = self.workspace.parent / ".snapshots" / self.workspace.name
+        self.git_dir = Path(store) if store else self.workspace.parent / ".snapshots" / self.workspace.name  # a trusted folder's store is given, so nothing is put beside it
         self.prefix = f"refs/snapshots/{self.run_id}"
         self.count = None  # the number of the newest snapshot of this run
         self.last = None  # and its commit

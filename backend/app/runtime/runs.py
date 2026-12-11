@@ -88,7 +88,7 @@ class Run:
         self.detail = None
         self.stop = asyncio.Event()
         self.events = []
-        self.began = None
+        self.open = []  # the calls running right now, each with when it started
         self.workflow = None  # the workflow this run follows, when it follows one
         self.team = None  # the team this run leads, when it leads one
 
@@ -108,8 +108,9 @@ class Run:
             self.steps += 1
             self.tool = event["name"]
             self.detail = detail_for(event["name"], event.get("arguments"))
-            self.began = time.monotonic()
-            self.add(tool_item(self.tool, self.detail, "running"))
+            item = tool_item(self.tool, self.detail, "running")
+            self.add(item)
+            self.open.append((item, time.monotonic()))
         elif kind == "result":
             self.finish_tool(event)
         else:
@@ -117,24 +118,31 @@ class Run:
             self.detail = None
 
     def finish_tool(self, event):
+        """Marks a call finished. Several calls can be running at once, so the result is matched to its own call: the
+        oldest one still running with the same tool and the same detail."""
         name = event["name"]
+        detail = detail_for(name, event.get("arguments"))
         ok, note = outcome_for(name, event.get("result"))
-        item = self.events[-1] if self.events else None
+        same_tool = [entry for entry in self.open if entry[0]["tool"] == name]
+        found = next((entry for entry in same_tool if entry[0]["detail"] == detail), same_tool[0] if same_tool else None)
 
-        if item and item["kind"] == "tool" and item["status"] == "running" and item["tool"] == name:
-            seconds = time.monotonic() - self.began
+        if found is not None:
+            self.open.remove(found)
+            item, began = found
+            seconds = time.monotonic() - began
         else:
             # A call that never started, because it was refused or malformed
             self.steps += 1
-            item = tool_item(name, detail_for(name, event.get("arguments")), "running")
+            item = tool_item(name, detail, "running")
             self.add(item)
             seconds = 0
 
         item["status"] = "ok" if ok else "failed"
         item["note"] = note
         item["seconds"] = round(seconds, 1)
-        self.tool = None
-        self.detail = None
+        still = self.open[-1][0] if self.open else None  # what the run line shows while other calls are still going
+        self.tool = still["tool"] if still else None
+        self.detail = still["detail"] if still else None
 
     def snapshot(self):
         return {

@@ -20,6 +20,8 @@ vi.mock('../api', async importOriginal => ({
   getSuggestion: vi.fn(),
   getCurrency: vi.fn(),
   getWorkflows: vi.fn(),
+  getFolders: vi.fn(),
+  browseFolders: vi.fn(),
 }));
 
 function agent(id: string, name: string): Agent {
@@ -59,9 +61,48 @@ beforeEach(() => {
   vi.mocked(api.getSuggestion).mockRejectedValue(new Error('no suggestion'));
   vi.mocked(api.getCurrency).mockRejectedValue(new Error('no currency'));
   vi.mocked(api.getWorkflows).mockResolvedValue([]);
+  vi.mocked(api.getFolders).mockResolvedValue({ folders: [], max_folders: 1 });
+  vi.mocked(api.browseFolders).mockResolvedValue({ path: '/home/joe', name: 'joe', parent: '/home', folders: [], roots: [] });
 });
 
 describe('Home', () => {
+  it('has a plus button that offers to add files or a folder', async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Add files' })).toBeInTheDocument();
+    await user.click(within(menu).getByRole('menuitem', { name: 'Add a folder' }));
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Add a folder' })).toBeInTheDocument();
+  });
+
+  it('shows the folder the agent works in beside the dials, and opens the folders from it', async () => {
+    vi.mocked(api.getFolders).mockResolvedValue({ folders: [{ id: 'f-1', path: '/home/joe/shop', name: 'shop', in_use: true, missing: false }], max_folders: 1 });
+    const user = userEvent.setup();
+    renderHome();
+
+    const chip = await screen.findByRole('button', { name: 'shop' });
+    expect(chip).toHaveAttribute('title', 'Luna works in /home/joe/shop');
+    expect(api.getFolders).toHaveBeenCalledWith('1');
+
+    await user.click(chip);
+    expect(await screen.findByRole('dialog', { name: 'Add a folder' })).toBeInTheDocument();
+  });
+
+  it('shows no folder when none is in use', async () => {
+    vi.mocked(api.getFolders).mockResolvedValue({ folders: [{ id: 'f-1', path: '/home/joe/shop', name: 'shop', in_use: false, missing: false }], max_folders: 1 });
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByRole('button', { name: 'shop' })).not.toBeInTheDocument();
+  });
+
   it('opens the agent named in the address, or the first agent', async () => {
     renderHome('/?agent=2');
 

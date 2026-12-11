@@ -110,10 +110,18 @@ def tool_names():
     return [spec.name for spec in CATALOG]
 
 
+# Tools that only look and never change anything, so several calls in one turn can run at the same time
+SIDE_BY_SIDE = frozenset({"read_file", "list_files", "search_files", "web_fetch", "web_search", "github_read", "github_issues", "server_logs"})
+
+
 def build_tools(provider, notebook=None, portrait=None, workspace=None, trusted=False):
     tools = catalog_tools(provider, notebook, portrait)
+    tools = tools if workspace is None else with_workspace(tools, workspace, trusted)
 
-    return tools if workspace is None else with_workspace(tools, workspace, trusted)
+    for tool in tools:
+        tool.parallel = tool.name in SIDE_BY_SIDE
+
+    return tools
 
 
 def catalog_tools(provider, notebook=None, portrait=None):

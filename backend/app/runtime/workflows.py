@@ -10,6 +10,7 @@ from app.tools import sandbox_tools
 
 GATES = ("none", "approval", "command")
 TOOL_NAME = "complete_phase"
+REOPEN_TOOL = "reopen_phase"
 MAX_NUDGES = 2  # how many times a run that stops in the middle of a workflow is told to carry on
 CHECK_SECONDS = 600
 
@@ -33,6 +34,7 @@ class WorkflowRun:
         self.save = save
         self.workspace = workspace
         self.run_command = run_command
+        self.reopened = 0  # how many times this run has stepped back to an earlier phase
 
     @property
     def finished(self):
@@ -63,6 +65,11 @@ class WorkflowRun:
             "Work on one phase at a time. You are given a phase's instructions when it starts. Do only that phase's work, "
             f"and when it is finished call {TOOL_NAME} with the phase's name and a short summary of what you did. "
             "That is the only way to move on: do not start a later phase early, and do not give your final answer until every phase is complete."
+            + (
+                f" If the work shows that an earlier phase was wrong, for example the build proves the plan cannot work, do not carry on regardless "
+                f"and do not quietly work around it: call {REOPEN_TOOL} with that phase's name and the reason, and do it again."
+                if len(self.phases) > 1 else ""
+            )
         )
 
     def brief(self):
@@ -115,6 +122,56 @@ class WorkflowRun:
             self.save(self.phase)
 
         return f"Phase \"{current['name']}\" is complete.\n\n{self.brief()}"
+
+    async def reopen(self, phase, reason):
+        """Steps back to an earlier phase. Nothing is skipped on the way forward again: every check and every approval
+        between that phase and this one applies a second time, so a plan that changes is approved again."""
+        names = [each["name"] for each in self.phases]
+
+        if phase not in names:
+            return f"Error: there is no phase called \"{phase}\". The phases are: {', '.join(names)}."
+
+        target = names.index(phase)
+
+        if target >= self.phase:
+            return f"Error: \"{phase}\" is not an earlier phase. " + ("It is the phase in hand." if target == self.phase else f"Finish the phase in hand and call {TOOL_NAME}.")
+
+        if not (reason or "").strip():
+            return "Error: say why the phase has to be done again."
+
+        self.phase = target
+        self.reopened += 1
+
+        if self.save is not None:
+            self.save(self.phase)
+
+        return (
+            f"Phase \"{phase}\" is open again, because: {reason.strip()}\n"
+            f"Do it again in the light of that. Every check and approval from here on applies again.\n\n{self.brief()}"
+        )
+
+    def tools(self):
+        """What an agent following the workflow is given: the way forward, and, where there is an earlier phase to go back to, the way back."""
+        if len(self.phases) < 2:
+            return [self.tool()]
+
+        return [self.tool(), Tool(
+            name=REOPEN_TOOL,
+            description=(
+                "Go back to an earlier phase of the workflow, when the work has shown that it was wrong: for example the build proves the plan cannot work. "
+                "You do that phase again, and every check and approval after it applies again. Not for a small correction you can simply make in the phase in hand."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "phase": {"type": "string", "description": "The name of the earlier phase to do again."},
+                    "reason": {"type": "string", "description": "What you found that makes it necessary, in a sentence or two. The user sees this."},
+                },
+                "required": ["phase", "reason"],
+                "additionalProperties": False,
+            },
+            function=self.reopen,
+        )]
 
     def tool(self):
         return Tool(

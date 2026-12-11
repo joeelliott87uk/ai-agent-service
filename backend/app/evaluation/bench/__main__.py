@@ -22,9 +22,12 @@ def build_parser():
     run.add_argument("--task", action="append", help="only this task (can be given more than once)")
     run.add_argument("--runs", type=int, default=1, help="runs per task")
     run.add_argument("--budget", type=float, help="dollars one run may spend before it is stopped")
+    run.add_argument("--team", action="store_true", help="run each task with a lead, builders and a checker, to compare with one agent alone")
+    run.add_argument("--checker", help="with --team: the model that checks every part (default: the builder's own)")
 
     commands.add_parser("tasks", help="list the tasks")
     commands.add_parser("table", help="print the comparison table")
+    commands.add_parser("team", help="print how a team did against one agent alone on the same tasks")
     commands.add_parser("selftest", help="run every task with its known answer and no model, to prove the checks work")
 
     baseline = commands.add_parser("baseline", help="save the current results as the ones to beat, or check against them")
@@ -51,13 +54,13 @@ async def run(args):
         raise SystemExit("No task matches. Use the tasks command to list them.")
 
     provider = await get_provider(args.model)
-    print(f"Benchmark: {args.model}{' at ' + args.reasoning if args.reasoning else ''}, {len(tasks)} task(s), {args.runs} run(s) each\n")
-    records = await run_benchmark(provider, args.model, args.reasoning, tasks, args.runs, budget_dollars=args.budget)
+    print(f"Benchmark: {args.model}{' at ' + args.reasoning if args.reasoning else ''}{', as a team' if args.team else ''}, {len(tasks)} task(s), {args.runs} run(s) each\n")
+    records = await run_benchmark(provider, args.model, args.reasoning, tasks, args.runs, budget_dollars=args.budget, team=args.team, checker_model=args.checker)
 
     if records:
         passed = sum(1 for record in records if record["passed"])
         print(f"\n{passed} of {len(records)} runs passed, ${sum(record['cost'] for record in records):.4f} spent.\n")
-        print(report.table(store.load_runs()))
+        print(report.team_table(store.load_runs()) if args.team else report.table(store.load_runs()))
 
 
 async def selftest():
@@ -92,6 +95,8 @@ def main():
             print(f"{task.name:26} {task.size:7} {task.kind:9} {'needs Docker' if task.needs_run else ''}")
     elif args.command == "table":
         print(report.table(history) + "\n\n" + report.task_table(history))
+    elif args.command == "team":
+        print(report.team_table(history))
     elif args.command == "baseline" and args.action == "save":
         store.save_baseline(report.baseline_of(history))
         print(f"Saved the baseline to {store.BASELINE_FILE.name}.")

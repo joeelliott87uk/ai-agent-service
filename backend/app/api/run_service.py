@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.persistence.models import Agent, RunRecord, Workflow
-from app.runtime import checkpoints
+from app.runtime import checkpoints, folders
 from app.runtime.workflows import WorkflowRun, snapshot
 
 log = logging.getLogger(__name__)
@@ -14,13 +14,15 @@ def start_run(session, request, agent, conversation, text):
     """Writes down that a run is starting, or picks an earlier one up where it stopped.
 
     Returns the run's id, the saved messages to carry on from (None for a new run), the Checkpointer that saves
-    the run as it goes, and whether the question is already in the conversation."""
+    the run as it goes, whether the question is already in the conversation, and the folder the run works in."""
     engine = session.get_bind()
 
     if request.resume_run is None:
-        run_id = checkpoints.begin_run(engine, agent.id, conversation.id if conversation else None, text)
+        workspace = folders.working_folder(session, agent.id)
+        trusted_folder = None if folders.own(agent.id, workspace) else str(workspace)
+        run_id = checkpoints.begin_run(engine, agent.id, conversation.id if conversation else None, text, trusted_folder)
 
-        return run_id, None, checkpoints.Checkpointer(engine, run_id), False
+        return run_id, None, checkpoints.Checkpointer(engine, run_id), False, workspace
 
     record = session.get(RunRecord, request.resume_run)
 
@@ -30,6 +32,11 @@ def start_run(session, request, agent, conversation, text):
     if record.status not in checkpoints.RESUMABLE:
         raise HTTPException(status_code=409, detail="That run is not paused, so there is nothing to resume.")
 
+    try:
+        workspace = folders.run_folder(session, record)  # a run carries on where it worked, whatever folder is in use now
+    except folders.Refused as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
     messages, checkpoint = checkpoints.resume_state(engine, record.id)
 
     if checkpoint.saved == 0:
@@ -38,7 +45,7 @@ def start_run(session, request, agent, conversation, text):
     saved_turn = bool(record.saved_turn and conversation is not None)
     checkpoints.set_status(engine, record.id, "running", None)
 
-    return record.id, messages, checkpoint, saved_turn
+    return record.id, messages, checkpoint, saved_turn, workspace
 
 
 def workflow_run(session, request, run_id, workspace, changed_lines=None):
@@ -98,6 +105,25 @@ def team_board(session, run_id):
                 own.commit()
 
     return board, save
+
+
+def team_notes(session, run_id):
+    """The saved project notes of a run that leads a team, and the function that saves them as they are added to."""
+    engine = session.get_bind()
+
+    with Session(engine) as own:
+        record = own.get(RunRecord, run_id)
+        notes = list(record.team_notes or []) if record is not None else []
+
+    def save(notes):
+        with Session(engine) as own:
+            saved = own.get(RunRecord, run_id)
+
+            if saved is not None:
+                saved.team_notes = notes
+                own.commit()
+
+    return notes, save
 
 
 def finish_run(session, run_id, conversation_id, result):

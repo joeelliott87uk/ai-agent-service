@@ -13,9 +13,9 @@ from app.auth.deps import current_user
 from app.auth.owners import agent_for, guard, run_for
 from app.persistence.database import get_session
 from app.persistence.models import Agent, RunMessage, RunRecord
+from app.runtime import folders
 from app.runtime.jobs import jobs
 from app.runtime.runs import runs
-from app.runtime.snapshots import Snapshots
 from app.tools.workspace_tools import agent_workspace
 
 router = APIRouter()
@@ -25,6 +25,16 @@ BRANCH_TEXT = (
     "This is a new attempt, branched from an earlier point in a previous run. Everything above happened up to that point. "
     "Carry on from here, but do not repeat the approach that followed it."
 )
+
+
+def branch_folder(session, source, target_id):
+    """The trusted folder a branch works in. The same agent stays where the first attempt worked. Another agent uses its own."""
+    if target_id == source.agent_id:
+        return source.folder
+
+    workspace = folders.working_folder(session, target_id)
+
+    return None if folders.own(target_id, workspace) else str(workspace)
 
 
 class ForkRequest(BaseModel):
@@ -154,10 +164,10 @@ def fork_run(run_id: uuid.UUID, request: ForkRequest, session: Session = Depends
 
     kept = whole_steps([dict(row.data) for row in rows[: cut + 1]])
     files = None
-    original_workspace = agent_workspace(source.agent_id)
+    original_workspace = Path(source.folder) if source.folder else agent_workspace(source.agent_id)
 
     if request.restore_files and original_workspace.exists():
-        snaps = Snapshots(original_workspace, source.id)
+        snaps = folders.snapshots_for(source.agent_id, original_workspace, source.id)
         state = start_state(snaps, len(kept) - 1) if snaps.available() and snaps.git_dir.exists() else None
 
         if state is not None:
@@ -166,7 +176,7 @@ def fork_run(run_id: uuid.UUID, request: ForkRequest, session: Session = Depends
                 files = f"Files put back as they were at that step ({done['restored']} restored, {done['removed']} removed). "\
                         f"The end of the first attempt is kept as checkpoint {done['safety']} of the original run."
             else:
-                files = f"{export_files(snaps, state['number'], agent_workspace(target_id))} files copied into the other agent's workspace."
+                files = f"{export_files(snaps, state['number'], folders.working_folder(session, target_id))} files copied into the other agent's workspace."
         else:
             files = "No file changed after that step, so the files are as they were."
 
@@ -177,7 +187,7 @@ def fork_run(run_id: uuid.UUID, request: ForkRequest, session: Session = Depends
     branch = RunRecord(
         agent_id=target_id, conversation_id=None, goal=goal, status="paused",
         reason=f"A new attempt, branched from step {cut} of an earlier run. Press Resume to start it.",
-        saved_turn=False,
+        saved_turn=False, folder=branch_folder(session, source, target_id),
     )
     session.add(branch)
     session.flush()

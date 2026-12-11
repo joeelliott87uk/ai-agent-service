@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
-from app.api.run_service import finish_run, give_up, start_run, team_board, workflow_run
+from app.api.run_service import finish_run, give_up, start_run, team_board, team_notes, workflow_run
 from app.auth.deps import current_user
 from app.auth.owners import agent_for, workflow_for
 from app.media.headshots import load_portrait, save_chat_image
@@ -19,18 +19,16 @@ from app.providers.registry import get_provider
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION, capabilities_for
-from app.runtime import job_costs, swarm
+from app.runtime import folders, job_costs, swarm
 from app.runtime.loop import env_int
 from app.runtime import pricing
 from app.runtime.pricing import Budget
 from app.runtime.recall import recall_output_tool
 from app.runtime import reasoning
 from app.runtime.runs import detail_for, runs
-from app.runtime.snapshots import Snapshots
 from app.runtime.swarm import Swarm
 from app.runtime.team import Team
 from app.tools.share_tools import share_file_tool
-from app.tools.workspace_tools import agent_workspace
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -45,6 +43,11 @@ AUTONOMOUS_SECONDS = env_int("AUTONOMOUS_SECONDS", 60 * 60)
 JOB_BUDGET_DOLLARS = env_int("JOB_BUDGET_DOLLARS", 20)  # an autonomous run stops when it has spent this much
 CHECKIN_EVERY = 5
 RECAP_STEPS = 15
+FOLDER_NOTE = (
+    "Your workspace for this job is the user's own project folder, {name}, on their computer. The files in it are their real files, not copies, "
+    "so look at what is there before you change anything, keep to what you were asked, and do not tidy or delete things that are not yours to touch. "
+    "The folder is for the code project only: do not save pictures, documents or anything else you make for the user in conversation into it."
+)
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
 
 
@@ -196,9 +199,13 @@ async def chat(request: ChatRequest, session):
         {"max_steps": AUTONOMOUS_STEPS, "deadline_seconds": AUTONOMOUS_SECONDS, "checkin_every": CHECKIN_EVERY}
         if agent.autonomous else {}
     )
-    run_id, resume, checkpoint, saved_turn = start_run(session, request, agent, conversation, text)
-    snapshots = Snapshots(agent_workspace(agent.id), run_id)
-    flow = workflow_run(session, request, run_id, agent_workspace(agent.id), snapshots.changed_lines)
+    run_id, resume, checkpoint, saved_turn, workspace = start_run(session, request, agent, conversation, text)
+    snapshots = folders.snapshots_for(agent.id, workspace, run_id)
+
+    if not folders.own(agent.id, workspace):
+        system = f"{system}\n\n{FOLDER_NOTE.format(name=workspace.name)}"
+
+    flow = workflow_run(session, request, run_id, workspace, snapshots.changed_lines)
     guess = job_costs.estimate_for(session, agent)
     bill = job_costs.begin(session, agent, run_id, budget, guess)  # saved as it grows, so a run cut off part way is still billed
     started = time.monotonic()
@@ -207,17 +214,19 @@ async def chat(request: ChatRequest, session):
     run.workflow = flow  # so the page can show which phase the run is in while it works
     trusted = agent.autonomous and TRUST_AUTONOMOUS
     limits_on_helpers = swarm.load(session, agent.owner_id)
+    budget.ask_every = limits_on_helpers["spend_check_dollars"] or None  # the owner is asked before the job spends past each such amount
     board, save_board = team_board(session, run_id)
+    notes, save_notes = team_notes(session, run_id)
     team = Team(
-        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, agent_workspace(agent.id) if agent.autonomous else None, trusted,
+        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, workspace if agent.autonomous else None, trusted,
         budget, workflow=flow, approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments), progress=run.record, stop=run.stop,
-        board=board, save=save_board,
+        board=board, save=save_board, copies=folders.copies(agent.id, workspace), notes=notes, save_notes=save_notes,
     )  # only an autonomous agent, which is trusted with long jobs, leads a team
     run.team = team
     helpers = Swarm(
-        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, agent_workspace(agent.id), trusted, budget,
+        limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, workspace, trusted, budget,
         workflow=flow, snapshots=snapshots, approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
-        progress=run.record, stop=run.stop,
+        progress=run.record, stop=run.stop, copies=folders.copies(agent.id, workspace),
     )
 
     try:
@@ -225,9 +234,9 @@ async def chat(request: ChatRequest, session):
             text, history, provider, system, agent.tools, notebook, images, load_portrait(agent.headshot),
             approve=lambda tool, arguments: approvals.ask(agent.id, tool, arguments),
             progress=run.record, stop=run.stop, **limits,
-            workspace=agent_workspace(agent.id), trusted=trusted,
+            workspace=workspace, trusted=trusted,
             checkpoint=checkpoint.save, resume=resume, snapshots=snapshots,
-            budget=budget, extra_tools=[recall_output_tool(session.get_bind(), run_id), share_file_tool(agent_workspace(agent.id), agent.id)],
+            budget=budget, extra_tools=[recall_output_tool(session.get_bind(), run_id), share_file_tool(workspace, agent.id)],
             workflow=flow, swarm=helpers, team=team,
         )
     except BaseException:

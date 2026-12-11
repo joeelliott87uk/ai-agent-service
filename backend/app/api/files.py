@@ -13,7 +13,8 @@ from starlette.background import BackgroundTask
 from app.auth.deps import current_user
 from app.auth.owners import agent_for
 from app.persistence.database import get_session
-from app.tools.workspace_tools import SKIP_DIRS, agent_workspace, inside
+from app.runtime.folders import working_folder
+from app.tools.workspace_tools import SKIP_DIRS, inside
 
 router = APIRouter()
 
@@ -24,7 +25,7 @@ MAX_ZIP_BYTES = 500_000_000
 def workspace_of(session, agent_id, user=None):
     agent_for(session, agent_id, user)
 
-    return agent_workspace(agent_id)
+    return working_folder(session, agent_id)  # the trusted folder in use, or the agent's own workspace
 
 
 def resolve(workspace, path):

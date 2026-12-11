@@ -35,6 +35,7 @@ class Agent(Base):
     notes: Mapped[list["Note"]] = relationship(cascade="all, delete-orphan")
     run_records: Mapped[list["RunRecord"]] = relationship(cascade="all, delete-orphan")
     job_costs: Mapped[list["JobCost"]] = relationship(cascade="all, delete-orphan")
+    folders: Mapped[list["TrustedFolder"]] = relationship(cascade="all, delete-orphan")
 
 
 class Conversation(Base):
@@ -114,6 +115,8 @@ class RunRecord(Base):
     workflow: Mapped[dict | None] = mapped_column(JSON)  # the workflow this run follows, copied when it started so a later edit cannot change a run in progress
     phase: Mapped[int] = mapped_column(default=0, server_default=text("0"))  # which phase of that workflow it has reached
     team: Mapped[list | None] = mapped_column(JSON)  # the task board of a run that leads a team: its parts and how each one stands
+    team_notes: Mapped[list | None] = mapped_column(JSON)  # the project notes the lead, the builders and the checker share
+    folder: Mapped[str | None] = mapped_column(Text)  # the trusted folder the run works in. Empty when it works in the agent's own workspace
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
     messages: Mapped[list["RunMessage"]] = relationship(cascade="all, delete-orphan", order_by="RunMessage.seq")
@@ -201,4 +204,17 @@ class JobCost(Base):
     steps: Mapped[int] = mapped_column(default=0)
     seconds: Mapped[float] = mapped_column(default=0)
     estimate: Mapped[float | None]  # what the job was expected to cost before it started
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class TrustedFolder(Base):
+    """A real folder on this computer that an agent may work in. Deleting a row only ends the trust: the folder is never touched."""
+
+    __tablename__ = "trusted_folders"
+    __table_args__ = (UniqueConstraint("agent_id", "path"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"), index=True)
+    path: Mapped[str] = mapped_column(Text)  # the real path, with any link already followed
+    in_use: Mapped[bool] = mapped_column(default=True)  # the one the agent works in now
     created_at: Mapped[datetime] = mapped_column(default=now)

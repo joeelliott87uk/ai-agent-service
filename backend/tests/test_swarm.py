@@ -246,7 +246,7 @@ def test_swarm_settings_start_at_the_defaults_and_can_be_changed(client, session
     assert client.get("/settings/swarm").json() == changed and swarm.load(session, None) == changed
 
 
-@pytest.mark.parametrize("bad", [{"max_helpers": 21}, {"max_helpers": -1}, {"max_depth": 0}, {"max_depth": 4}, {"helper_budget_dollars": 0}, {"helper_steps": 0}, {"surprise": True}])
+@pytest.mark.parametrize("bad", [{"max_helpers": 21}, {"max_helpers": -1}, {"max_depth": 0}, {"max_depth": 4}, {"helper_budget_dollars": 0}, {"helper_steps": 0}, {"builders_at_once": 0}, {"builders_at_once": 11}, {"surprise": True}])
 def test_swarm_settings_that_make_no_sense_are_refused(client, bad):
     assert client.put("/settings/swarm", json=bad).status_code == 422
 
@@ -271,3 +271,141 @@ def test_with_sign_in_on_each_user_has_their_own_swarm_settings(client, session,
     assert as_user(sam).get("/settings/swarm").json() == DEFAULTS
     assert swarm.load(session, joe.id)["enabled"] is False and swarm.load(session, sam.id)["enabled"] is True
     assert TestClient(app).get("/settings/swarm").status_code == 401
+
+
+# A helper's own workspace.
+
+def put(path, content, call_id="w"):
+    return ModelReply(tool_calls=[ToolCall(id=call_id, name="write_file", arguments={"path": path, "content": content, "overwrite": True})], usage=dict(USAGE))
+
+
+@pytest.fixture
+def shop(tmp_path):
+    folder = tmp_path / "agents" / "shop"
+    (folder / "app").mkdir(parents=True)
+    (folder / "app" / "cart.py").write_text("def total():\n    return 0\n", encoding="utf-8")
+
+    return folder
+
+
+def crew(shop, fleet, snapshots=None, **settings):
+    return Swarm(
+        {**DEFAULTS, "confirm": False, **settings}, run_agent, "MacKenzie", MODEL, ["read_file", "write_file"], shop, True, Budget(MODEL),
+        snapshots=snapshots, get_provider=fleet.get,
+    )
+
+
+def test_a_helper_works_in_its_own_copy_and_its_changes_are_brought_back(shop):
+    fleet = Fleet()
+    seen = []
+
+    class Watching(FakeProvider):
+        async def complete(self, messages, tools, system=None):
+            seen.append((shop / "app" / "test_cart.py").exists())  # is the real workspace touched while the helper works?
+
+            return await super().complete(messages, tools, system)
+
+    fleet.providers[MODEL] = Watching([put("app/test_cart.py", "assert True\n"), say("Tests written.")])
+    helpers = crew(shop, fleet)
+
+    report = asyncio.run(helpers.recruit("test writer", "Write tests.", ""))
+
+    assert seen == [False, False]  # not until it has finished
+    assert "It changed app/test_cart.py, now in your workspace." in report and report.endswith("Tests written.")
+    assert (shop / "app" / "test_cart.py").read_text(encoding="utf-8") == "assert True\n"
+    assert "in your own copy of the project" in fleet.providers[MODEL].systems[0]
+    assert not list((shop.parent / ".team").iterdir())  # the copy is gone
+
+
+def test_a_helper_that_changes_nothing_says_so(shop):
+    fleet = Fleet()
+    fleet.providers[MODEL] = FakeProvider([say("The code looks right.")])
+
+    assert "It changed no files." in asyncio.run(crew(shop, fleet).recruit("reviewer", "Review app/cart.py.", ""))
+
+
+def test_helpers_recruited_together_work_at_the_same_time(shop):
+    fleet = Fleet()
+    together = asyncio.Event()
+    inside = []
+
+    class Meeting(FakeProvider):
+        async def complete(self, messages, tools, system=None):
+            if not self.calls:
+                inside.append(1)
+
+                if len(inside) == 2:
+                    together.set()
+
+                await asyncio.wait_for(together.wait(), 2)  # helpers working one after another would wait here for ever
+
+            return await super().complete(messages, tools, system)
+
+    fleet.providers["a"] = Meeting([put("app/a.py", "A = 1\n"), say("A done.")])
+    fleet.providers["b"] = Meeting([put("app/b.py", "B = 2\n"), say("B done.")])
+    helpers = crew(shop, fleet)
+
+    async def work():
+        return await asyncio.gather(helpers.recruit("a writer", "Write a.", "a"), helpers.recruit("b writer", "Write b.", "b"))
+
+    first, second = asyncio.run(work())
+
+    assert "It changed app/a.py" in first and "It changed app/b.py" in second
+    assert (shop / "app" / "a.py").is_file() and (shop / "app" / "b.py").is_file() and helpers.tool().parallel
+
+
+def test_a_helpers_changes_never_overwrite_a_file_changed_meanwhile(shop):
+    fleet = Fleet()
+
+    class Slow(FakeProvider):
+        async def complete(self, messages, tools, system=None):
+            if len(self.calls) == 1:
+                (shop / "app" / "cart.py").write_text("the lead's own fix\n", encoding="utf-8")  # the lead edits the same file while the helper works
+
+            return await super().complete(messages, tools, system)
+
+    fleet.providers[MODEL] = Slow([put("app/cart.py", "the helper's fix\n"), put("app/new.py", "x = 1\n", "2"), say("Fixed.")])
+
+    report = asyncio.run(crew(shop, fleet).recruit("fixer", "Fix total().", ""))
+
+    assert "Its changes were NOT brought into your workspace, because these files were changed by someone else while the helper was working (app/cart.py)" in report
+    assert (shop / "app" / "cart.py").read_text(encoding="utf-8") == "the lead's own fix\n" and not (shop / "app" / "new.py").exists()  # all or nothing
+
+
+def test_the_owner_can_have_helpers_share_the_workspace_instead(shop):
+    fleet = Fleet()
+    fleet.providers[MODEL] = FakeProvider([put("app/test_cart.py", "assert True\n"), say("Tests written.")])
+    helpers = crew(shop, fleet, helper_own_workspace=False)
+
+    report = asyncio.run(helpers.recruit("test writer", "Write tests.", ""))
+
+    assert (shop / "app" / "test_cart.py").is_file() and "now in your workspace" not in report and not (shop.parent / ".team").exists()
+    assert "in the shared workspace" in fleet.providers[MODEL].systems[0] and not helpers.tool().parallel
+    assert "works in your workspace" in helpers.tool().description
+
+
+def test_a_snapshot_is_taken_before_a_helpers_work_is_brought_in(shop):
+    fleet = Fleet()
+    fleet.providers[MODEL] = FakeProvider([put("app/cart.py", "def total():\n    return 42\n"), say("Fixed.")])
+    taken = []
+
+    class Recorder:
+        def take(self, label, seq=None):
+            taken.append((label, (shop / "app" / "cart.py").read_text(encoding="utf-8")))
+
+    asyncio.run(crew(shop, fleet, snapshots=Recorder()).recruit("fixer", "Fix total().", ""))
+
+    assert taken == [("bringing in the fixer's work", "def total():\n    return 0\n")]  # the files as they were, so the change can be taken back
+
+
+def test_helpers_recruited_in_the_same_moment_cannot_go_over_the_limit(shop):
+    fleet = Fleet()
+    fleet.providers[MODEL] = FakeProvider([say("one"), say("two")])
+    helpers = crew(shop, fleet, max_helpers=1)
+
+    async def work():
+        return await asyncio.gather(helpers.recruit("a", "t", ""), helpers.recruit("b", "t", ""))
+
+    answers = asyncio.run(work())
+
+    assert sum("already recruited its 1 helper" in answer for answer in answers) == 1 and helpers.spawned == [1]

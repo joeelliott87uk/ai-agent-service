@@ -253,6 +253,8 @@ class Budget:
         self.estimated = found is None
         self.prices = fallback_price() if found is None else found[0]
         self.limit = limit
+        self.ask_every = None  # the owner is asked before the job carries on each time it has spent this much more. None or 0 means never
+        self.asked_at = 0.0  # what the job had spent when the owner last said carry on
         self.spent = 0.0
         self.requests = 0
         self.extras = {}  # what images, web searches and other side requests cost, by kind. It is part of spent
@@ -283,6 +285,13 @@ class Budget:
 
     def exceeded(self):
         return self.limit is not None and self.spent >= self.limit
+
+    def check_due(self):
+        """True when the job has spent another whole amount the owner asked to be consulted about."""
+        return bool(self.ask_every) and self.spent >= self.asked_at + self.ask_every
+
+    def check_passed(self):
+        self.asked_at = self.spent
 
     def stop_text(self):
         return (

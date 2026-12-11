@@ -17,7 +17,10 @@ def prices_of(model_id):
 
 
 def rows_for(history, **wanted):
-    return [run for run in history if all(run.get(key) == value for key, value in wanted.items()) and run.get("cost") is not None]
+    return [
+        run for run in history
+        if all(run.get(key) == value for key, value in wanted.items()) and run.get("cost") is not None and run.get("mode") != "team"  # a job is estimated from one agent's runs
+    ]
 
 
 def figure(costs, basis):

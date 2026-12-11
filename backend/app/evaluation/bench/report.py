@@ -1,5 +1,6 @@
 import statistics
 
+from app.evaluation.bench.store import solo, team
 from app.evaluation.bench.suggest import options
 
 RECENT_RUNS = 3  # how many of the newest runs of each task count towards the table, so old code does not drag on new
@@ -20,8 +21,8 @@ def recent(history, per=RECENT_RUNS):
 
 
 def summary(history):
-    """One row per model and reasoning level over the recent runs, best first."""
-    runs = recent(history)
+    """One row per model and reasoning level over the recent runs of one agent working alone, best first."""
+    runs = recent(solo(history))
     rows = options(runs)
 
     for row in rows:
@@ -70,7 +71,7 @@ def table(history):
 
 def task_table(history):
     """Which tasks each model passes, so a weak spot is visible instead of hidden in an average."""
-    runs = recent(history)
+    runs = recent(solo(history))
     columns = sorted({(run["model"], run.get("reasoning")) for run in runs}, key=lambda column: (column[0], column[1] or ""))
     tasks = list(dict.fromkeys(run["task"] for run in runs))
 
@@ -125,3 +126,64 @@ def regressions(history, baseline):
             found.append(f"{name}: no task finished, where the baseline cost {money(was)} per finished task")
 
     return found
+
+
+def side(runs):
+    """How one way of working did over some runs."""
+    passed = [run for run in runs if run.get("passed")]
+
+    return {
+        "runs": len(runs), "passed": len(passed), "pass_rate": len(passed) / len(runs),
+        "cost_per_finished": sum(run.get("cost") or 0 for run in runs) / len(passed) if passed else None,
+        "median_seconds": statistics.median(run.get("seconds") or 0 for run in runs),
+    }
+
+
+def team_rows(history):
+    """A team against one agent alone, for every model and level that has done the same tasks both ways. Only those shared tasks count."""
+    alone, together = recent(solo(history)), recent(team(history))
+    rows = []
+
+    for model, level in sorted({(run["model"], run.get("reasoning")) for run in together}, key=lambda pair: (pair[0], pair[1] or "")):
+        mine = [run for run in together if run["model"] == model and run.get("reasoning") == level]
+        theirs = [run for run in alone if run["model"] == model and run.get("reasoning") == level]
+        shared = {run["task"] for run in mine} & {run["task"] for run in theirs}
+
+        if not shared:
+            continue
+
+        single, crew = side([run for run in theirs if run["task"] in shared]), side([run for run in mine if run["task"] in shared])
+
+        if crew["pass_rate"] != single["pass_rate"]:
+            verdict = "team" if crew["pass_rate"] > single["pass_rate"] else "single"
+        elif crew["median_seconds"] != single["median_seconds"]:
+            verdict = "team" if crew["median_seconds"] < single["median_seconds"] else "single"
+        else:
+            verdict = "level"
+
+        rows.append({"model": model, "reasoning": level, "tasks": len(shared), "single": single, "team": crew, "better": verdict})
+
+    return rows
+
+
+def team_table(history):
+    """The table that answers whether a team beats one agent: first on jobs finished, then on time."""
+    rows = team_rows(history)
+
+    if not rows:
+        return "No task has been run both by one agent and by a team on the same model yet."
+
+    lines = [
+        "| Model | Reasoning | Shared tasks | Single: passed | Team: passed | Single: cost per finished | Team: cost per finished | Single: median time | Team: median time | Better |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+
+    for row in rows:
+        single, crew = row["single"], row["team"]
+        lines.append(
+            f"| {row['model']} | {row['reasoning'] or 'default'} | {row['tasks']} | {single['passed']}/{single['runs']} ({single['pass_rate']:.0%}) | "
+            f"{crew['passed']}/{crew['runs']} ({crew['pass_rate']:.0%}) | {money(single['cost_per_finished'])} | {money(crew['cost_per_finished'])} | "
+            f"{duration(single['median_seconds'])} | {duration(crew['median_seconds'])} | {row['better']} |"
+        )
+
+    return "\n".join(lines)

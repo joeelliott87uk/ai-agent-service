@@ -23,6 +23,10 @@ class SwarmSettings(BaseModel):
     team_enabled: bool = swarm.DEFAULTS["team_enabled"]
     max_parts: int = Field(default=swarm.DEFAULTS["max_parts"], ge=1, le=30)
     check_rounds: int = Field(default=swarm.DEFAULTS["check_rounds"], ge=1, le=5)
+    builders_at_once: int = Field(default=swarm.DEFAULTS["builders_at_once"], ge=1, le=10)
+    spend_check_dollars: float = Field(default=swarm.DEFAULTS["spend_check_dollars"], ge=0, le=10000)
+    helper_own_workspace: bool = swarm.DEFAULTS["helper_own_workspace"]
+    checker_model: str = Field(default=swarm.DEFAULTS["checker_model"], max_length=100)
 
 
 @router.get("/swarm")
