@@ -24,6 +24,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
+      # tests/test_every_tool.py opens the agent's page in a real browser, and pip installs Playwright without one
+      - name: Install the browser the tool tests open
+        run: python -m playwright install --with-deps chromium
+
       - name: Run tests (no API keys needed)
         run: python -m pytest
 
