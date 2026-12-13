@@ -176,3 +176,43 @@ def test_a_missing_docker_gives_a_clear_message(monkeypatch):
 
     with pytest.raises(RuntimeError, match=NO_DOCKER):
         run_docker(["ps"], 5)
+
+def test_downloads_for_an_agents_own_workspace_are_kept_inside_it(workspace):
+    own = workspace / "agents" / "a1"
+    own.mkdir(parents=True)
+
+    assert sandbox_tools.cache_home(own) is True
+
+    args = sandbox_args("npm ci", True, own, "n", DEFAULT_IMAGE, cache=sandbox_tools.cache_home(own))
+
+    assert "npm_config_cache=/workspace/.cache/npm" in args and not any("target=/cache" in arg for arg in args)
+
+
+def test_downloads_for_a_folder_of_the_users_never_land_in_that_folder(workspace, tmp_path_factory):
+    project = tmp_path_factory.mktemp("their-site")
+    home = sandbox_tools.cache_home(project)
+
+    assert home.is_dir() and home.is_relative_to(workspace / ".cache") and not home.is_relative_to(project)
+    assert sandbox_tools.cache_home(project) == home  # the same folder every time, so a second install is still quick
+
+    args = sandbox_args("npm ci", True, project, "n", DEFAULT_IMAGE, cache=home)
+
+    assert "npm_config_cache=/cache/npm" in args and "PIP_CACHE_DIR=/cache/pip" in args and f"type=bind,source={home},target=/cache" in args
+    assert not any("/workspace/.cache" in arg for arg in args)
+
+
+def test_a_command_in_the_users_folder_is_run_with_its_downloads_outside(workspace, tmp_path_factory):
+    project = tmp_path_factory.mktemp("their-app")
+    docker = FakeDocker()
+
+    asyncio.run(run_command("npm ci", True, docker, workspace=project, dev=True))
+
+    assert "npm_config_cache=/cache/npm" in docker.run_call()[0] and not list(project.iterdir())
+
+
+def test_the_agent_is_told_what_does_not_carry_over_between_commands(workspace):
+    from app.tools.workspace_tools import run_command_tool as workspace_command
+
+    told = workspace_command(workspace, False).description
+
+    assert "/tmp is empty again each time" in told and "at most 10000 characters" in told and "write_file and edit_file" in told

@@ -11,6 +11,9 @@ from app.tools import sandbox_tools
 GATES = ("none", "approval", "command")
 TOOL_NAME = "complete_phase"
 REOPEN_TOOL = "reopen_phase"
+PROPOSE_TOOL = "propose_workflow"
+MAX_PHASES = 20
+GATES = ("none", "approval", "command")
 MAX_NUDGES = 2  # how many times a run that stops in the middle of a workflow is told to carry on
 CHECK_SECONDS = 600
 
@@ -21,6 +24,113 @@ def snapshot(workflow):
         "name": workflow.name, "scope": workflow.scope or None, "phases": [dict(phase) for phase in workflow.phases],
         "max_changed_lines": workflow.max_changed_lines or None,
     }
+
+
+def checked(name, scope, phases, max_changed_lines=None):
+    """A workflow an agent has proposed, tidied into the shape a run keeps, or the reason it cannot be used.
+    Returns (workflow, None) or (None, why not)."""
+    name = (name or "").strip()[:80]
+
+    if not name:
+        return None, "the workflow needs a name"
+
+    if not isinstance(phases, list) or not 1 <= len(phases) <= MAX_PHASES:
+        return None, f"a workflow has between 1 and {MAX_PHASES} phases"
+
+    tidy = []
+
+    for number, phase in enumerate(phases, 1):
+        if not isinstance(phase, dict):
+            return None, f"phase {number} is not a phase"
+
+        title, instructions = (phase.get("name") or "").strip()[:80], (phase.get("instructions") or "").strip()[:4000]
+        gate, command = (phase.get("gate") or "none").strip().lower(), (phase.get("command") or "").strip()[:2000]
+
+        if not title or not instructions:
+            return None, f"phase {number} needs a name and instructions"
+
+        if gate not in GATES:
+            return None, f"the gate of phase {number} must be one of: {', '.join(GATES)}"
+
+        if gate == "command" and not command:
+            return None, f"phase {number} has a command gate but no command to run"
+
+        tidy.append({"name": title, "instructions": instructions, "gate": gate, "command": command if gate == "command" else None})
+
+    if len({phase["name"].lower() for phase in tidy}) != len(tidy):
+        return None, "every phase needs a different name"
+
+    limit = int(max_changed_lines) if max_changed_lines else None
+
+    if limit is not None and not 1 <= limit <= 100_000:
+        return None, "the change limit must be between 1 and 100000 lines, or 0 for none"
+
+    return {"name": name, "scope": (scope or "").strip()[:2000] or None, "phases": tidy, "max_changed_lines": limit}, None
+
+
+def proposal_tool(adopt):
+    """Lets an agent that was given no workflow propose one for the job in hand. The user sees every phase and gate and
+    decides. Once approved the job follows it exactly as it would a workflow the user had written: one phase at a time,
+    with no way to skip a check or an approval. adopt(workflow) puts it in force and returns the WorkflowRun."""
+
+    def propose(name, scope, phases, max_changed_lines=0, assumptions=None):
+        workflow, problem = checked(name, scope, phases, max_changed_lines)
+
+        if problem:
+            return f"Error: {problem}. Nothing was approved. Correct it and propose again."
+
+        run = adopt(workflow)
+
+        return (
+            f"Approved. This job now follows the workflow \"{run.name}\": {' > '.join(phase['name'] for phase in run.phases)}. "
+            f"Work on one phase at a time and call {TOOL_NAME} when a phase is done. You cannot skip a phase, a check or an approval.\n\n{run.brief()}"
+        )
+
+    return Tool(
+        name=PROPOSE_TOOL,
+        description=(
+            "Propose a workflow for this job, for the user to approve before you build anything. Use it at the start of a job with several stages: "
+            "read what you were given first, then lay the work out as phases, each with what it must achieve. Put an approval gate after any phase whose "
+            "result the user should see before you go on, such as a plan, a design, or a first sample before many more are made. Use a command gate "
+            "where a command can prove the phase is done, such as a test run. Once approved you must follow it: one phase at a time, in order. "
+            "If you are settling something the brief left open that changes the whole result, put it in assumptions, so the user can correct you before any work is done. "
+            "Not for a small job you can simply do."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "A short name for the workflow."},
+                "scope": {"type": "string", "description": "What the job may and may not touch, in a sentence or two. Empty for none."},
+                "phases": {
+                    "type": "array",
+                    "description": f"The phases in order, at most {MAX_PHASES}.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "A short name, different from every other phase."},
+                            "instructions": {"type": "string", "description": "What this phase must achieve and what it must not start yet."},
+                            "gate": {"type": "string", "enum": list(GATES), "description": "What must happen before the next phase: none, the user's approval, or a command that must succeed."},
+                            "command": {"type": "string", "description": "For a command gate, the command that must exit with code 0. Empty otherwise."},
+                        },
+                        "required": ["name", "instructions", "gate", "command"],
+                        "additionalProperties": False,
+                    },
+                },
+                "max_changed_lines": {"type": "integer", "description": "The most lines the whole job may add and remove, or 0 for no limit."},
+                "assumptions": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": (
+                        "What you are assuming that would change the whole result if it is wrong, one short sentence each: for example who the work is for, "
+                        "or that it is to be a draft for review and not finished and ready to use. The user reads these before approving. Empty when the brief leaves nothing like that open."
+                    ),
+                },
+            },
+            "required": ["name", "scope", "phases", "max_changed_lines", "assumptions"],
+            "additionalProperties": False,
+        },
+        function=propose,
+        needs_approval=True,  # a workflow only comes into force when the user says yes to it
+    )
 
 
 class WorkflowRun:

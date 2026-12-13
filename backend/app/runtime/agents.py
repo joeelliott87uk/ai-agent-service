@@ -7,7 +7,9 @@ from app.runtime.permissions import Permissions
 from app.runtime.swarm import TOOL_NAME as SWARM_TOOL
 from app.runtime.team import ASSIGN_TOOL, BOARD_TOOL, NOTE_TOOL
 from app.runtime.workflows import MAX_NUDGES
-from app.runtime.workflows import REOPEN_TOOL, TOOL_NAME as WORKFLOW_TOOL
+from app.runtime.types import forget_thinking
+from app.runtime.workflows import PROPOSE_TOOL, REOPEN_TOOL, proposal_tool
+from app.runtime.workflows import TOOL_NAME as WORKFLOW_TOOL
 from app.tools.catalog import build_tools
 
 PERSONAS = {
@@ -54,16 +56,38 @@ AUTONOMOUS = (
     "ask for them all in the same turn: they run at the same time, which is faster and cheaper than one per turn. "
     "Instead, when something fails or changes your plan, and every few steps otherwise, write one or two plain sentences "
     "in the same turn as your next tool call: what happened and what you are doing about it, or where you are against the goal. "
+    "For a big job with several stages, such as building a whole site or app, call propose_workflow before you build anything, if you have that tool: "
+    "lay the job out in phases, with an approval gate wherever the user should see the result before you go on, and follow it once it is approved. "
+    "If the brief leaves open something that would change the whole result, such as who the work is for, or whether it must be finished and ready to use or is a draft to review, "
+    "do not settle it silently: ask one clear question before you build, or list what you are assuming in propose_workflow so the user sees it when they approve. "
+    "Unless told otherwise, deliver the finished thing, not a cautious preview of it. "
+    "Build the simplest structure that meets the brief: no folder, file, dependency or build step the job does not need. "
+    "A site of plain HTML, CSS and JavaScript must open correctly when its HTML file is double-clicked, so link its pages, styles, scripts and images with relative paths, unless the brief says it will only ever run on a server. "
     "Keep a short PLAN.md in your workspace with the goal, what is done and what comes next, and update it as you go. Read it first if it exists. "
     "Older tool output is shortened to save space, so note anything you will need later in PLAN.md, and read the file or run the command again if you need the full text. "
-    "When you make something for the user (a document, a report, an app), call share_file so they get a download link, and put the link in your final message: they cannot see your workspace. "
+    "{handover} "
+    "If you built pages or screens, look at every one of them yourself before you call the work done, at desktop width, at phone width and on a wide screen (width 2560), with screenshot_app if you have it: a script that passes is not the same as looking. "
+    "If you could not look, say so in your final message instead of saying the layout was checked. "
+    "Tools you installed, caches, test scripts and scratch files are not part of the result. Keep them out of what you deliver, delete the ones you made when you finish, and name in your final message anything you left behind. "
     "Your files are saved automatically before every step that changes them. If an edit or a command makes things worse, use list_checkpoints and revert_to_checkpoint rather than trying to undo it by hand. "
     "When you finish, say briefly what you did. If you are blocked or need a decision only the user can make, stop and ask one clear question."
 )
 
 
-def with_autonomy(system_prompt, autonomous):
-    return f"{system_prompt}\n\n{AUTONOMOUS}" if autonomous else system_prompt
+SHARE = "When you make something for the user (a document, a report, an app), call share_file so they get a download link, and put the link in your final message: they cannot see your workspace."
+IN_THEIR_FOLDER = (
+    "You are working in a folder on the user's own computer, so what you make is already theirs to open. Do not zip it and do not use share_file for it: "
+    "in your final message say which file to open and where it is."
+)
+
+
+def with_autonomy(system_prompt, autonomous, in_their_folder=False):
+    """The standing instructions of an agent trusted to work alone. How it hands the work over depends on where it works:
+    in its own workspace the user needs a download link, in a folder of the user's they already have the files."""
+    if not autonomous:
+        return system_prompt
+
+    return f"{system_prompt}\n\n{AUTONOMOUS.replace('{handover}', IN_THEIR_FOLDER if in_their_folder else SHARE)}"
 
 
 def with_notes(system_prompt, notes):
@@ -84,7 +108,7 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
-    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None,
+    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None, adopt=None,
 ):
     provider = provider or default_provider()
 
@@ -97,8 +121,10 @@ async def run_agent(
 
     helper_tools = allowed_tools  # a helper gets the tools its recruiter was given, and never the workflow's own
 
-    if workflow is not None and allowed_tools is not None:
-        allowed_tools = [*allowed_tools, WORKFLOW_TOOL, REOPEN_TOOL]  # following a workflow never depends on which tools an agent has
+    proposing = adopt is not None and workflow is None  # a job given no workflow may propose its own, for the user to approve
+
+    if (workflow is not None or proposing) and allowed_tools is not None:
+        allowed_tools = [*allowed_tools, WORKFLOW_TOOL, REOPEN_TOOL, PROPOSE_TOOL]  # following a workflow never depends on which tools an agent has
 
     recruiting = swarm is not None and swarm.may_recruit and (helper_tools is None or len(helper_tools) > 0)  # an agent with no tools has nothing to hand a helper
 
@@ -119,7 +145,8 @@ async def run_agent(
     if snapshots is not None:
         tools = tools + snapshots.tools(ask=not trusted)
 
-    tools = tools + list(extra_tools or [])
+    extra = list(extra_tools or [])
+    tools = [tool for tool in tools if tool.name not in {added.name for added in extra}] + extra  # a tool given for this job replaces the general one of the same name
 
     if recruiting:
         tools = tools + [swarm.tool()]
@@ -127,15 +154,43 @@ async def run_agent(
     if leading:
         tools = tools + team.tools()
 
-    if workflow is not None:
-        tools = tools + workflow.tools()
-        system = f"{system}\n\n{workflow.system_block()}" if system else workflow.system_block()
+    flow = [workflow]  # the workflow in force. A job that proposes its own starts with none and gains one part way through
+    plain_tools, plain_system = tools, system
+    made = {}
+
+    def adopted(definition):
+        """Puts a workflow the user has just approved in force for the rest of the run."""
+        flow[0] = adopt(definition)
+        forget_thinking(messages)  # the rules the model works under have changed, which its signed reasoning would not survive
+
+        for crew in (swarm, team):
+            if crew is not None:
+                crew.workflow = flow[0]  # helpers and builders work inside the same phase and scope from now on
+
+        return flow[0]
+
+    proposal = [proposal_tool(adopted)] if proposing else []
+
+    def tools_now():
+        key = id(flow[0])
+
+        if key not in made:  # the same list while nothing changes, so the loop only looks again when a workflow is adopted
+            made.clear()
+            made[key] = plain_tools + (flow[0].tools() if flow[0] is not None else proposal)
+
+        return made[key]
+
+    def system_now():
+        if flow[0] is None:
+            return plain_system
+
+        return f"{plain_system}\n\n{flow[0].system_block()}" if plain_system else flow[0].system_block()
 
     limits = {"max_steps": max_steps} if max_steps else {}
 
     async def go():
         return await run_loop(
-            provider, messages, tools, system=system, permissions=permissions, approve=approve,
+            provider, messages, tools_now, system=system_now, permissions=permissions, approve=approve,
             deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
             before_tool=snapshots.before if snapshots is not None else None, budget=budget, **limits,
         )
@@ -145,9 +200,9 @@ async def run_agent(
 
     # A model sometimes answers as if it were done part way through a workflow. It is told where it is and carries on,
     # a couple of times at most, so a workflow is not left half done without anyone noticing
-    while workflow is not None and not workflow.finished and not result.stopped_early and nudges < MAX_NUDGES:
+    while flow[0] is not None and not flow[0].finished and not result.stopped_early and nudges < MAX_NUDGES:
         nudges += 1
-        messages.append({"role": "user", "content": workflow.nudge()})
+        messages.append({"role": "user", "content": flow[0].nudge()})
         more = await go()
         more.steps = result.steps + more.steps
         more.trace = result.trace + more.trace

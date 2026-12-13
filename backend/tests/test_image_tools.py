@@ -34,15 +34,15 @@ def test_a_provider_that_can_generate_images_gets_the_image_tool():
 
     asyncio.run(run_agent("hello", provider=provider))
 
-    assert provider.tool_names[0] == ["read_file", "write_file", "web_fetch", "generate_image", "github_read", "github_issues", "open_pull_request", "run_command"]     
+    assert "generate_image" in provider.tool_names[0]
 
 
-def test_a_provider_without_the_capability_does_not():
+def test_a_provider_that_makes_no_images_gets_the_image_tool_too():
     provider = FakeProvider([ModelReply(message="hi")])
 
     asyncio.run(run_agent("hello", provider=provider))
 
-    assert provider.tool_names[0] == ["read_file", "write_file", "web_fetch", "github_read", "github_issues", "open_pull_request", "run_command"]  
+    assert provider.tool_names[0] == ["read_file", "write_file", "web_fetch", "web_search", "generate_image", "github_read", "github_issues", "open_pull_request", "screenshot", "run_command"]
 
 
 def test_the_image_goes_to_the_user_and_only_a_short_note_goes_to_the_model():

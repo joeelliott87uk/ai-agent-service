@@ -102,3 +102,10 @@ def test_grounded_sources_are_read_from_the_web_chunks():
 def test_an_answer_with_no_grounding_has_no_sources():
     assert grounded_sources(SimpleNamespace(candidates=[SimpleNamespace(grounding_metadata=None)])) == []
     assert grounded_sources(SimpleNamespace(candidates=None)) == []
+
+def test_a_model_family_that_does_not_exist_yet_is_a_chat_model_with_every_ability():
+    for future in ("gemini-4-neon", "gemini-9-argon", "helium-1"):
+        assert classify(future, ["generateContent"]) == "chat" and provider_capabilities(future) == {IMAGE_GENERATION, VISION, WEB_SEARCH}
+
+    assert classify("helium-1-image", ["generateContent"]) == "image" and classify("helium-1-tts", ["generateContent"]) == "speech"
+    assert classify("helium-1", ["predict"]) == "other"  # it has to be a model that answers

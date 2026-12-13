@@ -408,8 +408,11 @@ def test_a_chat_works_in_the_trusted_folder_and_the_run_remembers_where(home, pr
     assert reply.status_code == 200 and reply.json()["response"] == "Added the tax rate."
     assert (project / "app" / "tax.py").read_text(encoding="utf-8") == "RATE = 0.2\n" and not (agent_workspace(agent.id) / "app").exists()
     assert session.query(RunRecord).one().folder == str(project)
-    assert "the user's own project folder, shop" in provider.systems[0] and "for the code project only" in provider.systems[0]
+    assert "the user's own project folder, shop" in provider.systems[0] and "such as the images of a website you are building, go in it" in provider.systems[0]
     assert sorted(p.name for p in project.parent.iterdir()) == ["secret.txt", "shop"]  # nothing left beside the folder
+    # The files are already on the user's computer, so the agent is told to point at them, not to package them
+    assert "Do not zip it and do not use share_file" in provider.systems[0] and "they cannot see your workspace" not in provider.systems[0]
+    assert "share_file" not in provider.tool_names[0]
 
     listed = TestClient(app).get(f"/agents/{agent.id}/files", params={"path": "app"}).json()
 
@@ -427,6 +430,7 @@ def test_a_chat_without_a_trusted_folder_works_in_the_agents_own_workspace(home,
 
     assert (agent_workspace(agent.id) / "note.txt").is_file() and session.query(RunRecord).one().folder is None
     assert "project folder" not in provider.systems[0]
+    assert "call share_file so they get a download link" in provider.systems[0] and "share_file" in provider.tool_names[0]
 
 
 def test_a_paused_run_only_carries_on_in_a_folder_that_is_still_trusted(home, project, provider, session):

@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
@@ -13,9 +14,11 @@ load_dotenv()
 MODEL = "gpt-6-luna"
 IMAGE_MODEL = "gpt-image-2.6-flare"
 
-CHAT_PREFIXES = ("gpt-4", "gpt-5", "gpt-6", "o3", "chat-")
-REASONING_PREFIXES = ("gpt-5", "gpt-6", "o3")
-VISION_PREFIXES = ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "o3", "o4")
+# Model families are recognised by the shape of their names, never by a list of versions, so a family released
+# tomorrow is a chat model with every ability the day it appears. Only the old ones that lack something are named.
+CHAT = re.compile(r"(gpt-\d|o\d|chat)")
+OLDER = re.compile(r"gpt-(3|4(-|$))")  # before these models could look at pictures or search the web
+NO_REASONING = re.compile(r"(gpt-[34]|chat)")  # before the setting for how hard a model thinks
 
 KINDS = [
     ("embedding", "embedding"),
@@ -36,7 +39,11 @@ REASONING_LEVELS = ("low", "medium", "high")
 
 
 def reasoning_levels(model_id, kind="chat"):
-    return REASONING_LEVELS if kind == "chat" and model_id.startswith(REASONING_PREFIXES) else ()
+    return REASONING_LEVELS if kind == "chat" and reasons(model_id) else ()
+
+
+def reasons(model_id):
+    return bool(CHAT.match(model_id)) and not NO_REASONING.match(model_id)
 
 
 def classify(model_id):
@@ -44,7 +51,7 @@ def classify(model_id):
         if word in model_id:
             return kind
 
-    if model_id.startswith(CHAT_PREFIXES):
+    if CHAT.match(model_id):
         return "chat"
 
     return "other"
@@ -53,7 +60,7 @@ def classify(model_id):
 def provider_capabilities(model_id):
     capabilities = {IMAGE_GENERATION}
 
-    if model_id.startswith(VISION_PREFIXES):
+    if CHAT.match(model_id) and not OLDER.match(model_id):
         capabilities.update({VISION, WEB_SEARCH})
 
     return frozenset(capabilities)
@@ -128,6 +135,8 @@ def parse_arguments(text):
         return text
 
 
+IMAGE_SIZES = {"16:9": "1536x1024", "3:2": "1536x1024", "1:1": "1024x1024", "2:3": "1024x1536", "9:16": "1024x1536"}
+
 class OpenAIProvider:
     capabilities = frozenset({IMAGE_GENERATION})
 
@@ -138,7 +147,7 @@ class OpenAIProvider:
 
     async def complete(self, messages, tools, system=None):
         options = {}
-        if self.model.startswith(REASONING_PREFIXES):
+        if reasons(self.model):
             options["reasoning"] = {"effort": reasoning.current(REASONING_LEVELS) or "low"}
         if tools:
             options["tools"] = to_openai_tools(tools)
@@ -166,7 +175,7 @@ class OpenAIProvider:
 
     async def search(self, query):
         options = {}
-        if self.model.startswith(REASONING_PREFIXES):
+        if reasons(self.model):
             options["reasoning"] = {"effort": "low"}
 
         response = await self.client.responses.create(
@@ -196,6 +205,22 @@ class OpenAIProvider:
             quality="low",
         )
         pricing.charge("image", IMAGE_MODEL, result)
+
+        return base64.b64decode(result.data[0].b64_json)
+
+    async def make_image(self, prompt, references=(), model=None, shape=None):
+        """An image from a description, kept consistent with any reference pictures given as (bytes, mime type).
+        shape is the proportions wanted, such as 16:9: the nearest of the three sizes this API offers is used."""
+        model = model or IMAGE_MODEL
+        size = IMAGE_SIZES.get(shape, "1024x1024")
+
+        if references:
+            files = [(f"reference-{number}.{mime.split('/')[-1]}", data, mime) for number, (data, mime) in enumerate(references, 1)]
+            result = await self.client.images.edit(model=model, image=files, prompt=prompt, size=size, quality="low")
+        else:
+            result = await self.client.images.generate(model=model, prompt=prompt, size=size, quality="low")
+
+        pricing.charge("image", model, result)
 
         return base64.b64decode(result.data[0].b64_json)
 

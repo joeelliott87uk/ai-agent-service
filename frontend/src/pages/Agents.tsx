@@ -7,7 +7,7 @@ import AgentModal from '../components/AgentModal';
 import Avatar from '../components/Avatar';
 import NotesModal from '../components/NotesModal';
 
-const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', google: 'Google', anthropic: 'Anthropic' };
+const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', google: 'Google', anthropic: 'Anthropic', sogni: 'Sogni' };
 
 export default function Agents() {
     const navigate = useNavigate();

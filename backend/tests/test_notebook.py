@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -17,6 +18,7 @@ from app.persistence.notebook import (
 )
 from app.providers import registry
 from app.providers.fake_provider import FakeProvider
+from app.runtime import content
 from app.runtime.agents import with_notes
 from app.runtime.loop import run_loop
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
@@ -304,3 +306,141 @@ def test_deleting_an_agent_deletes_its_notes(provider, session):
     assert TestClient(app).delete(f"/agents/{agent.id}").status_code == 204
 
     assert session.query(Note).count() == 0
+
+# Adult content is kept to the models that allow it.
+
+def test_adult_notes_are_not_there_at_all_for_a_run_without_adult_content(session):
+    agent = save_agent(session)
+    Notebook(session, agent.id).add("Likes tea", "agent")
+    Notebook(session, agent.id, adult=True).add("An adult note about velvet", "agent")
+    plain, adult = Notebook(session, agent.id), Notebook(session, agent.id, adult=True)
+
+    assert [note.text for note in plain.list()] == ["Likes tea"] and "velvet" not in plain.prompt_block() and plain.search("velvet") == []
+    assert len(adult.list()) == 2 and "velvet" in adult.prompt_block() and adult.search("velvet") == ["note: An adult note about velvet"]
+    assert [(note.text, note.adult) for note in plain.list(everything=True)] == [("An adult note about velvet", True), ("Likes tea", False)]  # the owner still sees both
+
+
+def test_an_adult_chat_is_not_searched_for_a_run_without_adult_content(session):
+    agent = save_agent(session)
+    save_chat(session, agent, ("user", "ordinary talk about kettles"))
+    session.add(Conversation(agent_id=agent.id, title="t", adult=True, messages=[Message(role="user", content="adult talk about kettles")]))
+    session.commit()
+
+    assert len(Notebook(session, agent.id).search("kettles")) == 1 and "ordinary" in Notebook(session, agent.id).search("kettles")[0]
+    assert len(Notebook(session, agent.id, adult=True).search("kettles")) == 2
+
+
+def test_a_plain_note_is_still_saved_when_an_adult_one_says_the_same(session):
+    agent = save_agent(session)
+    Notebook(session, agent.id, adult=True).add("Likes tea", "agent")
+
+    _, created = Notebook(session, agent.id).add("Likes tea", "agent")
+
+    assert created and [note.text for note in Notebook(session, agent.id).list()] == ["Likes tea"]
+
+
+@pytest.fixture
+def two_models(session, monkeypatch):
+    """An account with a model that allows adult content and one that does not."""
+    fake = FakeProvider([], models=[
+        ModelInfo(id="open-chat", provider="fake", kind="chat", adult=True),
+        ModelInfo(id="fake-chat", provider="fake", kind="chat"),
+    ])
+    monkeypatch.setattr(registry, "PROVIDERS", {"fake": lambda model_id=None: fake})
+    registry.clear_cache()
+    app.dependency_overrides[get_session] = lambda: session
+
+    yield fake
+
+    app.dependency_overrides.clear()
+    registry.clear_cache()
+
+
+def remember(text):
+    return ModelReply(tool_calls=[ToolCall(id="1", name="remember", arguments={"text": text})])
+
+
+def test_what_an_adult_agent_saves_never_reaches_a_model_that_does_not_allow_it(two_models, session):
+    client = TestClient(app)
+    agent = save_agent(session)
+    agent.model_id, agent.adult = "open-chat", True
+    session.commit()
+
+    two_models.replies = [remember("An adult note about velvet"), ModelReply(message="Saved it.")]
+    first = client.post("/chat", json={"message": "an adult request", "agent_id": str(agent.id)}).json()
+
+    assert session.query(Note).one().adult and session.get(Conversation, uuid.UUID(first["conversation_id"])).adult
+    assert client.get(f"/agents/{agent.id}/notes").json()[0]["adult"] is True
+
+    agent.model_id = "fake-chat"  # the owner moves the agent to a model that does not allow adult content
+    session.commit()
+    two_models.replies = [ModelReply(tool_calls=[ToolCall(id="2", name="recall", arguments={"query": "velvet adult request"})]), ModelReply(message="Nothing.")]
+    second = client.post("/chat", json={"message": "what do you remember?", "agent_id": str(agent.id)}).json()
+
+    assert "velvet" not in two_models.systems[-1] and second["steps"][0]["result"] == "Nothing found."
+    assert not any("An adult note" in str(message.get("content")) or "an adult request" in str(message.get("content")) for message in two_models.calls[-1])
+    assert not session.get(Conversation, uuid.UUID(second["conversation_id"])).adult
+
+    carried_on = client.post("/chat", json={"message": "carry on", "agent_id": str(agent.id), "conversation_id": first["conversation_id"]})
+
+    assert carried_on.status_code == 409 and "adult content" in carried_on.json()["detail"]  # the old chat itself is not sent to it either
+
+    agent.model_id = "open-chat"  # and back again: nothing was lost
+    session.commit()
+    two_models.replies = [ModelReply(message="I remember.")]
+    again = client.post("/chat", json={"message": "carry on", "agent_id": str(agent.id), "conversation_id": first["conversation_id"]})
+
+    assert again.status_code == 200 and "velvet" in two_models.systems[-1]
+
+
+def test_the_adult_setting_does_nothing_on_a_model_that_does_not_allow_it(two_models, session):
+    agent = save_agent(session)
+    agent.adult = True  # ticked, but the agent is on a model that does not allow it
+    session.commit()
+
+    two_models.replies = [remember("Likes tea"), ModelReply(message="Saved.")]
+    reply = TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)}).json()
+
+    assert not session.query(Note).one().adult and not session.get(Conversation, uuid.UUID(reply["conversation_id"])).adult
+
+
+def test_the_adult_setting_is_saved_with_the_agent(two_models, session):
+    client = TestClient(app)
+    body = {"name": "Atlas", "gender": "female", "model_id": "open-chat", "system_prompt": "Be precise.", "headshot": "/media/headshots/x.png"}
+    made = client.post("/agents", json={**body, "adult": True}).json()
+
+    assert made["adult"] is True and client.post("/agents", json=body).json()["adult"] is False
+    assert client.put(f"/agents/{made['id']}", json=body).json()["adult"] is False
+    assert [model["adult"] for model in client.get("/models").json()] == [True, False]
+
+
+def test_a_note_the_owner_writes_for_an_adult_agent_is_kept_with_its_adult_ones(two_models, session):
+    agent = save_agent(session)
+    agent.adult = True
+    session.commit()
+
+    assert TestClient(app).post(f"/agents/{agent.id}/notes", json={"text": "Written by the owner"}).json()["adult"] is True
+    assert Notebook(session, agent.id).list() == []
+
+
+def test_a_provider_is_told_a_run_is_for_adult_content_only_when_the_agent_and_its_model_both_allow_it(two_models, session, monkeypatch):
+    seen = []
+    answer = two_models.complete
+
+    async def noting(messages, tools, system=None):
+        seen.append(content.adult.get())
+
+        return await answer(messages, tools, system)
+
+    monkeypatch.setattr(two_models, "complete", noting)
+    client = TestClient(app)
+    agent = save_agent(session)
+
+    for model_id, adult in (("open-chat", True), ("fake-chat", True), ("open-chat", False)):
+        agent.model_id, agent.adult = model_id, adult
+        session.commit()
+        two_models.replies = [ModelReply(message="Hello.")]
+
+        assert client.post("/chat", json={"message": "hello", "agent_id": str(agent.id)}).status_code == 200
+
+    assert seen == [True, False, False]

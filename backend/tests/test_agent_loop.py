@@ -250,3 +250,49 @@ def test_a_tool_can_set_its_own_timeout():
 def test_a_tool_with_an_invalid_schema_is_rejected_when_it_is_created():
     with pytest.raises(SchemaError):
         Tool(name="broken", description="x", parameters={"type": "nonsense"}, function=add)
+
+
+def test_a_tool_wrapped_in_a_plain_function_still_has_its_async_work_done():
+    import asyncio
+
+    from app.runtime.loop import execute
+    from app.runtime.types import Tool
+
+    done = []
+
+    async def start(workspace, port):
+        await asyncio.sleep(0)
+        done.append((workspace, port))
+
+        return f"The server is up on port {port}."
+
+    # How the server and screenshot tools are built: a lambda that binds the workspace round an async function
+    tool = Tool(name="start_server", description="", parameters={}, function=lambda port: start("site", port))
+
+    assert asyncio.run(execute(tool, {"port": 8000})) == "The server is up on port 8000." and done == [("site", 8000)]
+
+
+def test_the_server_and_screenshot_tools_really_run_when_the_loop_calls_them(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.runtime.loop import execute
+    from app.tools import dev_server
+
+    called = []
+
+    async def start(workspace, command, port, **options):
+        called.append(("start", command, port))
+
+        return "The server is up."
+
+    async def look(workspace, path, full_page, width=0, **options):
+        called.append(("look", path, full_page, width))
+
+        return "A picture."
+
+    monkeypatch.setattr(dev_server, "start", start)
+    monkeypatch.setattr(dev_server, "look", look)
+
+    assert asyncio.run(execute(dev_server.start_server_tool(tmp_path), {"command": "python3 -m http.server 8000", "port": 8000})) == "The server is up."
+    assert asyncio.run(execute(dev_server.screenshot_app_tool(tmp_path), {"path": "/index.html", "full_page": True, "width": 390})) == "A picture."
+    assert called == [("start", "python3 -m http.server 8000", 8000), ("look", "/index.html", True, 390)]

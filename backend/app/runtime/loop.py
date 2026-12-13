@@ -10,9 +10,10 @@ from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
-from app.runtime import failures
+from app.runtime import abilities, failures
+from app.runtime.capabilities import VISION
 from app.runtime.permissions import Permissions
-from app.runtime.types import ToolResult
+from app.runtime.types import ToolResult, forget_thinking
 
 PHASE_MARK = "[Workflow phase "  # the same mark app/runtime/workflows.py puts at the start of a phase's instructions
 
@@ -40,11 +41,26 @@ CLEANUP_SECONDS = 5
 SPEND_CHECK = "keep_spending"  # what the owner is asked to approve when a job's spend reaches the amount they set
 PARALLEL_TOOL_CALLS = env_int("PARALLEL_TOOL_CALLS", 8)  # the most calls of one turn that run at the same time. 1 runs them one by one
 MAX_SAME_RESULT = 2
-COMPACT_EVERY = 12  # tool results between clean-ups of old output
-KEEP_RECENT = 8  # the newest tool results are always kept whole
+# A conversation is only ever added to. Nothing already sent to the model is changed, because that would throw away the
+# provider's cache of everything after it and, on models that sign their reasoning, the reasoning as well. The one exception
+# is a roll-over: when the conversation has grown to this many characters (about four to a token), old tool output is
+# shortened in a single sweep, and then it is left alone again until it has grown back.
+ROLL_OVER_CHARS = env_int("ROLL_OVER_CHARS", 400_000)
+ROLL_OVER_GAP = 4  # after a roll-over the conversation must grow by this fraction of the limit before there is another
+IMAGE_CHARS = 6_000  # what a picture counts as when the conversation is measured
+MAX_RESULT_CHARS = 40_000  # one tool result is never longer than this. It is cut once, as it arrives, and never again
+KEEP_RECENT = 8  # at a roll-over, up to this many of the newest tool results are kept whole
+KEEP_NEWEST = 2  # and at least this many, however big they are
+GONE = "[This older output was removed to save space. Use recall_output with step {step} if you need it.]"
 SHRINK_ABOVE = 1_500  # older output longer than this is shortened
 KEEP_HEAD = 400  # how much of the start of it is kept
-SCREENSHOT_TEXT = "The screenshot you took is attached."
+CHARS_PER_TOKEN = 4
+REPLY_SHARE = 0.2  # this much of what a model takes at once is left free for its reply
+TOO_BIG_TEXT = (
+    "Stopped: this model takes about {tokens:,} tokens at once, and the agent's instructions, its tools and your message "
+    "need about {needed:,}. Nothing was sent. Choose a model with more room for this agent."
+)
+SCREENSHOT_TEXT = "The pictures you asked to look at are attached, in the order you asked for them."
 
 REPEAT_TEXT = (
     "Error: you have already made this exact call twice and got the same result both times. "
@@ -91,7 +107,11 @@ async def execute(tool, arguments):
     if inspect.iscoroutinefunction(tool.function):
         return await tool.function(**arguments)
 
-    return await asyncio.to_thread(tool.function, **arguments)
+    result = await asyncio.to_thread(tool.function, **arguments)
+
+    # A plain function that hands back unfinished async work, such as a lambda wrapped round an async function, is finished here.
+    # Without this the tool would seem to succeed at once, having done nothing
+    return await result if inspect.isawaitable(result) else result
 
 
 async def interruptible(awaitable, stop):
@@ -124,13 +144,98 @@ async def interruptible(awaitable, stop):
     raise Stopped
 
 
-def compact(messages):
-    """Shortens old tool output and drops old screenshots, so a run that lasts hours does not carry everything it ever read.
-    It is done in one sweep every so often rather than a little each step, which keeps the start of the conversation
-    the same between sweeps and so keeps the provider's cache useful."""
-    steps = [i for i, m in enumerate(messages) if m["role"] == "tool"]
+def size_of(messages):
+    """Roughly how much of the model's context a conversation takes, in characters."""
+    total = 0
 
-    for step in steps[:-KEEP_RECENT]:
+    for message in messages:
+        total += len(message.get("content") or "") + IMAGE_CHARS * len(message.get("images") or [])
+
+        for call in message.get("tool_calls") or []:
+            total += len(json.dumps(call.arguments, default=str))
+
+    return total
+
+
+def fitted(result):
+    """A tool result short enough to keep for the whole run. An over-long one is cut here, once, before the model ever sees
+    it, so it never has to be changed afterwards."""
+    if len(result) <= MAX_RESULT_CHARS:
+        return result
+
+    half = MAX_RESULT_CHARS // 2
+
+    return f"{result[:half]}\n[... {len(result) - MAX_RESULT_CHARS} characters in the middle were left out because the output was too long. Ask for it in smaller parts if you need them ...]\n{result[-half:]}"
+
+
+def room_in(provider, system, tools):
+    """How many characters of conversation the model has room for, when its provider says how much it takes at once.
+    None when the provider does not say. What the instructions and the tools take is counted first, and a part is left
+    free for the reply."""
+    tokens = getattr(provider, "context", None)
+
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
+        return None
+
+    fixed = len(system or "") + sum(len(tool.name) + len(tool.description) + len(json.dumps(tool.parameters)) for tool in tools)
+
+    return int(tokens * CHARS_PER_TOKEN * (1 - REPLY_SHARE)) - fixed
+
+
+def fit(messages, room):
+    """Brings a conversation down to the room a model has. Old tool output is shortened first, then the oldest messages
+    are left out, whole turns at a time, and never the newest one. Returns True when it fits."""
+    if size_of(messages) <= room:
+        return True
+
+    compact(messages, room // 2)
+
+    while size_of(messages) > room and len(messages) > 1:
+        del messages[0]
+
+        while len(messages) > 1 and messages[0]["role"] != "user":  # a reply or a result is never left without what it answers
+            del messages[0]
+
+        forget_thinking(messages, 0)
+
+    return size_of(messages) <= room
+
+
+def roll_over_due(messages, limit=None):
+    return ROLL_OVER_CHARS > 0 and size_of(messages) >= (ROLL_OVER_CHARS if limit is None else limit)
+
+
+def next_roll_over(messages):
+    """How big the conversation must get before it is rolled over again: the limit, or a good way past where it stands now
+    if shortening could not bring it under, so a conversation that cannot shrink is not changed at every step."""
+    return max(ROLL_OVER_CHARS, size_of(messages) + ROLL_OVER_CHARS // ROLL_OVER_GAP)
+
+
+def whole_results(messages, steps, room):
+    """How many of the newest tool results stay whole at a roll-over: as many as fit in the room allowed, and always the last two."""
+    kept, used = 0, 0
+
+    for step in reversed(steps):
+        used += len(messages[step]["content"])
+
+        if kept >= KEEP_NEWEST and used > room:
+            break
+
+        kept += 1
+
+    return kept
+
+
+def compact(messages, room=None):
+    """A roll-over: shortens old tool output and drops old screenshots, so a run that lasts hours does not carry everything it
+    ever read. It happens only when the conversation is nearly too big, never on a timer, because every time it does the
+    provider's cache is lost from the first message that changed and the reasoning of every later reply cannot be sent
+    back. That reasoning is marked here so it is left out. Returns True when something was changed."""
+    steps = [i for i, m in enumerate(messages) if m["role"] == "tool"]
+    keep = KEEP_RECENT if room is None else min(KEEP_RECENT, whole_results(messages, steps, room))
+    changed = []
+
+    for step in steps[:-keep]:
         message = messages[step]
         text = message["content"]
 
@@ -142,12 +247,37 @@ def compact(messages):
                 f"{text[:KEEP_HEAD]}\n[... {len(text) - KEEP_HEAD} more characters of this older output were removed to save space. "
                 f"If you need them, use recall_output with step {step}, or run the command or read the file again.]"
             )
+            changed.append(step)
 
-    shots = [m for m in messages if m["role"] == "user" and m.get("images") and m["content"] == SCREENSHOT_TEXT]
+    if room is not None:
+        # On a very long run even the shortened results add up. The oldest of them are then reduced to a line each, oldest
+        # first, until the conversation is back down to the room it was given
+        total = size_of(messages)
 
-    for message in shots[:-1]:
+        for step in steps[:-keep]:
+            if total <= room:
+                break
+
+            text = messages[step]["content"]
+
+            if PHASE_MARK in text or len(text) <= len(GONE) + 20:
+                continue
+
+            messages[step]["content"] = GONE.format(step=step)
+            total -= len(text) - len(messages[step]["content"])
+            changed.append(step)
+
+    shots = [(i, m) for i, m in enumerate(messages) if m["role"] == "user" and m.get("images") and m["content"] == SCREENSHOT_TEXT]
+
+    for index, message in shots[:-1]:
         message["images"] = []
         message["content"] = "An earlier screenshot was removed to save space."
+        changed.append(index)
+
+    if changed:
+        forget_thinking(messages, min(changed))
+
+    return bool(changed)
 
 
 def approval_needed(tool, call):
@@ -245,6 +375,20 @@ def batches(calls, tool_map):
     return groups
 
 
+def sees(provider):
+    return abilities.has(provider, VISION)
+
+
+async def told_in_words(pictures, stop):
+    """A model that cannot see is told what the pictures show by one that can, so a tool that looks works on any model."""
+    try:
+        return await interruptible(asyncio.wait_for(abilities.in_words(pictures), MODEL_TIMEOUT_SECONDS), stop)
+    except Stopped:
+        return INTERRUPTED_TEXT
+    except Exception as error:
+        return f"The pictures could not be described for you: {error}"
+
+
 async def run_loop(
     provider,
     messages,
@@ -264,15 +408,18 @@ async def run_loop(
     budget=None,
 ):
     permissions = permissions or Permissions()
-    tool_map = {tool.name: tool for tool in tools}
-    offered = permissions.filter(tools)
+    # The tools and the system prompt are normally fixed for a run. Either can be given as a function instead, for a run
+    # whose rules can change part way through, such as one that adopts a workflow the user has just approved
+    listed = tools() if callable(tools) else tools
+    tool_map = {tool.name: tool for tool in listed}
+    offered = permissions.filter(listed)
     steps = []
     trace = []
     image = None
 
     deadline = time.monotonic() + deadline_seconds if deadline_seconds else None
     seen = {}
-    results = 0
+    roll_at = ROLL_OVER_CHARS
     quiet = 0
 
     def stopped():
@@ -318,12 +465,31 @@ async def run_loop(
 
             budget.check_passed()
 
+        if callable(tools) and tools() is not listed:
+            listed = tools()
+            tool_map = {tool.name: tool for tool in listed}
+            offered = permissions.filter(listed)
+
+        said = system() if callable(system) else system
+        room = room_in(provider, said, offered)
+
+        if room is not None and size_of(messages) > room:
+            fits = fit(messages, room)
+            trace.append({"kind": "roll_over", "seconds": 0, "ok": fits, "chars": size_of(messages)})
+            saved(checkpoint, messages)
+
+            if not fits:
+                return AgentResult(
+                    text=TOO_BIG_TEXT.format(tokens=provider.context, needed=(size_of(messages) - room) // CHARS_PER_TOKEN + provider.context),
+                    image=image, steps=steps, stopped_early=True, stop_reason="too_big", trace=trace,
+                )
+
         notify(progress, {"kind": "model"})
         started = time.perf_counter()
         attempt = 0
         while True:
             try:
-                reply = await interruptible(asyncio.wait_for(provider.complete(messages, offered, system), model_timeout), stop)
+                reply = await interruptible(asyncio.wait_for(provider.complete(messages, offered, said), model_timeout), stop)
                 break
             except Stopped:
                 trace.append({"kind": "model", "seconds": time.perf_counter() - started, "ok": False})
@@ -350,12 +516,14 @@ async def run_loop(
                 if failure.retry and attempt < len(delays):
                     wait = delays[attempt]
                     attempt += 1
+                    notify(progress, {"kind": "waiting", "text": failure.text, "seconds": wait, "attempt": attempt, "of": len(delays)})
 
                     try:
                         await interruptible(asyncio.sleep(wait), stop)
                     except Stopped:
                         return halted()
 
+                    notify(progress, {"kind": "model"})
                     continue
 
                 trace.append({"kind": "model", "seconds": time.perf_counter() - started, "ok": False})
@@ -429,7 +597,8 @@ async def run_loop(
                         if isinstance(output, ToolResult):
                             result = output.text
                             picture = output.image
-                            look = bool(output.look and output.image)
+                            look = [output.image] if output.look and output.image else []
+                            look += list(output.views or [])
                         else:
                             result = str(output)
                     except Stopped:
@@ -439,6 +608,7 @@ async def run_loop(
                     except Exception as e:
                         result = f"Error: {e}"
 
+            result = fitted(result)
             notify(progress, {"kind": "result", "name": call.name, "arguments": call.arguments, "result": result})
 
             return result, ok, time.perf_counter() - began, picture, look
@@ -457,25 +627,28 @@ async def run_loop(
             for call, (result, ok, seconds, picture, look) in zip(group, outcomes):
                 image = picture or image
 
-                if look:
-                    looked.append(picture)
+                looked.extend(look or [])
 
                 remember(seen, call, result)
                 trace.append({"kind": "tool", "name": call.name, "seconds": seconds, "ok": ok})
                 steps.append({"tool": call.name, "arguments": call.arguments, "result": result})
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
                 saved(checkpoint, messages)
-                results += 1
 
             if stopped():
                 return halted()
 
-        if results >= COMPACT_EVERY:
-            compact(messages)
-            results = 0
+        if roll_over_due(messages, roll_at):
+            if compact(messages, ROLL_OVER_CHARS // 2):  # down to about half the limit, so the next one is a long way off
+                trace.append({"kind": "roll_over", "seconds": 0, "ok": True, "chars": size_of(messages)})
 
-        if looked:
+            roll_at = next_roll_over(messages)
+
+        if looked and sees(provider):
             messages.append({"role": "user", "content": SCREENSHOT_TEXT, "images": looked})
+            saved(checkpoint, messages)
+        elif looked:
+            messages.append({"role": "user", "content": await told_in_words(looked, stop)})
             saved(checkpoint, messages)
 
         if checkin_every and quiet >= checkin_every:

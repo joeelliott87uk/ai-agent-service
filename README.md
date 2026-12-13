@@ -289,6 +289,7 @@ cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m playwright install chromium   # the browser agents use to look at pages; needed once
 copy .env.example .env   # then add your API keys
 python -m uvicorn main:app --reload --reload-dir app
 ```
@@ -298,6 +299,7 @@ Add any of `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` to `.env`.
 The example `.env` has `AUTH=off`, which is right for your own machine. Take that line out and the first visit asks you to make an account. The database is created on first start with a default agent, Luna.
 
 `run_command`, the dev server and the coding benchmark tasks need Docker running. Commands use `python:3.12-slim` unless `SANDBOX_IMAGE` names another image. `backend/sandbox/Dockerfile` builds one with Node 22 and Python.
+Add `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and/or `SOGNI_API_KEY` to `.env`. Any provider works on its own; the models of a provider without a key simply don't appear. Headshots need the OpenAI key. The database is created on first start with a default agent, Luna.
 
 Frontend (separate terminal):
 

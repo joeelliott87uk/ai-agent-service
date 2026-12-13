@@ -37,6 +37,7 @@ class AgentCreate(BaseModel):
     system_prompt: str = Field(min_length=1)
     tools: list[str] = Field(default_factory=tool_names)
     autonomous: bool = False
+    adult: bool = False
 
     @field_validator("tools")
     @classmethod

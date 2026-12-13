@@ -29,6 +29,7 @@ class Agent(Base):
     tools: Mapped[list[str]] = mapped_column(JSON, default=tool_names)
     appearance: Mapped[str | None] = mapped_column(Text)
     autonomous: Mapped[bool] = mapped_column(default=False)
+    adult: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # the owner uses this agent for adult content. It only takes effect on a model that allows it
     reasoning: Mapped[str | None]
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only for agents made before accounts
     conversations: Mapped[list["Conversation"]] = relationship(cascade="all, delete-orphan")
@@ -44,6 +45,7 @@ class Conversation(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"), index=True)
     title: Mapped[str]
+    adult: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # some of it was written with adult content allowed, so it is never sent to a model that does not allow it
     updated_at: Mapped[datetime] = mapped_column(default=now)
     messages: Mapped[list["Message"]] = relationship(cascade="all, delete-orphan", order_by="Message.id")
 
@@ -93,6 +95,7 @@ class Note(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"), index=True)
+    adult: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # saved with adult content allowed. Kept away from every model that does not allow it
     text: Mapped[str] = mapped_column(Text)
     source: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=now)
@@ -116,6 +119,7 @@ class RunRecord(Base):
     phase: Mapped[int] = mapped_column(default=0, server_default=text("0"))  # which phase of that workflow it has reached
     team: Mapped[list | None] = mapped_column(JSON)  # the task board of a run that leads a team: its parts and how each one stands
     team_notes: Mapped[list | None] = mapped_column(JSON)  # the project notes the lead, the builders and the checker share
+    images: Mapped[dict | None] = mapped_column(JSON)  # how many images the job may make and how many it has made
     folder: Mapped[str | None] = mapped_column(Text)  # the trusted folder the run works in. Empty when it works in the agent's own workspace
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)

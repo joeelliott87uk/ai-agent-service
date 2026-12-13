@@ -96,7 +96,7 @@ class Team:
     def __init__(
         self, settings, run_agent, lead_name, model_id, allowed_tools, workspace, trusted, budget, workflow=None, approve=None,
         progress=None, stop=None, get_provider=None, board=None, save=None, run_command=sandbox_tools.run_command, copies=None,
-        notes=None, save_notes=None,
+        notes=None, save_notes=None, pictures=None,
     ):
         self.settings = settings
         self.run_agent = run_agent
@@ -116,6 +116,7 @@ class Team:
         self.save = save
         self.notes = [dict(note) for note in notes or []]  # one set of project notes that the lead, every builder and the checker read and add to
         self.save_notes = save_notes
+        self.pictures = pictures  # the job's images and how many are left. Builders draw on the same count as the lead
         self.run_command = run_command
         self.booking = asyncio.Lock()  # one part at a time is checked against the board and put on it
         self.merging = asyncio.Lock()  # one part at a time is merged into the real workspace
@@ -239,7 +240,7 @@ class Team:
             return await self.run_agent(
                 message, provider=provider, system=self.system(role, part), allowed_tools=tools, workspace=workspace, trusted=self.trusted,
                 approve=self.approve, progress=self.progress, stop=self.stop, max_steps=self.settings["helper_steps"], budget=child,
-                extra_tools=[self.note_tool(f"{role} of {part['name']}", "read_file")], **saving,
+                extra_tools=[self.note_tool(f"{role} of {part['name']}", "read_file"), *(self.pictures.tools(workspace) if self.pictures else [])], **saving,
             )
         finally:
             pricing.current_budget.reset(token)
@@ -399,6 +400,7 @@ class Team:
                     if carrying_on:
                         earlier = [checkpoints.decode(saved) for saved in state["messages"]]
                         checkpoints.close_open_calls(earlier)
+                        checkpoints.forget_thinking(earlier)  # the builder's instructions may have changed, for example a wider claim
                         earlier.append({"role": "user", "content": (
                             f"The lead has answered what you asked for. These are now yours to change: {', '.join(files)}. Carry on with your part and report when it is done."
                             if state.get("asked") else checkpoints.RESUMED_TEXT

@@ -141,10 +141,6 @@ export default function Home() {
     const wanted = searchParams.get('agent');
     const agent = agents.find(a => a.id === wanted) ?? agents[0] ?? null;
 
-    // When the model list is unknown, let the server decide
-    const capabilities = models.find(m => m.id === agent?.model_id)?.capabilities;
-    const canSee = !capabilities || capabilities.includes('vision');
-
     function refreshChats(agentId: string) {
         getConversations(agentId)
             .then(list => {
@@ -390,11 +386,6 @@ export default function Home() {
 
     async function addFiles(files: File[]) {
         if (files.length === 0 || !agent) return;
-
-        if (!canSee) {
-            setAttachError(`${agent.name}'s model cannot look at images. Pick another model for this agent.`);
-            return;
-        }
 
         const room = MAX_IMAGES - attached.length;
         const usable: File[] = [];
@@ -669,7 +660,7 @@ export default function Home() {
 
                 {agent && approvals.map(approval => (
                     <div key={approval.id} className="chatRow assistant">
-                        <ApprovalCard agentName={agent.name} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} />
+                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} />
                     </div>
                 ))}
 
@@ -750,7 +741,7 @@ export default function Home() {
                                     type="button"
                                     role="menuitem"
                                     disabled={loading}
-                                    title={canSee ? 'Attach images to your message' : 'This model cannot look at images'}
+                                    title="Attach images to your message"
                                     onClick={() => { setShowAdd(false); fileRef.current?.click(); }}
                                 >
                                     <Paperclip size={16} />
@@ -783,7 +774,7 @@ export default function Home() {
                 </button>
                 <div className="composerDock">
                     {agent && canChangeModel && models.length > 0 && (
-                        <ModelPicker models={models} value={agent.model_id} disabled={loading} suggested={suggested} onChange={changeModel} />
+                        <ModelPicker models={models} value={agent.model_id} disabled={loading} suggested={suggested} opens="up" onChange={changeModel} />
                     )}
                     {agent && canChangeModel && (
                         <ReasoningPicker

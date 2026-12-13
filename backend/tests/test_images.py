@@ -140,15 +140,45 @@ def test_a_picture_with_no_words_is_given_a_default_message(seeing, session):
     assert conversation.title == chat_api.IMAGE_ONLY_MESSAGE
 
 
-def test_a_model_that_cannot_see_refuses_and_saves_nothing(seeing, session):
+def test_a_model_that_cannot_see_is_told_what_the_users_picture_shows(seeing, session, monkeypatch):
+    class Eyes:
+        """Another model on the account, which can see."""
+
+        async def list_models(self):
+            return [ModelInfo(id="eyes", provider="other", kind="chat", capabilities=("tool_use", VISION))]
+
+        async def complete(self, messages, tools, system=None):
+            return ModelReply(message=f"1. A red square. ({len(messages[-1]['images'])} picture)")
+
+    def other(model_id=None):
+        return Eyes()
+
+    other.complete = True
     seeing.capabilities = frozenset()
+    seeing.models = [ModelInfo(id="fake-chat", provider="fake", kind="chat", capabilities=("tool_use",))]
+    monkeypatch.setattr(registry, "PROVIDERS", {**registry.PROVIDERS, "other": other})
+    registry.clear_cache()
     agent = save_agent(session)
 
     response = say(agent, "look", [picture()])
+    sent = seeing.calls[0][-1]
 
-    assert response.status_code == 422
-    assert "cannot look at images" in response.json()["detail"]
-    assert session.query(Conversation).count() == 0
+    assert response.status_code == 200 and "images" not in sent  # no picture goes to a model that cannot take one
+    assert sent["content"].startswith("look\n\nYou cannot see pictures on this model, so another model looked for you.") and "A red square. (1 picture)" in sent["content"]
+
+    saved = session.query(Conversation).one().messages[0]
+
+    assert saved.content == "look" and len(saved.attachments) == 1  # the user's own message is kept as they wrote it, with their picture
+
+
+def test_with_no_model_that_can_see_the_agent_is_told_so_plainly(seeing, session):
+    seeing.capabilities = frozenset()
+    seeing.models = [ModelInfo(id="fake-chat", provider="fake", kind="chat", capabilities=("tool_use",))]
+    registry.clear_cache()
+
+    response = say(save_agent(session), "look", [picture()])
+
+    assert response.status_code == 200 and "no other model on this account can describe them" in seeing.calls[0][-1]["content"]
 
 
 def test_bad_pictures_are_refused(seeing, session):

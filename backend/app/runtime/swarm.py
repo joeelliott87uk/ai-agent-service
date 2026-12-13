@@ -30,6 +30,8 @@ DEFAULTS = {
     "check_rounds": 2,  # how many tries a builder gets to pass the checker
     "builders_at_once": 3,  # how many parts are built at the same time. 1 builds them one after another
     "spend_check_dollars": 0.0,  # ask the owner before a job carries on, each time it has spent this much more. 0 never asks
+    "images_without_asking": 1,  # how many images a job may make before it has to propose a number and have it approved
+    "image_model": "",  # the model that makes a job's images. Empty means the default one, gemini-nano-banana-2.1
     "helper_own_workspace": True,  # a helper works in its own copy and its changes are brought back, so helpers can work at the same time
     "checker_model": "",  # the model that checks every part. Empty means the model that built the part
 }
@@ -82,7 +84,7 @@ def inherited(workflow):
 class Swarm:
     def __init__(
         self, settings, run_agent, parent_name, model_id, allowed_tools, workspace, trusted, budget, workflow=None, snapshots=None,
-        approve=None, progress=None, stop=None, depth=0, spawned=None, get_provider=None, copies=None, merging=None,
+        approve=None, progress=None, stop=None, depth=0, spawned=None, get_provider=None, copies=None, merging=None, pictures=None,
     ):
         self.settings = settings
         self.run_agent = run_agent
@@ -102,6 +104,7 @@ class Swarm:
         self.get_provider = get_provider or registry.get_provider
         self.copies = Path(copies) if copies else None  # where helpers' copies are made. Beside the workspace unless told otherwise
         self.merging = merging or asyncio.Lock()  # one helper's work at a time is brought back
+        self.pictures = pictures  # the job's images and how many are left. Helpers draw on the same count
 
     @property
     def may_recruit(self):
@@ -164,12 +167,13 @@ class Swarm:
             deeper = Swarm(
                 self.settings, self.run_agent, f"{self.parent_name}'s {role}", model_id, self.allowed_tools, place, self.trusted, child,
                 self.workflow, None if copy else self.snapshots, self.approve, self.progress, self.stop, self.depth + 1, self.spawned, self.get_provider,
-                self.copies, None if copy else self.merging,
+                self.copies, None if copy else self.merging, self.pictures,
             )
             result = await self.run_agent(
                 task, provider=provider, system=self.helper_system(role), allowed_tools=self.allowed_tools, workspace=place,
                 trusted=self.trusted, approve=self.approve, progress=self.progress, stop=self.stop, max_steps=self.settings["helper_steps"],
                 snapshots=None if copy else self.snapshots, budget=child, swarm=deeper,
+                extra_tools=self.pictures.tools(place) if self.pictures else None,
             )
             how = f"stopped early ({result.stop_reason})" if result.stopped_early else "finished"
             report = f"Helper ({role}, {model_id}) {how} after {len(result.steps)} steps, costing ${child.spent:.4f}."

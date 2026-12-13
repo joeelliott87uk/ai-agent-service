@@ -5,6 +5,7 @@ import time
 from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.google_genai_provider import GoogleProvider
 from app.providers.openai_provider import OpenAIProvider
+from app.providers.sogni_provider import SogniProvider
 
 CACHE_SECONDS = 600
 RETRY_SECONDS = 30
@@ -15,6 +16,7 @@ PROVIDERS = {
     "openai": OpenAIProvider,
     "google": GoogleProvider,
     "anthropic": AnthropicProvider,
+    "sogni": SogniProvider,
 }
 
 _state = {}
@@ -83,6 +85,11 @@ async def get_provider(model_id):
         if model.kind != "chat":
             raise ValueError(f"{model_id} is a {model.kind} model and cannot run an agent")
 
-        _instances[model_id] = PROVIDERS[model.provider](model.id)
+        provider = PROVIDERS[model.provider](model.id)
+
+        if model.context and getattr(provider, "context", None) is None:
+            provider.context = model.context  # what the list says the model takes at once, so a run can keep inside it
+
+        _instances[model_id] = provider
 
     return _instances[model_id]

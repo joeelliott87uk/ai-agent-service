@@ -21,6 +21,19 @@ def throwaway_workspace(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(file_tools, "WORKSPACE", tmp_path_factory.mktemp("workspace"))
 
 
+@pytest.fixture(autouse=True)
+def throwaway_media(tmp_path_factory, monkeypatch):
+    """Pictures a test makes go somewhere throwaway too, never into the real media folder."""
+    from app.media import headshots
+
+    media = tmp_path_factory.mktemp("media")
+
+    for name in ("HEADSHOT_DIR", "CHAT_IMAGE_DIR"):
+        folder = media / name.lower()
+        folder.mkdir()
+        monkeypatch.setattr(headshots, name, folder)
+
+
 @pytest.fixture
 def session():
     engine = create_engine(

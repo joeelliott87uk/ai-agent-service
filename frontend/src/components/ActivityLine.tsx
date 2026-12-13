@@ -25,6 +25,10 @@ const PHRASES: Record<string, string> = {
     team_board: 'Checking the task board',
     complete_phase: 'Finishing a phase',
     reopen_phase: 'Going back a phase',
+    propose_images: 'Asking how many images it may make',
+    propose_workflow: 'Proposing a workflow',
+    check_images: 'Looking at images',
+    crop_image: 'Cutting a picture to size',
     team_note: 'Adding a team note',
 };
 
@@ -51,6 +55,10 @@ const LABELS: Record<string, string> = {
     team_board: 'Checked the task board',
     complete_phase: 'Finished phase',
     reopen_phase: 'Went back to phase',
+    propose_images: 'Asked for images',
+    propose_workflow: 'Proposed workflow',
+    check_images: 'Looked at images',
+    crop_image: 'Cut a picture to size',
     team_note: 'Added a team note',
 };
 
@@ -132,12 +140,25 @@ export function WorkSummary({ log }: { log: WorkLog }) {
     );
 }
 
+const SLOW_AFTER = 30; // seconds a model may take before the line says it is the model that is being waited for
+
+// What the run is doing, in words. A model that is failing or slow is named as that, not as thinking
+export function phraseFor(activity: Activity) {
+    if (activity.waiting) {
+        return `The model did not answer. Trying again in ${activity.waiting.retry_in}s (try ${activity.waiting.attempt} of ${activity.waiting.of}): ${activity.waiting.reason}`;
+    }
+
+    if (activity.tool) return PHRASES[activity.tool] ?? `Using ${plainTool(activity.tool)}`;
+
+    return (activity.asked ?? 0) >= SLOW_AFTER ? `Waiting for the model, which has not answered for ${clock(activity.asked ?? 0)}` : 'Thinking';
+}
+
 export default function ActivityLine({ activity, onStop }: ActivityLineProps) {
     const [stopping, setStopping] = useState(false);
 
     if (!activity) return null;
 
-    const phrase = activity.tool ? (PHRASES[activity.tool] ?? `Using ${plainTool(activity.tool)}`) : 'Thinking';
+    const phrase = phraseFor(activity);
 
     function handleStop() {
         setStopping(true);
@@ -147,7 +168,7 @@ export default function ActivityLine({ activity, onStop }: ActivityLineProps) {
     return (
         <div className="runLine">
             <span className="workDot" />
-            <span className="runLabel">{stopping ? 'Stopping' : phrase}…</span>
+            <span className="runLabel">{stopping ? 'Stopping…' : phrase.endsWith('.') ? phrase : `${phrase}…`}</span>
             <span className="runTime">{clock(activity.seconds)}</span>
             <button
                 type="button"

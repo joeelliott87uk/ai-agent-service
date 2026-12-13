@@ -1,9 +1,11 @@
 import asyncio
+import hashlib
 import os
 import re
 import subprocess
 import threading
 import uuid
+from pathlib import Path
 
 from app.runtime.types import Tool
 from app.tools import file_tools
@@ -16,6 +18,7 @@ DEV_LIMITS = {"memory": "2g", "cpus": "2", "tmp": "1g", "pids": "1024"}
 SIZE = re.compile(r"\d{1,5}[mg]")
 CPUS = re.compile(r"\d{1,2}(\.\d)?")
 CACHES = ["-e", "PIP_CACHE_DIR=/workspace/.cache/pip", "-e", "npm_config_cache=/workspace/.cache/npm"]
+OUTSIDE = ["-e", "PIP_CACHE_DIR=/cache/pip", "-e", "npm_config_cache=/cache/npm"]
 PULL_TIMEOUT_SECONDS = 300
 MAX_CAPTURE_BYTES = 1_000_000
 MAX_OUTPUT_CHARS = 20_000
@@ -53,13 +56,33 @@ def image_name():
     return os.environ.get("SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
 
 
+def cache_home(workspace):
+    """Where package downloads are kept for a workspace. An agent's own workspace keeps them inside itself. A folder of the
+    user's, such as a project on their computer, never does: its downloads go in the app's own storage, so nothing of ours is left in their project."""
+    workspace = Path(workspace).resolve()
+    ours = file_tools.WORKSPACE.resolve()
+
+    if workspace == ours or workspace.is_relative_to(ours):
+        return True
+
+    home = ours / ".cache" / hashlib.sha256(str(workspace).encode("utf-8")).hexdigest()[:16]
+    home.mkdir(parents=True, exist_ok=True)
+
+    return home
+
+
 def sandbox_args(command, network, workspace, name, image, memory="512m", cpus="1", tmp="256m", pids="256", publish=None, cache=False):
     """Everything the container is allowed to have. Nothing from the host is shared except the workspace folder."""
     # A server runs detached, with its one port published on this machine's loopback only, so nothing else on the network can reach it
     server = ["-d", "-p", f"127.0.0.1::{int(publish)}"] if publish else []
 
     # Package downloads are kept in the workspace, so a second install is fast instead of starting from nothing every command
-    caches = CACHES if cache else []
+    if cache is True:
+        caches = CACHES
+    elif cache:
+        caches = [*OUTSIDE, "--mount", f"type=bind,source={cache},target=/cache"]
+    else:
+        caches = []
 
     return [
         "run", "--rm", "--name", name, *server,
@@ -172,7 +195,7 @@ async def run_command(command, network=False, runner=run_docker, workspace=None,
     await asyncio.to_thread(ensure_image, image, runner)
     code, output, why = await run_killing_on_cancel(
         name,
-        runner, sandbox_args(command, bool(network), workspace, name, image, **({**dev_limits(), "cache": True} if dev else {})), limit, name,
+        runner, sandbox_args(command, bool(network), workspace, name, image, **({**dev_limits(), "cache": cache_home(workspace)} if dev else {})), limit, name,
     )
 
     if why == "time":

@@ -38,6 +38,7 @@ from app.runtime.checkpoints import prune, recover_interrupted, resumable_boards
 from app.runtime.team import sweep, unfinished_copies
 from app.tools.file_tools import WORKSPACE
 from app.providers.registry import load_models
+from app.tools import browser_tools
 
 
 @asynccontextmanager
@@ -46,6 +47,9 @@ async def lifespan(app):
 
     with SessionLocal() as session:
         prepare_accounts(session)
+
+    if browser_tools.missing():
+        print("WARNING: screenshots will not work, so agents cannot look at pages. Run: python -m pip install playwright, then python -m playwright install chromium")
 
     with SessionLocal() as session:
         removed = remove_orphan_headshots(session)

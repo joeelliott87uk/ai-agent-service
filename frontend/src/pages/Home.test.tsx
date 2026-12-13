@@ -352,7 +352,7 @@ describe('images in chat', () => {
     expect(screen.getByText('You can attach up to 4 images.')).toBeInTheDocument();
   });
 
-  it('explains when the model cannot look at images', async () => {
+  it('takes images whatever the model can do itself', async () => {
     vi.mocked(api.getModels).mockResolvedValue([model(['tool_use'])]);
     const user = userEvent.setup();
     renderHome();
@@ -361,8 +361,8 @@ describe('images in chat', () => {
     await vi.waitFor(() => expect(api.getModels).toHaveBeenCalled());
     await user.upload(screen.getByTestId('file-input'), picture());
 
-    expect(await screen.findByText(/cannot look at images/)).toBeInTheDocument();
-    expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
+    expect(await screen.findByAltText('Attachment preview')).toBeInTheDocument();
+    expect(screen.queryByText(/cannot look at images/)).not.toBeInTheDocument();
   });
 
   it('opens a picture full size and closes it again', async () => {

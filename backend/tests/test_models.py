@@ -84,7 +84,7 @@ def test_models_endpoint_can_filter_by_kind(monkeypatch):
 
     response = TestClient(app).get("/models?kind=image")
 
-    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image", "capabilities": [], "reasoning": []}]
+    assert response.json() == [{"id": "fake-image", "provider": "fake", "kind": "image", "capabilities": [], "reasoning": [], "adult": False, "context": None}]
 
 
 def test_one_broken_provider_does_not_hide_the_others(monkeypatch):
@@ -160,3 +160,17 @@ def test_status_endpoint_reports_which_providers_are_up(monkeypatch):
         "broken": {"available": False, "models": 0},
         "fake": {"available": True, "models": 2},
     }
+
+
+def test_a_run_is_told_how_much_its_model_takes_when_the_list_says(monkeypatch):
+    class Sized(FlakyProvider):
+        def __init__(self, model=None):
+            pass
+
+        async def list_models(self):
+            return [ModelInfo(id="small-chat", provider="fake", kind="chat", context=8192), ModelInfo(id="any-chat", provider="fake", kind="chat")]
+
+    use_fake_providers(monkeypatch, {"fake": Sized})
+
+    assert asyncio.run(registry.get_provider("small-chat")).context == 8192
+    assert getattr(asyncio.run(registry.get_provider("any-chat")), "context", None) is None
