@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { getModels, getSwarmSettings, saveSwarmSettings } from '../api';
 import type { Model, SwarmSettings } from '../api';
 
-type NumberKey = 'spend_check_dollars' | 'max_helpers' | 'max_depth' | 'helper_budget_dollars' | 'helper_steps' | 'max_parts' | 'check_rounds' | 'builders_at_once';
+type NumberKey = 'spend_check_dollars' | 'images_without_asking' | 'max_helpers' | 'max_depth' | 'helper_budget_dollars' | 'helper_steps' | 'max_parts' | 'check_rounds' | 'builders_at_once';
 
 const NUMBERS: { key: NumberKey; label: string; min: number; max: number; step: number }[] = [
     { key: 'spend_check_dollars', label: 'Ask me each time a job has spent another (US dollars, 0 for never)', min: 0, max: 10000, step: 0.01 },
+    { key: 'images_without_asking', label: 'Images a job may make before it must ask for a number', min: 0, max: 500, step: 1 },
     { key: 'max_helpers', label: 'Helpers one job may use', min: 0, max: 20, step: 1 },
     { key: 'max_depth', label: 'How deep helpers may delegate in turn', min: 1, max: 3, step: 1 },
     { key: 'helper_budget_dollars', label: 'Most one helper or builder may spend (US dollars)', min: 0.01, max: 1000, step: 0.01 },
@@ -20,10 +21,12 @@ export default function SwarmSettingsModal({ onClose }: { onClose: () => void })
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [models, setModels] = useState<Model[]>([]);
+    const [imageModels, setImageModels] = useState<Model[]>([]);
 
     useEffect(() => {
         getSwarmSettings().then(setSettings).catch(() => setError('Could not load the settings'));
         getModels('chat').then(setModels).catch(() => {});
+        getModels('image').then(setImageModels).catch(() => {});
     }, []);
 
     useEffect(() => {
@@ -87,6 +90,16 @@ export default function SwarmSettingsModal({ onClose }: { onClose: () => void })
                                     <option value={settings.checker_model}>{settings.checker_model}</option>
                                 )}
                                 {models.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
+                            </select>
+                        </label>
+                        <label>
+                            Model that makes images
+                            <select value={settings.image_model} onChange={e => setSettings({ ...settings, image_model: e.target.value })}>
+                                <option value="">Default (gemini-nano-banana-2.1)</option>
+                                {settings.image_model && !imageModels.some(model => model.id === settings.image_model) && (
+                                    <option value={settings.image_model}>{settings.image_model}</option>
+                                )}
+                                {imageModels.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
                             </select>
                         </label>
                         {NUMBERS.map(({ key, label, min, max, step }) => (

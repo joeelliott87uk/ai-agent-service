@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { WorkList, WorkSummary, costText, plainTool } from './ActivityLine';
+import { WorkList, WorkSummary, costText, phraseFor, plainTool } from './ActivityLine';
 import type { RunCost, WorkLog } from '../api';
 
 function cost(changes: Partial<RunCost> = {}): RunCost {
@@ -81,4 +81,26 @@ describe('WorkList', () => {
   it('turns a tool name into words', () => {
     expect(plainTool('recruit_helper')).toBe('recruit helper');
   });
+});
+
+describe('what the run line says', () => {
+    const base = { steps: 0, tool: null, detail: null, seconds: 52 };
+
+    it('says thinking while the model has only just been asked', () => {
+        expect(phraseFor({ ...base, asked: 4 })).toBe('Thinking');
+    });
+
+    it('says it is the model being waited for once it has been slow to answer', () => {
+        expect(phraseFor({ ...base, asked: 52 })).toBe('Waiting for the model, which has not answered for 52s');
+    });
+
+    it('says a failed request is being tried again, why, and when', () => {
+        const waiting = { reason: 'The model provider is having problems (error 503).', attempt: 2, of: 3, retry_in: 14 };
+
+        expect(phraseFor({ ...base, waiting })).toBe('The model did not answer. Trying again in 14s (try 2 of 3): The model provider is having problems (error 503).');
+    });
+
+    it('names the tool in use', () => {
+        expect(phraseFor({ ...base, tool: 'my_new_tool' })).toBe('Using my new tool');
+    });
 });

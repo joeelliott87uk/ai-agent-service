@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.persistence.models import Agent, RunMessage, RunRecord, now
-from app.runtime.loop import SCREENSHOT_TEXT, compact, env_int
+from app.runtime import loop as agent_loop
+from app.runtime.loop import SCREENSHOT_TEXT, compact, env_int, forget_thinking, roll_over_due
 from app.runtime.types import ToolCall
 
 RESUMABLE = ("paused", "stopped")
@@ -197,13 +198,21 @@ def close_open_calls(messages):
     return len(open_calls)
 
 
+def loop_limit():
+    return agent_loop.ROLL_OVER_CHARS
+
+
 def resume_state(engine, run_id):
     """The saved messages of a run, ready to be handed back to the model, and a Checkpointer that carries on saving them."""
     messages = load_messages(engine, run_id)
     saved = len(messages)
 
     close_open_calls(messages)
-    compact(messages)  # the archive is whole, but the model is only sent the shortened form, as in a run that never stopped
+
+    if roll_over_due(messages):  # the archive is whole, so a long run is rolled over again here, as it was before it stopped
+        compact(messages, loop_limit() // 2)
+
+    forget_thinking(messages)  # a resumed run may have a changed system prompt or tool list, which the model's signed reasoning would not survive
     messages.append({"role": "user", "content": RESUMED_TEXT})
 
     return messages, Checkpointer(engine, run_id, saved=saved)

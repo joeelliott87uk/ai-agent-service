@@ -61,7 +61,8 @@ describe('AgentModal tools', () => {
     await screen.findByLabelText(/read_file/);
     await user.type(screen.getByLabelText('Name'), 'Atlas');
     await user.selectOptions(screen.getByLabelText('Gender'), 'female');
-    await user.selectOptions(screen.getByLabelText('Model'), 'big-model');
+    await user.click(screen.getByRole('button', { name: 'Model' }));
+    await user.click(screen.getByRole('option', { name: 'big-model' }));
     await user.type(screen.getByLabelText('System prompt'), 'Be precise.');
     await user.click(screen.getByRole('button', { name: 'Create agent' }));
 
@@ -96,12 +97,14 @@ describe('AgentModal model suggestion', () => {
     const hint = await screen.findByTestId('modelSuggestion');
 
     expect(hint).toHaveTextContent('Suggested: small-model. Cheapest per finished job: 4 of 5 passed.');
+    await user.click(screen.getByRole('button', { name: 'Model' }));
     expect(screen.getByRole('option', { name: 'small-model (suggested)' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
     expect(api.getSuggestion).toHaveBeenCalledWith('small');
 
     await user.click(screen.getByRole('button', { name: 'Use it' }));
 
-    expect(screen.getByLabelText('Model')).toHaveValue('small-model');
+    expect(screen.getByRole('button', { name: 'Model' })).toHaveTextContent('small-model');
     expect(screen.queryByRole('button', { name: 'Use it' })).not.toBeInTheDocument();
   });
 
@@ -119,6 +122,22 @@ describe('AgentModal model suggestion', () => {
     await user.click(await screen.findByLabelText(/Autonomous mode/));
 
     await vi.waitFor(() => expect(api.getSuggestion).toHaveBeenLastCalledWith('medium'));
+  });
+
+  it('saves the adult content setting and says when the chosen model does not allow it', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<AgentModal agent={existingAgent('big-model', ['read_file'])} models={[{ ...capable, adult: false }, limited]} onSave={onSave} onClose={vi.fn()} />);
+
+    const box = await screen.findByLabelText(/Adult content/);
+    expect(box).not.toBeChecked();
+    expect(screen.queryByText(/does not allow it/)).not.toBeInTheDocument();
+
+    await user.click(box);
+    expect(screen.getByText(/The model chosen does not allow it/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ adult: true }));
   });
 
   it('shows no suggestion when there is none, when the model is not on offer, or when the request fails', async () => {

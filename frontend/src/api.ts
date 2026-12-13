@@ -3,7 +3,7 @@ export { getJob, resumeChat } from './background';
 
 export type Gender = 'female' | 'male' | 'non-binary';
 
-export type Model = { id: string; provider: string; kind: string; capabilities: string[]; reasoning?: string[] };
+export type Model = { id: string; provider: string; kind: string; capabilities: string[]; reasoning?: string[]; adult?: boolean };
 
 export type ToolInfo = { name: string; description: string; requires: string };
 
@@ -18,6 +18,7 @@ export type Agent = {
   system_prompt: string;
   tools: string[];
   autonomous?: boolean;
+  adult?: boolean;
   reasoning?: string | null;
 };
 
@@ -76,6 +77,7 @@ export type SwarmSettings = {
   enabled: boolean; confirm: boolean; max_helpers: number; max_depth: number; helper_budget_dollars: number; helper_steps: number;
   team_enabled: boolean; max_parts: number; check_rounds: number; builders_at_once: number;
   spend_check_dollars: number; helper_own_workspace: boolean; checker_model: string;
+  images_without_asking: number; image_model: string;
 };
 
 export async function getSwarmSettings(): Promise<SwarmSettings> {
@@ -213,7 +215,7 @@ export async function deleteConversation(id: string): Promise<void> {
   if (!response.ok) throw new Error('Could not delete that chat');
 }
 
-export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean | string[] | null> };
+export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean | string[] | Record<string, string>[] | null> };
 
 export async function getApprovals(agentId: string): Promise<Approval[]> {
   const response = await fetch(`/api/agents/${agentId}/approvals`);
@@ -317,7 +319,10 @@ export function roundMoney(dollars: number): string {
   return format(amount, Number.isInteger(amount) ? 0 : 2);
 }
 
-export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; events?: WorkEvent[]; running?: boolean; workflow?: WorkflowState; team?: TeamPart[] };
+// waiting is set while a failed model request waits to be tried again; asked is how many seconds the model has had the current request
+export type Waiting = { reason: string; attempt: number; of: number; retry_in: number };
+
+export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; waiting?: Waiting; asked?: number; events?: WorkEvent[]; running?: boolean; workflow?: WorkflowState; team?: TeamPart[] };
 
 export async function getActivity(agentId: string): Promise<Activity> {
   const response = await fetch(`/api/agents/${agentId}/activity`);

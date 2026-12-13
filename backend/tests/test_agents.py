@@ -201,13 +201,31 @@ def test_the_tools_endpoint_lists_what_an_agent_can_be_given(client):
         ("read_file", "tool_use"),
         ("write_file", "tool_use"),
         ("web_fetch", "tool_use"),
-        ("web_search", "web_search"),
-        ("generate_image", "image_generation"),
+        ("web_search", "tool_use"),  # every tool is offered on every model: what a model cannot do itself is done for it
+        ("generate_image", "tool_use"),
         ("remember", "tool_use"),
         ("recall", "tool_use"),
         ("github_read", "tool_use"),
         ("github_issues", "tool_use"),
         ("open_pull_request", "tool_use"),
-        ("screenshot", "vision"),
+        ("screenshot", "tool_use"),
         ("run_command", "tool_use"),
     ]
+
+
+def test_an_agent_working_alone_is_told_how_to_deliver_and_check_its_work():
+    from app.runtime.agents import with_autonomy
+
+    own, theirs = with_autonomy("You are Mac.", True), with_autonomy("You are Mac.", True, in_their_folder=True)
+
+    for told in (own, theirs):
+        assert "{handover}" not in told
+        assert "must open correctly when its HTML file is double-clicked" in told and "relative paths" in told
+        assert "simplest structure that meets the brief" in told
+        assert "ask one clear question before you build" in told and "not a cautious preview" in told
+        assert "at desktop width, at phone width and on a wide screen (width 2560)" in told and "a script that passes is not the same as looking" in told
+        assert "delete the ones you made when you finish" in told
+
+    assert "share_file so they get a download link" in own and "share_file so they get a download link" not in theirs
+    assert "say which file to open and where it is" in theirs
+    assert with_autonomy("You are Mac.", False) == "You are Mac."

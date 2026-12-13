@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { generateHeadshot, getSuggestion, getTools, mediaUrl } from '../api';
 import type { Agent, Gender, HeadshotRequest, Model, NewAgent, Suggestion, ToolInfo } from '../api';
+import ModelPicker from './ModelPicker';
 
-const DATED = /-\d{4}-\d{2}-\d{2}$/;
 const MAX_PROMPT_TRIES = 3;
 
 type Props = {
@@ -32,6 +32,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
     const [toolList, setToolList] = useState<ToolInfo[]>([]);
     const [chosenTools, setChosenTools] = useState<string[] | null>(agent?.tools ?? null);
     const [autonomous, setAutonomous] = useState(agent?.autonomous ?? false);
+    const [adult, setAdult] = useState(agent?.adult ?? false);
 
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
@@ -67,9 +68,6 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
         setChosenTools(enabledTools.includes(name) ? enabledTools.filter(n => n !== name) : [...enabledTools, name]);
     }
 
-    const visibleModels = models.filter(m => showAll || !DATED.test(m.id) || m.id === modelId);
-    const providers = [...new Set(visibleModels.map(m => m.provider))];
-    const modelIsListed = models.some(m => m.id === modelId);
     const suggested = suggestion?.pick && models.some(m => m.id === suggestion.pick?.model) ? suggestion.pick.model : null;
     const promptTriesLeft = MAX_PROMPT_TRIES - promptTries;
 
@@ -104,6 +102,11 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
         e.preventDefault();
         if (saving || generating) return;
 
+        if (!modelId) {
+            setError('Choose a model.');
+            return;
+        }
+
         setSaving(true);
         setError('');
 
@@ -118,6 +121,7 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                 system_prompt: systemPrompt.trim(),
                 tools: chosenTools ?? undefined,
                 autonomous,
+                adult,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save agent.');
@@ -152,22 +156,10 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                             <option value="non-binary">Non-binary</option>
                         </select>
                     </label>
-                    <label>
+                    <div className="fieldRow">
                         Model
-                        <select value={modelId} onChange={e => setModelId(e.target.value)} required>
-                            <option value="">Choose a model</option>
-                            {modelId && !modelIsListed && (
-                                <option value={modelId}>{modelId} (unavailable)</option>
-                            )}
-                            {providers.map(provider => (
-                                <optgroup key={provider} label={provider}>
-                                    {visibleModels.filter(m => m.provider === provider).map(m => (
-                                        <option key={m.id} value={m.id}>{m.id}{m.id === suggested ? ' (suggested)' : ''}</option>
-                                    ))}
-                                </optgroup>
-                            ))}
-                        </select>
-                    </label>
+                        <ModelPicker models={models} value={modelId} suggested={suggested} showDated={showAll} onChange={setModelId} />
+                    </div>
                     {suggested && suggestion && (
                         <div className="headshotHint" data-testid="modelSuggestion">
                             Suggested: {suggested}{suggestion.confident ? '' : ' (early results)'}. {suggestion.basis}
@@ -202,6 +194,12 @@ export default function AgentModal({ agent, models, onSave, onClose }: Props) {
                     <label className="checkRow">
                         <input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)} />
                         Autonomous mode: works through a goal on its own, up to 100 steps or 15 minutes. Writes, commands and pull requests still ask you first.
+                    </label>
+
+                    <label className="checkRow">
+                        <input type="checkbox" checked={adult} onChange={e => setAdult(e.target.checked)} />
+                        Adult content: its notes and chats are kept apart and are never sent to a model that does not allow adult content.
+                        {adult && models.find(m => m.id === modelId)?.adult === false && ' The model chosen does not allow it, so this has no effect until the model is changed.'}
                     </label>
 
                     <div className="headshotSection">

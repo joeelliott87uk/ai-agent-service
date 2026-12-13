@@ -12,7 +12,7 @@ from app.providers import registry
 from app.providers.fake_provider import FakeProvider
 from app.runtime.agents import run_agent
 from app.runtime.types import ModelInfo, ModelReply, ToolCall
-from app.runtime.workflows import MAX_NUDGES, REOPEN_TOOL, TOOL_NAME, WorkflowRun, snapshot
+from app.runtime.workflows import MAX_NUDGES, PROPOSE_TOOL, REOPEN_TOOL, TOOL_NAME, WorkflowRun, checked, proposal_tool, snapshot
 from main import app
 
 PLAN = {"name": "Plan", "instructions": "Write the plan to plan.md.", "gate": "none", "command": None}
@@ -566,3 +566,208 @@ def test_reopening_a_phase_never_needs_the_users_approval_itself():
     run = flow(phase=1)
 
     assert not next(tool for tool in run.tools() if tool.name == REOPEN_TOOL).needs_approval
+
+
+# A workflow the agent proposes itself.
+
+PROPOSED = {
+    "name": "Build the site", "scope": "Only files in this project.", "max_changed_lines": 0, "assumptions": [],
+    "phases": [
+        {"name": "Plan", "instructions": "Write the site plan.", "gate": "approval", "command": ""},
+        {"name": "Build", "instructions": "Build the pages.", "gate": "none", "command": ""},
+    ],
+}
+
+
+def propose(call_id="p", **changes):
+    return ModelReply(tool_calls=[ToolCall(id=call_id, name=PROPOSE_TOOL, arguments={**PROPOSED, **changes})])
+
+
+def job(provider, answer=True, **options):
+    """A job given no workflow, whose agent may propose one. Returns (result, what was asked, the workflow adopted or None)."""
+    asked, adopted = [], []
+
+    async def approve(tool, arguments):
+        asked.append(tool)
+
+        return answer
+
+    def adopt(definition):
+        adopted.append(WorkflowRun(definition, 0, None, None))
+
+        return adopted[-1]
+
+    result = asyncio.run(run_agent("Build Greg's site.", provider=provider, system="Be precise.", allowed_tools=["web_fetch"], approve=approve, adopt=adopt, **options))
+
+    return result, asked, adopted[0] if adopted else None
+
+
+def test_a_job_with_no_workflow_is_offered_the_way_to_propose_one():
+    provider = FakeProvider([say("Done.")])
+    job(provider)
+
+    assert provider.tool_names[0] == ["web_fetch", PROPOSE_TOOL]  # and nothing to complete a phase with, since there are none yet
+    assert "workflow" not in (provider.systems[0] or "")
+
+
+def test_a_proposal_always_goes_to_the_user():
+    assert proposal_tool(lambda definition: None).needs_approval is True
+
+
+def test_an_approved_proposal_is_followed_like_any_workflow():
+    provider = FakeProvider([propose(), done("Plan", "1"), done("Build", "2"), say("Site built.")])
+
+    result, asked, workflow = job(provider)
+
+    assert asked == [PROPOSE_TOOL, TOOL_NAME]  # the proposal itself, then the approval gate it set after Plan
+    assert result.text == "Site built." and workflow.finished and workflow.name == "Build the site"
+    assert result.steps[0]["result"].startswith('Approved. This job now follows the workflow "Build the site": Plan > Build.')
+    assert "1 of 2: Plan]\nWrite the site plan." in result.steps[0]["result"]  # it is handed its first phase at once
+    assert provider.tool_names[1] == ["web_fetch", TOOL_NAME, REOPEN_TOOL]  # from the very next step it can only go forward through the phases
+    assert "Only files in this project." in provider.systems[1] and provider.systems[0] == "Be precise."
+
+
+def test_once_adopted_the_agent_cannot_finish_before_the_phases_are_done():
+    provider = FakeProvider([propose(), done("Plan", "1"), say("All finished!"), done("Build", "2"), say("Site built.")])
+
+    result, _, workflow = job(provider)
+    nudge = next(m["content"] for m in provider.calls[-1] if m["role"] == "user" and "The workflow is not finished" in m["content"])
+
+    assert nudge.startswith("The workflow is not finished. You are in phase 2 of 2, Build.") and workflow.finished and result.text == "Site built."
+
+
+def test_a_proposal_the_user_turns_down_changes_nothing():
+    provider = FakeProvider([propose(), say("I will just build it, then.")])
+
+    result, asked, workflow = job(provider, answer=False)
+
+    assert asked == [PROPOSE_TOOL] and workflow is None and result.text == "I will just build it, then."
+    assert provider.tool_names[1] == ["web_fetch", PROPOSE_TOOL]  # no workflow in force, and it may propose another
+
+
+@pytest.mark.parametrize("changes, why", [
+    ({"name": " "}, "the workflow needs a name"),
+    ({"phases": []}, "a workflow has between 1 and 20 phases"),
+    ({"phases": [{"name": "Plan", "instructions": "", "gate": "none", "command": ""}]}, "phase 1 needs a name and instructions"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "vote", "command": ""}]}, "the gate of phase 1 must be one of: none, approval, command"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "command", "command": ""}]}, "phase 1 has a command gate but no command to run"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "none", "command": ""}, {"name": "plan", "instructions": "y", "gate": "none", "command": ""}]}, "every phase needs a different name"),
+    ({"max_changed_lines": 100_001}, "the change limit must be between 1 and 100000 lines, or 0 for none"),
+])
+def test_a_proposal_that_does_not_make_a_workflow_is_sent_back(changes, why):
+    arguments = {**PROPOSED, **changes}
+
+    assert checked(arguments["name"], arguments["scope"], arguments["phases"], arguments["max_changed_lines"]) == (None, why)
+
+    provider = FakeProvider([propose(**changes), say("Oh.")])
+    result, _, workflow = job(provider)
+
+    assert workflow is None and result.steps[0]["result"].startswith("Error:")  # sent back with the reason, and nothing comes into force
+
+
+def test_a_proposal_is_tidied_into_the_shape_a_run_keeps():
+    workflow, problem = checked(" Ship ", "", [{"name": " Test ", "instructions": " Run them. ", "gate": "COMMAND", "command": " pytest "}, {"name": "Tell", "instructions": "Report.", "gate": "none", "command": "ignored"}], 300)
+
+    assert problem is None and workflow == {
+        "name": "Ship", "scope": None, "max_changed_lines": 300,
+        "phases": [{"name": "Test", "instructions": "Run them.", "gate": "command", "command": "pytest"}, {"name": "Tell", "instructions": "Report.", "gate": "none", "command": None}],
+    }
+
+
+def test_a_job_that_was_given_a_workflow_cannot_propose_another():
+    provider = FakeProvider([say("Thinking.")] * (1 + MAX_NUDGES))
+
+    asyncio.run(run_agent("Ship it.", provider=provider, allowed_tools=["web_fetch"], workflow=flow(), adopt=lambda definition: None))
+
+    assert PROPOSE_TOOL not in provider.tool_names[0]
+
+
+def test_helpers_and_builders_work_inside_a_workflow_adopted_part_way_through():
+    class Crew:
+        workflow = None
+        may_recruit = may_assign = False
+
+    swarm, team = Crew(), Crew()
+    provider = FakeProvider([propose(), done("Plan", "1"), done("Build", "2"), say("Built.")])
+
+    _, _, workflow = job(provider, swarm=swarm, team=team)
+
+    assert swarm.workflow is workflow and team.workflow is workflow
+
+
+def test_in_a_chat_an_approved_proposal_is_saved_with_the_run(provider, session, monkeypatch):
+    from app.api import chat as chat_api
+
+    async def yes(agent_id, tool, arguments):
+        return True
+
+    monkeypatch.setattr(chat_api.approvals, "ask", yes)
+    agent = save_agent(session)
+    agent.autonomous = True
+    session.commit()
+    provider.replies = [propose(), done("Plan", "1"), say("Stopping for today.")] + [say("Stopping.")] * MAX_NUDGES
+
+    reply = TestClient(app).post("/chat", json={"message": "Build Greg's site.", "agent_id": str(agent.id)}).json()
+
+    assert reply["workflow"] == {"name": "Build the site", "phase": 1, "phases": 2, "finished": False, "current": "Build", "names": ["Plan", "Build"], "max_changed_lines": None}
+
+    session.expire_all()
+    record = session.get(RunRecord, uuid.UUID(reply["run"]["id"]))
+
+    assert record.phase == 1 and record.workflow["scope"] == "Only files in this project." and [p["gate"] for p in record.workflow["phases"]] == ["approval", "none"]
+    assert PROPOSE_TOOL in provider.tool_names[0] and "call propose_workflow before you build anything" in provider.systems[0]
+
+
+def test_only_an_agent_trusted_with_long_jobs_is_offered_it_in_a_chat(provider, session):
+    agent = save_agent(session)
+    provider.replies = [say("Hello.")]
+
+    TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
+
+    assert PROPOSE_TOOL not in provider.tool_names[0]
+
+
+def test_a_proposal_carries_what_the_agent_is_assuming_for_the_user_to_read():
+    asked = []
+
+    async def approve(tool, arguments):
+        asked.append(arguments)
+
+        return True
+
+    provider = FakeProvider([propose(assumptions=["Greg is a real client, so the site is a draft for his review."]), done("Plan", "1"), done("Build", "2"), say("Built.")])
+    asyncio.run(run_agent("Build the site.", provider=provider, approve=approve, adopt=lambda workflow: WorkflowRun(workflow)))
+    tool = proposal_tool(lambda workflow: None)
+
+    assert asked[0]["assumptions"] == ["Greg is a real client, so the site is a draft for his review."]
+    assert "assumptions" in tool.parameters["required"] and "change the whole result" in tool.parameters["properties"]["assumptions"]["description"]
+
+
+def test_a_phase_waiting_for_approval_shows_the_files_made_since_the_last_one(provider, session, monkeypatch):
+    from app.api import chat as chat_api
+
+    asked = []
+
+    async def yes(agent_id, tool, arguments):
+        asked.append((tool, dict(arguments)))
+
+        return True
+
+    def write(call_id, path):
+        return ModelReply(tool_calls=[ToolCall(id=call_id, name="write_file", arguments={"path": path, "content": f"{path}\n", "overwrite": False})])
+
+    monkeypatch.setattr(chat_api.approvals, "ask", yes)
+    agent = save_agent(session)
+    agent.autonomous, agent.tools = True, ["read_file", "write_file"]
+    session.commit()
+    both_gated = propose(phases=[
+        {"name": "Plan", "instructions": "Write the plan.", "gate": "approval", "command": ""},
+        {"name": "Build", "instructions": "Build the page.", "gate": "approval", "command": ""},
+    ])
+    provider.replies = [both_gated, write("w1", "PLAN.md"), write("w2", "art/greg.txt"), done("Plan", "1"), write("w3", "index.html"), done("Build", "2"), say("Built.")]
+
+    TestClient(app).post("/chat", json={"message": "Build Greg's site.", "agent_id": str(agent.id)})
+    phases = [arguments for tool, arguments in asked if tool == TOOL_NAME]
+
+    assert [sorted(arguments["made"]) for arguments in phases] == [["PLAN.md", "art/greg.txt"], ["index.html"]]
+    assert phases[0]["summary"] == "Plan is done."  # what the agent said is still there beside the files

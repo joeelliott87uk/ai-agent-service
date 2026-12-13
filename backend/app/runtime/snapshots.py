@@ -16,6 +16,7 @@ LEFT_OUT = [".git/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".cache
 MAX_FILE_BYTES = 50_000_000  # a bigger file is left out of snapshots, so one huge download cannot fill the disk
 GIT_SECONDS = 120
 GC_EVERY = 25  # snapshots between tidy-ups of the store
+MAX_LISTED_FILES = 60  # the most files an approval card lists for one phase
 LISTED = 20
 SUBJECT = re.compile(r"^seq=(\d+|-) \| (.*)$")
 
@@ -234,6 +235,48 @@ class Snapshots:
         except Exception:
             LOG.exception("Could not save a workspace snapshot")
             return None
+
+    def tree(self):
+        """The workspace as it is at this moment, as a name that changed_files can measure from. None when it cannot be taken."""
+        try:
+            if not self.available():
+                return None
+
+            self.ensure()
+            self.keep_out()
+            self.git("add", "-A", "--ignore-errors", check=False)
+
+            return self.text("write-tree")
+        except Exception:
+            LOG.exception("Could not read the state of a workspace")
+            return None
+
+    def changed_files(self, since=None, limit=MAX_LISTED_FILES):
+        """The files this run has made or changed, for showing the user what a phase produced. Counted from since (a name from
+        tree) or, without one, from before the run's first change. Deleted files and the bulky folders snapshots leave out are not listed."""
+        try:
+            if not self.available():
+                return []
+
+            if since is None:
+                own = self.numbers()
+
+                if not own:
+                    return []
+
+                since = own[0]["commit"]
+
+            now = self.tree()
+
+            if now is None:
+                return []
+
+            names = self.text("diff", "--name-only", "--diff-filter=AM", "-z", since, now).split("\0")
+
+            return [name for name in names if name][:limit]
+        except Exception:
+            LOG.exception("Could not list what a run has changed")
+            return []
 
     def changed_lines(self):
         """How many lines this run has added and removed so far, counted against the workspace as it was before the run's

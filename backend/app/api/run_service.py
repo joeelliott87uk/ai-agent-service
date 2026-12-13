@@ -70,6 +70,11 @@ def workflow_run(session, request, run_id, workspace, changed_lines=None):
             record.phase = 0
             own.commit()
 
+    return saved_workflow(engine, run_id, workspace, changed_lines)
+
+
+def saved_workflow(engine, run_id, workspace, changed_lines=None):
+    """The workflow saved with a run, in the phase it has reached, or None when it has none."""
     with Session(engine) as own:
         record = own.get(RunRecord, run_id)
         copy, phase = (record.workflow, record.phase) if record is not None else (None, 0)
@@ -86,6 +91,20 @@ def workflow_run(session, request, run_id, workspace, changed_lines=None):
                 own.commit()
 
     return WorkflowRun(copy, phase, save, workspace, changed_lines=changed_lines)
+
+
+def adopt_workflow(session, run_id, definition, workspace, changed_lines=None):
+    """Puts a workflow an agent proposed, and the user approved, in force for a run. It is saved with the run exactly like
+    one the user chose, so a resumed run carries on in it."""
+    engine = session.get_bind()
+
+    with Session(engine) as own:
+        record = own.get(RunRecord, run_id)
+        record.workflow = definition
+        record.phase = 0
+        own.commit()
+
+    return saved_workflow(engine, run_id, workspace, changed_lines)
 
 
 def team_board(session, run_id):
@@ -124,6 +143,26 @@ def team_notes(session, run_id):
                 own.commit()
 
     return notes, save
+
+
+def image_count(session, run_id, free):
+    """How many images a run may make and has made, and the function that saves that as it changes. A new run starts with
+    the number the owner lets a job make without asking."""
+    engine = session.get_bind()
+
+    with Session(engine) as own:
+        record = own.get(RunRecord, run_id)
+        state = dict(record.images) if record is not None and record.images else {"allowed": int(free), "used": 0}
+
+    def save(state):
+        with Session(engine) as own:
+            saved = own.get(RunRecord, run_id)
+
+            if saved is not None:
+                saved.images = state
+                own.commit()
+
+    return state, save
 
 
 def finish_run(session, run_id, conversation_id, result):

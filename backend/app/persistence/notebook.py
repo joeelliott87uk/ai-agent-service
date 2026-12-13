@@ -52,20 +52,29 @@ def snippet(text, terms):
 
 
 class Notebook:
-    """One agent's notes, and a keyword search over them and its past chats."""
+    """One agent's notes, and a keyword search over them and its past chats.
 
-    def __init__(self, session, agent_id):
+    Notes and chats made with adult content allowed are marked. A notebook opened without it, which is every run on a
+    model that does not allow adult content, never shows them, never searches them and never sends them anywhere. They
+    are not deleted: they are there again when the agent is back on a model that allows it."""
+
+    def __init__(self, session, agent_id, adult=False):
         self.session = session
         self.agent_id = agent_id
+        self.adult = bool(adult)
 
-    def list(self):
-        return list(self.session.scalars(
-            select(Note).where(Note.agent_id == self.agent_id).order_by(Note.id.desc())
-        ))
+    def list(self, everything=False):
+        """The notes this run may see, newest first. The owner's own list of an agent's notes asks for everything."""
+        found = select(Note).where(Note.agent_id == self.agent_id)
+
+        if not (everything or self.adult):
+            found = found.where(Note.adult.is_(False))
+
+        return list(self.session.scalars(found.order_by(Note.id.desc())))
 
     def add(self, text, source):
         text = clean(text)
-        same = next((note for note in self.list() if note.text.lower() == text.lower()), None)
+        same = next((note for note in self.list(everything=True) if note.text.lower() == text.lower() and (self.adult or not note.adult)), None)
 
         if same:
             return same, False
@@ -75,7 +84,7 @@ class Notebook:
         if count >= MAX_NOTES:
             raise NotebookFull(f"The notebook is full ({MAX_NOTES} notes). Ask the user to delete some.")
 
-        note = Note(agent_id=self.agent_id, text=text, source=source)
+        note = Note(agent_id=self.agent_id, text=text, source=source, adult=self.adult)
         self.session.add(note)
         self.session.commit()
 
@@ -113,8 +122,9 @@ class Notebook:
 
         hits = []
 
+        safe = () if self.adult else (Note.adult.is_(False),)
         notes = self.session.scalars(
-            select(Note).where(Note.agent_id == self.agent_id, matches(Note.text)).order_by(Note.id.desc()).limit(20)
+            select(Note).where(Note.agent_id == self.agent_id, matches(Note.text), *safe).order_by(Note.id.desc()).limit(20)
         )
         for position, note in enumerate(notes):
             hits.append((-score(note.text), 0, position, f"note: {note.text}"))
@@ -122,7 +132,7 @@ class Notebook:
         rows = self.session.execute(
             select(Message.role, Message.content, Conversation.updated_at)
             .join(Conversation, Conversation.id == Message.conversation_id)
-            .where(Conversation.agent_id == self.agent_id, matches(Message.content))
+            .where(Conversation.agent_id == self.agent_id, matches(Message.content), *(() if self.adult else (Conversation.adult.is_(False),)))
             .order_by(Message.id.desc())
             .limit(SCAN_MESSAGES)
         )

@@ -1595,6 +1595,124 @@
     overflow-wrap: anywhere;
 }
 
+.approvalPhases{
+    margin: 0.875rem 0 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: phase;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.approvalPhases li{
+    counter-increment: phase;
+    position: relative;
+    padding: 0.625rem 0.75rem 0.625rem 2.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.625rem;
+    background: #fafafa;
+}
+
+.approvalPhases li::before{
+    content: counter(phase);
+    position: absolute;
+    left: 0.75rem;
+    top: 0.625rem;
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 999px;
+    background: #111111;
+    color: #ffffff;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    text-align: center;
+}
+
+.approvalPhaseName{
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.approvalPhaseText{
+    margin-top: 0.125rem;
+    font-size: 0.85rem;
+    color: #444444;
+    overflow-wrap: anywhere;
+}
+
+.approvalPhaseGate{
+    margin-top: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.approvalPhaseGate code{
+    font-weight: 400;
+}
+
+.approvalAssumptions{
+    margin-top: 0.875rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid #f0c36d;
+    border-radius: 0.625rem;
+    background: #fff8e6;
+    font-size: 0.85rem;
+}
+
+.approvalAssumptionsTitle{
+    font-weight: 600;
+}
+
+.approvalAssumptions ul{
+    margin: 0.375rem 0 0;
+    padding-left: 1.125rem;
+}
+
+.approvalMade{
+    margin-top: 0.875rem;
+}
+
+.approvalPictures{
+    margin-top: 0.375rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+    gap: 0.5rem;
+}
+
+.approvalPictures a{
+    display: block;
+    color: inherit;
+    text-decoration: none;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+
+.approvalPictures img{
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 2;
+    object-fit: cover;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    background: #fafafa;
+    margin-bottom: 0.25rem;
+}
+
+.approvalFiles{
+    margin: 0.375rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.approvalFiles li + li{
+    margin-top: 0.125rem;
+}
+
 .approvalWarning{
     margin-top: 0.875rem;
     font-size: 0.85rem;
@@ -1840,10 +1958,11 @@
     align-self: flex-start;
     gap: 0.625rem;
     width: fit-content;
+    max-width: calc(100% - 3rem);
     margin: -1rem 0 0 3rem;
     padding: 0.25rem 0.25rem 0.25rem 0.875rem;
     border: 1px solid #e8e8e8;
-    border-radius: 999px;
+    border-radius: 1rem;
     background: #ffffff;
     font-size: 0.8125rem;
     color: #555555;
@@ -2443,4 +2562,116 @@
 .authCard .primaryButton{
     justify-content: center;
     margin-top: 0.25rem;
+}
+
+
+/* Model search: the picker opens a list with a search box, since a provider can list hundreds of models */
+
+.modelSearch{
+    position: relative;
+    display: inline-block;
+    min-width: 0;
+}
+
+.modelSearch .modelPicker{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.modelMenu{
+    position: absolute;
+    left: 0;
+    z-index: 30;
+    width: 22rem;
+    max-width: 80vw;
+    padding: 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    background: #ffffff;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.12);
+}
+
+.modelMenu.down{
+    top: calc(100% + 0.25rem);
+}
+
+.modelMenu.up{
+    bottom: calc(100% + 0.25rem);
+}
+
+.modelMenu input{
+    width: 100%;
+    height: 2rem;
+    padding: 0 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.8125rem;
+}
+
+.modelMenu input:focus-visible{
+    outline: none;
+    border-color: #111111;
+}
+
+.modelMenu ul{
+    max-height: 18rem;
+    margin: 0.375rem 0 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.modelGroup{
+    padding: 0.375rem 0.5rem 0.125rem;
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #999999;
+}
+
+.modelOption button{
+    display: block;
+    width: 100%;
+    padding: 0.3125rem 0.5rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    font: inherit;
+    font-size: 0.8125rem;
+    color: #333333;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.modelOption button.active{
+    background: #f2f2f2;
+}
+
+.modelOption button[aria-selected="true"]{
+    font-weight: 600;
+    color: #111111;
+}
+
+.modelNote{
+    padding: 0.375rem 0.5rem;
+    font-size: 0.75rem;
+    color: #888888;
+}
+
+.agentForm .fieldRow{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.85rem;
+    font-weight: 500;
+}
+
+.agentForm .fieldRow .modelSearch,
+.agentForm .fieldRow .modelPicker{
+    width: 100%;
+    max-width: none;
 }

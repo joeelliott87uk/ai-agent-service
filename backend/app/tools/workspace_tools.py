@@ -309,7 +309,9 @@ def run_command_tool(workspace, ask):
             "Run a shell command in a Linux sandbox with Python, Node and git. Your workspace is the working directory and it persists between commands, "
             "so you can clone a repo, install packages, build and run tests there. Nothing outside the workspace is touched. "
             "There is no internet unless network is true (needed for git clone, npm install, pip install). "
-            "Use a Python virtual environment (python3 -m venv .venv) for pip packages. Downloaded packages are cached in your workspace, so reinstalling is quick. The shell is sh, not bash: use '. .venv/bin/activate' (not source) or call .venv/bin/python directly. Big installs and test runs need a larger timeout_seconds. "
+            "Use a Python virtual environment (python3 -m venv .venv) for pip packages. Downloaded packages are cached, so reinstalling is quick. The shell is sh, not bash: use '. .venv/bin/activate' (not source) or call .venv/bin/python directly. Big installs and test runs need a larger timeout_seconds. "
+            "Every command runs in a fresh sandbox: only the files in your workspace carry over. /tmp is empty again each time and nothing keeps running in the background, so keep scripts in your workspace and use start_server for a server. "
+            f"A command can be at most {sandbox_tools.MAX_COMMAND_CHARS} characters. Create and change files with write_file and edit_file, not by pasting their contents into a command: it is shorter, it cannot hit that limit, and the user sees which file changed. "
             f"The command stops after timeout_seconds (0 for {sandbox_tools.DEV_DEFAULT_SECONDS}, at most {sandbox_tools.dev_max_seconds()})."
         ),
         parameters={

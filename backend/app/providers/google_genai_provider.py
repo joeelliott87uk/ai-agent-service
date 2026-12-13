@@ -19,7 +19,15 @@ KINDS = [
     ("nano-banana", "image"),
     ("deep-research", "other"),
     ("antigravity", "other"),
+    ("tts", "speech"),
+    ("audio", "audio"),
+    ("live", "other"),
 ]
+
+
+# Families that answer questions but do not run an agent's tools. Every other model that generates content is a chat
+# model, so a family released tomorrow is offered the day it appears, with every ability.
+NOT_AGENTS = ("gemma",)
 
 
 def classify(model_id, actions):
@@ -33,10 +41,7 @@ def classify(model_id, actions):
         if word in model_id:
             return kind
 
-    if model_id.startswith("gemini-"):
-        return "chat"
-
-    return "other"
+    return "other" if model_id.startswith(NOT_AGENTS) else "chat"
 
 
 def clean_schema(schema):
@@ -104,7 +109,7 @@ def to_gemini_input(messages):
 def provider_capabilities(model_id):
     capabilities = {IMAGE_GENERATION}
 
-    if model_id.startswith("gemini-"):
+    if not model_id.startswith(NOT_AGENTS):
         capabilities.update({VISION, WEB_SEARCH})
 
     return frozenset(capabilities)
@@ -163,6 +168,18 @@ def usage_of(interaction):
     return found if any(found.values()) else None
 
 
+def shaped(shape):
+    """The request setting that asks for a picture of given proportions, or None when no shape was asked for or this version of the library has no such setting."""
+    if not shape or not hasattr(types, "ImageConfig"):
+        return None
+
+    return types.GenerateContentConfig(image_config=types.ImageConfig(aspect_ratio=shape))
+
+
+def whole(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
 class GoogleProvider:
     capabilities = frozenset({IMAGE_GENERATION})
 
@@ -215,6 +232,7 @@ class GoogleProvider:
                 kind=kind,
                 capabilities=capabilities_for(kind, provider_capabilities(model_id)),
                 reasoning=thinking_levels(model_id, kind),
+                context=whole(getattr(model, "input_token_limit", None)),
             ))
 
         return models
@@ -225,6 +243,25 @@ class GoogleProvider:
             contents=[prompt],
         )
         pricing.charge("image", IMAGE_MODEL, response)
+
+        return first_image(response)
+
+    async def make_image(self, prompt, references=(), model=None, shape=None):
+        """An image from a description, kept consistent with any reference pictures given as (bytes, mime type).
+        shape is the proportions wanted, such as 16:9. A model that does not take a shape still makes the picture, in its own."""
+        model = model or IMAGE_MODEL
+        parts = [types.Part.from_bytes(data=data, mime_type=mime) for data, mime in references]
+        config = shaped(shape)
+
+        try:
+            response = await self.client.aio.models.generate_content(model=model, contents=[*parts, prompt], **({"config": config} if config else {}))
+        except Exception as error:
+            if config is None or not any(word in str(error).lower() for word in ("aspect", "image_config", "imageconfig")):
+                raise
+
+            response = await self.client.aio.models.generate_content(model=model, contents=[*parts, prompt])
+
+        pricing.charge("image", model, response)
 
         return first_image(response)
 

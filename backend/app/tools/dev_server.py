@@ -87,7 +87,7 @@ async def start(workspace, command, port, runner=sandbox_tools.run_docker, probe
 
     # timeout ends the server by itself, so a forgotten one never runs forever
     wrapped = f"exec timeout {LIFETIME_SECONDS} sh -c {shlex.quote(command)}"
-    code, output, _ = await docker(sandbox_tools.sandbox_args(wrapped, True, workspace, name, image, publish=port, cache=True, **sandbox_tools.dev_limits()), 60, runner)
+    code, output, _ = await docker(sandbox_tools.sandbox_args(wrapped, True, workspace, name, image, publish=port, cache=sandbox_tools.cache_home(workspace), **sandbox_tools.dev_limits()), 60, runner)
 
     if code != 0:
         raise RuntimeError(f"Docker could not start the server: {sandbox_tools.shorten(output)[:500]}")
@@ -137,15 +137,15 @@ async def logs(workspace, lines=LOG_LINES, runner=sandbox_tools.run_docker):
     return f"The server is {state}. Latest output:\n{await tail(server.name, min(max(int(lines or LOG_LINES), 1), 500), runner)}"
 
 
-async def look(workspace, path, full_page, shoot=browser_tools.capture):
+async def look(workspace, path, full_page, shoot=browser_tools.capture, width=0):
     server = current(workspace)
     # Whatever is given becomes a path on the agent's own server: the host is always fixed
     path = "/" + (path or "").strip().lstrip("/")
 
-    async def capture(url, whole):
-        return await shoot(url, whole, local_port=server.host_port)
+    async def capture(url, whole, width=None):
+        return await shoot(url, whole, local_port=server.host_port, **({"width": width} if width else {}))
 
-    return await browser_tools.screenshot(f"http://127.0.0.1:{server.host_port}{path}", full_page, shoot=capture)
+    return await browser_tools.screenshot(f"http://127.0.0.1:{server.host_port}{path}", full_page, shoot=capture, width=width)
 
 
 def start_server_tool(workspace):
@@ -206,19 +206,21 @@ def screenshot_app_tool(workspace):
     return Tool(
         name="screenshot_app",
         description=(
-            "Look at a page of the server you started with start_server, as a screenshot. Use it to check your UI actually looks right after you build or change it. "
-            "It can only open your own running server, not other sites."
+            "Look at a page of the server you started with start_server, as a screenshot. Use it to check your UI actually looks right after you build or change it: "
+            "look at every page at desktop width and again at phone width before you call the work done. For a site of plain files, serve the folder first "
+            "(start_server with: python3 -m http.server 8000 --bind 0.0.0.0 --directory <folder>). It can only open your own running server, not other sites."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "The page on your server, for example / or /settings."},
                 "full_page": {"type": "boolean", "description": "True for the whole page (up to a limit), false for just the top."},
+                "width": {"type": "integer", "description": browser_tools.WIDTH_HELP},
             },
-            "required": ["path", "full_page"],
+            "required": ["path", "full_page", "width"],
             "additionalProperties": False,
         },
-        function=lambda path, full_page: look(workspace, path, full_page),
+        function=lambda path, full_page, width=0: look(workspace, path, full_page, width=width),
         timeout=browser_tools.TOOL_TIMEOUT_SECONDS,
         permission="screenshot",
     )

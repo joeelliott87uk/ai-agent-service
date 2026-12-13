@@ -21,6 +21,10 @@ def status_of(error):
     if status is None:
         status = getattr(getattr(error, "response", None), "status_code", None)
 
+    if status is None:  # some libraries carry the HTTP status as a number called code, with no response attached
+        code = getattr(error, "code", None)
+        status = code if isinstance(code, int) and not isinstance(code, bool) and 400 <= code <= 599 else None
+
     return status if isinstance(status, int) else None
 
 

@@ -1,13 +1,16 @@
+import logging
 import os
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, BadRequestError
 from dotenv import load_dotenv
 
 from app.runtime import pricing, reasoning
 from app.runtime.capabilities import VISION, WEB_SEARCH, capabilities_for
-from app.runtime.types import ModelInfo, ModelReply, ToolCall
+from app.runtime.types import STALE, ModelInfo, ModelReply, ToolCall, forget_thinking
 
 load_dotenv()
+
+LOG = logging.getLogger("uvicorn.error")
 
 MODEL = "claude-haiku-5-5"
 SEARCH_TOOL = "web_search_20250305"
@@ -77,13 +80,17 @@ def to_claude_tools(tools):
     return [{"name": tool.name, "description": tool.description, "input_schema": tool.parameters} for tool in tools]
 
 
-def kept_blocks(raw):
-    """The model's own reply blocks, thinking included, as they must be sent back. Claude checks the signature on its thinking
-    and refuses a conversation where it was changed or dropped between a tool call and its result, so these are kept exactly."""
+def kept_blocks(raw, thinking=True):
+    """The model's own reply blocks, thinking included, as they must be sent back. Claude signs its thinking against everything
+    that came before it, so a thinking block is sent back exactly as it was, or not at all: a reply whose earlier
+    conversation has since been changed is sent without its thinking, because Claude would refuse the whole request."""
     blocks = []
 
     for block in raw or []:
         kind = block.get("type")
+
+        if kind in ("thinking", "redacted_thinking") and not thinking:
+            continue
 
         if kind == "thinking" and block.get("signature"):
             blocks.append({"type": "thinking", "thinking": block.get("thinking") or "", "signature": block["signature"]})
@@ -97,7 +104,7 @@ def kept_blocks(raw):
     return blocks
 
 
-def to_claude_messages(messages):
+def to_claude_messages(messages, thinking=True):
     """The conversation in Claude's shape. Results of tool calls go in a user turn, ahead of anything else in it, and
     turns of the same speaker are joined. The last block is marked so the provider's cache covers the whole conversation so far."""
     turns = []
@@ -125,7 +132,7 @@ def to_claude_messages(messages):
 
             add("user", blocks)
         elif role == "assistant":
-            blocks = kept_blocks(message.get("raw"))
+            blocks = kept_blocks(message.get("raw"), thinking and not message.get(STALE))
 
             if not blocks:
                 blocks = [{"type": "text", "text": message["content"]}] if message.get("content") else []
@@ -200,15 +207,17 @@ class AnthropicProvider:
 
         max_tokens = max_output_tokens(self.model)
 
-        # Streamed, because a long reply with thinking can take minutes and a plain request is refused for that. Only the finished reply is used
-        async with self.client.messages.stream(
-            model=self.model,
-            max_tokens=max_tokens,
-            messages=to_claude_messages(messages),
-            **thinking_options(self.model, max_tokens),
-            **options,
-        ) as stream:
-            response = await stream.get_final_message()
+        try:
+            response = await self.ask(messages, max_tokens, options)
+        except BadRequestError as error:
+            if "thinking" not in str(error) or "signature" not in str(error):
+                raise
+
+            # Claude refused its own earlier reasoning because something before it has changed. The conversation is sent once
+            # more without any earlier reasoning, and stays that way, so one changed message never ends a job
+            LOG.warning("Claude refused earlier thinking, so the conversation was sent again without it: %s", str(error)[:200])
+            forget_thinking(messages)
+            response = await self.ask(messages, max_tokens, options)
 
         raw = [block.model_dump(mode="json", exclude_none=True) for block in response.content]
         text = "".join(block.text for block in response.content if block.type == "text")
@@ -226,6 +235,17 @@ class AnthropicProvider:
             text = "The model declined to continue with this request."
 
         return ModelReply(message=text or None, tool_calls=calls, raw=raw, usage=usage_of(response))
+
+    async def ask(self, messages, max_tokens, options):
+        # Streamed, because a long reply with thinking can take minutes and a plain request is refused for that. Only the finished reply is used
+        async with self.client.messages.stream(
+            model=self.model,
+            max_tokens=max_tokens,
+            messages=to_claude_messages(messages),
+            **thinking_options(self.model, max_tokens),
+            **options,
+        ) as stream:
+            return await stream.get_final_message()
 
     async def search(self, query):
         response = await self.client.messages.create(

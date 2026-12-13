@@ -129,3 +129,13 @@ def test_search_uses_the_native_web_search_tool_and_returns_the_cited_sources(mo
     assert SearchClient.sent["input"] == "weather in London"
     assert text == "It is sunny."
     assert sources == [("Example", "https://example.com/a")]
+
+def test_a_model_family_that_does_not_exist_yet_is_a_chat_model_with_every_ability():
+    from app.providers.openai_provider import classify, reasoning_levels
+
+    for future in ("gpt-7-nova", "gpt-12", "o9-mini", "chatgpt-next"):
+        assert classify(future) == "chat" and provider_capabilities(future) == {IMAGE_GENERATION, VISION, WEB_SEARCH}
+
+    assert reasoning_levels("gpt-7-nova") == ("low", "medium", "high") and reasoning_levels("gpt-4o") == () and reasoning_levels("chatgpt-next") == ()
+    assert provider_capabilities("gpt-4") == {IMAGE_GENERATION} and provider_capabilities("gpt-4o") == {IMAGE_GENERATION, VISION, WEB_SEARCH}  # only the old ones lack anything
+    assert classify("text-embedding-9") == "embedding" and classify("gpt-image-9") == "image" and classify("davinci-002") == "other"

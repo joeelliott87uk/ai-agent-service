@@ -87,6 +87,8 @@ class Run:
         self.tool = None
         self.detail = None
         self.stop = asyncio.Event()
+        self.waiting = None  # why the run is waiting to try the model again, while it is
+        self.asked = None  # when the model was last asked, so the page can say how long it has taken to answer
         self.events = []
         self.open = []  # the calls running right now, each with when it started
         self.workflow = None  # the workflow this run follows, when it follows one
@@ -98,6 +100,17 @@ class Run:
 
     def record(self, event):
         kind = event["kind"]
+        self.waiting = None
+        self.asked = None
+
+        if kind == "waiting":
+            self.waiting = {"reason": event.get("text") or "", "attempt": event.get("attempt"), "of": event.get("of"), "until": time.monotonic() + (event.get("seconds") or 0)}
+            self.add({"kind": "say", "text": shorten(f"The model did not answer: {self.waiting['reason']} Trying again in {event.get('seconds')} seconds (try {event.get('attempt')} of {event.get('of')}).", SAY_CHARS)})
+
+            return
+
+        if kind == "model":
+            self.asked = time.monotonic()
 
         if kind == "say":
             text = shorten(event.get("text") or "", SAY_CHARS)
@@ -151,6 +164,8 @@ class Run:
             "tool": self.tool,
             "detail": self.detail,
             "seconds": int(time.monotonic() - self.started),
+            **({"waiting": {**{key: self.waiting[key] for key in ("reason", "attempt", "of")}, "retry_in": max(0, int(self.waiting["until"] - time.monotonic()))}} if self.waiting else {}),
+            **({"asked": int(time.monotonic() - self.asked)} if self.asked is not None and not self.open else {}),
             "events": [dict(item) for item in self.events[-LIVE_EVENTS:]],
             **({"workflow": self.workflow.state()} if self.workflow is not None else {}),
             **({"team": self.team.state()} if self.team is not None and self.team.parts else {}),
