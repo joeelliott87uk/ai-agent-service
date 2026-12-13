@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, Folder, FolderPlus, GitBranch, ImagePlus, Paperclip, Plus, X } from 'lucide-react';
+import { ArrowUp, FileText, Folder, FolderPlus, GitBranch, ImagePlus, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
 import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
@@ -59,7 +59,7 @@ import {
     type Workflow,
     type WorkflowState,
 } from '../api';
-import { IMAGE_TYPES, MAX_IMAGES, imageProblem, readImage, type Attached } from '../images';
+import { ACCEPTED, MAX_DOCUMENTS, MAX_IMAGES, fileProblem, readImage, withoutDocuments, type Attached } from '../images';
 
 const APPROVAL_CHECK_MS = 800;
 const JOB_WATCH_MS = 5000;
@@ -72,6 +72,7 @@ type ChatMessage = {
     text: string;
     image?: string | null;
     images?: string[];
+    files?: string[];  // names of documents attached to this message
     error?: boolean;
     log?: WorkLog | null;
     workflow?: WorkflowState | null;
@@ -80,6 +81,11 @@ type ChatMessage = {
     created_at?: string | null;
     feedback?: 'up' | 'down' | null;
 };
+
+// The documents attached to a message: named when it was sent, or found in its saved text
+function filesOf(m: { text: string; files?: string[] }) {
+    return m.files?.length ? m.files : withoutDocuments(m.text).files;
+}
 
 export default function Home() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -387,23 +393,26 @@ export default function Home() {
     async function addFiles(files: File[]) {
         if (files.length === 0 || !agent) return;
 
-        const room = MAX_IMAGES - attached.length;
+        let imageRoom = MAX_IMAGES - attached.filter(a => !a.name).length;
+        let documentRoom = MAX_DOCUMENTS - attached.filter(a => a.name).length;
         const usable: File[] = [];
         let problem = '';
 
         for (const file of files) {
-            const issue = imageProblem(file);
+            const issue = fileProblem(file);
+            const picture = file.type.startsWith('image/');
+
             if (issue) problem = issue;
+            else if (picture && imageRoom-- <= 0) problem = `You can attach up to ${MAX_IMAGES} images.`;
+            else if (!picture && documentRoom-- <= 0) problem = `You can attach up to ${MAX_DOCUMENTS} documents.`;
             else usable.push(file);
         }
 
-        if (usable.length > room) problem = `You can attach up to ${MAX_IMAGES} images.`;
-
         try {
-            const added = await Promise.all(usable.slice(0, Math.max(room, 0)).map(readImage));
-            setAttached(prev => [...prev, ...added].slice(0, MAX_IMAGES));
+            const added = await Promise.all(usable.map(readImage));
+            setAttached(prev => [...prev, ...added]);
         } catch (error) {
-            problem = error instanceof Error ? error.message : 'Could not read that image.';
+            problem = error instanceof Error ? error.message : 'Could not read that file.';
         }
 
         setAttachError(problem);
@@ -454,7 +463,10 @@ export default function Home() {
         const agentId = agent.id;
 
         userScrolledUp.current = false;
-        setMessages(prev => [...prev, { role: 'user', text, images: sent.map(a => a.preview) }]);
+        const pictures = sent.filter(a => !a.name);
+        const documents = sent.filter(a => a.name).map(a => ({ name: a.name ?? '', data: a.data }));
+
+        setMessages(prev => [...prev, { role: 'user', text, images: pictures.map(a => a.preview), files: documents.map(d => d.name) }]);
         if (fromBox) {
             setInput('');
             setAttached([]);
@@ -464,11 +476,14 @@ export default function Home() {
 
         try {
             const chosen = workflows.some(w => w.id === workflowId) ? workflowId : null;
-            const reply = chosen && limit !== ''
-                ? await getChat(text, agentId, conversationId, sent.map(a => a.data), chosen, Number(limit))
-                : chosen
-                    ? await getChat(text, agentId, conversationId, sent.map(a => a.data), chosen)
-                    : await getChat(text, agentId, conversationId, sent.map(a => a.data));
+            const images = pictures.map(a => a.data);
+            const reply = documents.length
+                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents)
+                : chosen && limit !== ''
+                    ? await getChat(text, agentId, conversationId, images, chosen, Number(limit))
+                    : chosen
+                        ? await getChat(text, agentId, conversationId, images, chosen)
+                        : await getChat(text, agentId, conversationId, images);
             if (activeId.current === agentId) {
                 setConversationId(reply.conversationId);
                 setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, workflow: reply.workflow, team: reply.team, created_at: new Date().toISOString() }]);
@@ -632,7 +647,12 @@ export default function Home() {
                             {m.role === 'assistant' && m.log && <WorkSummary log={m.log} />}
                             {m.role === 'assistant' && m.workflow && <PhaseTracker state={m.workflow} />}
                             {m.role === 'assistant' && m.team && <TeamBoard parts={m.team} />}
-                            {m.role === 'assistant' && !m.error ? <Markdown text={m.text} /> : m.text}
+                            {m.role === 'user' && filesOf(m).length > 0 && (
+                                <div className="chatFiles">
+                                    {filesOf(m).map((name, n) => <span key={n} className="fileChip"><FileText size={14} />{name}</span>)}
+                                </div>
+                            )}
+                            {m.role === 'assistant' && !m.error ? <Markdown text={m.text} /> : withoutDocuments(m.text).text}
                             {m.image && (
                                 <img
                                     className="chatImage"
@@ -684,8 +704,6 @@ export default function Home() {
                 <div ref={endRef} />
             </div>
 
-            {attachError && <div className="chatError">{attachError}</div>}
-
             {loading && (activity?.workflow || (activity?.team && activity.team.length > 0)) && (
                 <div className="runStatus" data-testid="runStatus">
                     {activity.workflow && <PhaseTracker state={activity.workflow} pinned />}
@@ -694,15 +712,16 @@ export default function Home() {
             )}
 
             <form className="composer" onSubmit={handleSubmit}>
+                {attachError && <div className="chatError" role="alert">{attachError}</div>}
                 {attached.length > 0 && (
                     <div className="attachStrip">
                         {attached.map(a => (
-                            <div key={a.id} className="attachThumb">
-                                <img src={a.preview} alt="Attachment preview" />
+                            <div key={a.id} className={a.name ? 'attachFile' : 'attachThumb'}>
+                                {a.name ? <span className="fileChip"><FileText size={14} />{a.name}</span> : <img src={a.preview} alt="Attachment preview" />}
                                 <button
                                     type="button"
                                     className="attachRemove"
-                                    aria-label="Remove image"
+                                    aria-label={a.name ? `Remove ${a.name}` : 'Remove image'}
                                     onClick={() => setAttached(prev => prev.filter(x => x.id !== a.id))}
                                 >
                                     <X size={12} />
@@ -714,7 +733,7 @@ export default function Home() {
                 <input
                     ref={fileRef}
                     type="file"
-                    accept={IMAGE_TYPES.join(',')}
+                    accept={ACCEPTED}
                     multiple
                     hidden
                     data-testid="file-input"
@@ -741,7 +760,7 @@ export default function Home() {
                                     type="button"
                                     role="menuitem"
                                     disabled={loading}
-                                    title="Attach images to your message"
+                                    title="Attach images or documents to your message"
                                     onClick={() => { setShowAdd(false); fileRef.current?.click(); }}
                                 >
                                     <Paperclip size={16} />

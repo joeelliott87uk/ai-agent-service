@@ -10,4 +10,5 @@ google-genai>=3.7,<4
 anthropic>=2,<3
 jsonschema>=4,<5
 pillow>=10,<14
+pypdf>=4,<8
 playwright>=1.48,<2

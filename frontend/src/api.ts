@@ -171,6 +171,7 @@ export async function getChat(
   images: string[] = [],
   workflowId: string | null = null,
   maxChangedLines: number | null = null,
+  documents: { name: string; data: string }[] = [],
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
@@ -180,6 +181,7 @@ export async function getChat(
       agent_id: agentId,
       conversation_id: conversationId ?? undefined,
       images: images.length ? images : undefined,
+      documents: documents.length ? documents : undefined,
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
     }),

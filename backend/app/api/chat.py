@@ -12,6 +12,7 @@ from app.api.run_service import adopt_workflow, finish_run, give_up, image_count
 from app.auth.deps import current_user
 from app.auth.owners import agent_for, workflow_for
 from app.media.headshots import load_portrait, save_chat_image
+from app.media.documents import MAX_DOCUMENT_CHARS, MAX_DOCUMENTS, attached, read_document
 from app.media.images import MAX_IMAGE_CHARS, MAX_IMAGES, prepare_image
 from app.persistence.database import get_session
 from app.persistence.models import Agent, Attachment, Conversation, Message, now
@@ -40,6 +41,7 @@ MAX_HISTORY_MESSAGES = 100
 MAX_HISTORY_CHARS = 24_000
 TITLE_CHARS = 60
 IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
+DOCUMENT_ONLY_MESSAGE = "Please take a look at the attached document."
 AUTONOMOUS_STEPS = env_int("AUTONOMOUS_STEPS", 200)
 AUTONOMOUS_SECONDS = env_int("AUTONOMOUS_SECONDS", 60 * 60)
 JOB_BUDGET_DOLLARS = env_int("JOB_BUDGET_DOLLARS", 20)  # an autonomous run stops when it has spent this much
@@ -73,19 +75,25 @@ class HistoryMessage(BaseModel):
     content: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
 
 
+class Document(BaseModel):
+    name: str = Field(min_length=1, max_length=300)
+    data: str = Field(max_length=MAX_DOCUMENT_CHARS)  # the file, as base64
+
+
 class ChatRequest(BaseModel):
     message: str = Field(max_length=MAX_MESSAGE_CHARS)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
     agent_id: uuid.UUID | None = None
     conversation_id: uuid.UUID | None = None
     images: list[Annotated[str, Field(max_length=MAX_IMAGE_CHARS)]] = Field(default_factory=list, max_length=MAX_IMAGES)
+    documents: list[Document] = Field(default_factory=list, max_length=MAX_DOCUMENTS)  # PDFs, Word and text files. Their text is read here and given to the model
     resume_run: uuid.UUID | None = None
     workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
-        if not self.message and not self.images:
+        if not self.message and not self.images and not self.documents:
             raise ValueError("message must not be empty")
 
         return self
@@ -170,8 +178,8 @@ async def image_job(session, agent, provider, run_id, limits):
 
 async def chat(request: ChatRequest, session):
     if not request.agent_id:
-        if request.images:
-            raise HTTPException(status_code=422, detail="images are only for agent chats")
+        if request.images or request.documents:
+            raise HTTPException(status_code=422, detail="images and documents are only for agent chats")
 
         history = [message.model_dump() for message in request.history]
         result = await run_agent(request.message, history)
@@ -212,7 +220,14 @@ async def chat(request: ChatRequest, session):
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error))
 
-    text = request.message if request.message.strip() else IMAGE_ONLY_MESSAGE
+    text = request.message if request.message.strip() else IMAGE_ONLY_MESSAGE if images or not request.documents else DOCUMENT_ONLY_MESSAGE
+    asked = text  # the user's own words, without any document, for the chat's title
+
+    try:  # a document is read into the message itself, so it stays in the chat for later questions, on any model
+        text = "\n\n".join([text, *(attached(*read_document(document.name, document.data)) for document in request.documents)])
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
     budget = Budget(agent.model_id, JOB_BUDGET_DOLLARS if agent.autonomous else None)
     pricing.current_budget.set(budget)  # so an image, a web search or a look at the headshot during the run is charged to it
     said, shown = text, images
@@ -311,7 +326,7 @@ async def chat(request: ChatRequest, session):
     image = save_chat_image(result.image) if result.image else None
 
     if conversation is None:
-        conversation = Conversation(agent_id=agent.id, title=title_for(text))
+        conversation = Conversation(agent_id=agent.id, title=title_for(asked))
         session.add(conversation)
 
     conversation.adult = bool(conversation.adult or adult)  # once any of it was written with adult content allowed, the whole chat is kept from other models

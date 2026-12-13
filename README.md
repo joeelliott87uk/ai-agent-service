@@ -19,7 +19,7 @@ A from-scratch harness for LLM agents that do long jobs: a tool-calling loop ove
 | Knowing what a job costs before, during and after | [`runtime/pricing.py`](backend/app/runtime/pricing.py), [`runtime/job_costs.py`](backend/app/runtime/job_costs.py) | [`test_job_costs.py`](backend/tests/test_job_costs.py), [`test_extra_costs.py`](backend/tests/test_extra_costs.py) |
 | Running a model's shell commands without trusting them | [`tools/sandbox_tools.py`](backend/app/tools/sandbox_tools.py) | [`test_sandbox_tools.py`](backend/tests/test_sandbox_tools.py) |
 
-Everything below is in this repository and runs. The backend suite (805 tests) and the frontend suite (160 tests) pass on a clean checkout with no API keys, once Playwright's Chromium is installed. What those tests do and do not prove is set out under [Tests](#tests).
+Everything below is in this repository and runs. The backend suite (805 tests) and the frontend suite (160 tests) pass on a clean checkout with no API keys, once Playwright's Chromium is installed. What those tests do and do not prove is set out under [Tests](#tests). What happened when a real model ran four whole jobs on it, including where the result fell short, is under [Live runs with a real model](#live-runs-with-a-real-model).
 
 ## Why I'm building this
 
@@ -97,6 +97,7 @@ A workflow is a plan the owner writes and the agent cannot skip: named phases, d
 - **A spending limit per job** (`JOB_BUDGET_DOLLARS`), plus an optional "ask me every $X" check. What helpers and builders spend goes on the same job's bill.
 - **Spending outside a run** (generating a headshot, for example) is metered the same way and written to a ledger.
 - **Estimates before a job starts,** from what earlier jobs actually cost, saying what the estimate rests on. Costs can be shown in another currency.
+- **The app's figures read low in live runs.** Against the providers' own accounts the app showed less than was charged, and a run cut off part-way showed no cost at all. The numbers are under [Live runs with a real model](#live-runs-with-a-real-model).
 
 ### Accounts
 
@@ -213,7 +214,99 @@ python -m app.evaluation.bench baseline save                 # then: baseline ch
 python -m app.evaluation.bench suggest --size medium         # the cheapest model that finishes reliably
 ```
 
-**No benchmark results for real models are published here yet.** The suite, its checks and its reports are built and tested. The numbers are not in this repository, so I make no claim about which model is best or whether a team beats one agent.
+**No benchmark results for real models are published here yet.** The suite, its checks and its reports are built and tested. The numbers are not in this repository, so I make no claim about which model is best or whether a team beats one agent. The four jobs below are observed runs, not benchmark results.
+
+### Live runs with a real model
+
+On 11 Dec 2026 I ran four jobs end to end with one agent, MacKenzie, on `gpt-6.2-astra` at low reasoning. Each built a site for a fictional personal trainer, Greg Temple Fitness, in a trusted folder. This is one model at one reasoning setting on one brief, judged by me, so it is a record of what happened and not a comparison.
+
+**The harness now carries a job from brief to a clean, working site with helpers and pictures, and the site it produced is not good enough.** My verdict on the final build: poorly designed, boxy and blocky, like a child's first attempt, with copy that is plainly AI-written. The last job took the longest and was not worth it.
+
+| Job | Asked for | Time | Spend | Result |
+|---|---|---|---|---|
+| 1 | A complete site from a written proposal | 14m 25s, 35 steps | App: $1.77. Accounts not read | 11 pass, 5 partly, 0 fail. A 426 MB folder, a zip nobody wanted, and a page that lost its styles when double-clicked |
+| 2 | The same site, delivered as asked | 5m 11s | App: $0.91. Accounts: $0.94 and £0.24 | A clean 700 KB flat site that opens from a file. Did not match the inspiration site |
+| 3 | Closer to the inspiration site, plus a calorie calculator in the hero leading to a results page | Two runs, one cut off | App: $1.20. Accounts: $2.00 | Calculator correct (2,217 for the test person), nothing sent or stored. I approved the Home page |
+| 4 | A Studio page with six photographs, six 600-word articles, a four-week plan builder and an independent review | About 20 minutes | Accounts: $2.65 and £0.28. App figure not recorded | Everything asked for was delivered and works. Poorly designed, tell-tale AI copy, not worth the time |
+
+"App" is the figure the app showed. "Accounts" is what the OpenAI (dollars) and Google (pounds) accounts were charged.
+
+**Job 4, checked independently.** Every countable requirement passed, and the check found nothing the agent had hidden or misreported.
+
+- **Folder:** 14 pages, three stylesheets, two scripts, a README and 24 images, 1.9 MB. No plan note, audit script, zip or helper copies.
+- **Opens from a file:** five pages opened at 1,440 and 390 wide with no failed requests and no root-relative links.
+- **Articles:** 584 to 602 words each.
+- **Planner:** builds four weeks and prints to exactly four A4 sheets. The agent could not make this check itself.
+- **Review:** the independent reviewer found three real faults the builders missed: a focus outline at 2.20 to 1 contrast, missing sharing metadata, and a calculator with no bounds. All three were fixed.
+- **Wide screen:** the look at 2,560 wide caught hero frames cutting into faces. Fixed.
+
+**Why the site disappointed.** The harness checks whether work is complete and correct. Nothing in it checks whether the work is good, and the model at low reasoning does not supply that judgement itself.
+
+- **Design.** Every section is a flat beige slab between ruled lines. The same three-column block with a numbered label appears on Home twice. One heading style is used throughout. The Studio page is four identical photo-and-caption pairs. The planner's main button is nearly invisible. The brief asked for dark and moody, and five of the six photographs are bright.
+- **Copy.** The headings follow one pattern: "You don't need to start over", "Make room for ordinary weeks", "The kit earns its place". Paragraphs are reassuring and say little. The testimonials are invented and read that way.
+- **Substance.** A new lifter's plan is one set of six squats. It meets the brief and would help nobody.
+- **The long job.** Job 4 took about four times as long as job 2 and added volume: more pages built to the same weak standard. Three helpers made it bigger, not better.
+- **The reviewer.** It was asked to audit links, contrast, logic and weight, and did. Nobody was asked whether the site looks professional or reads like a person wrote it.
+- **The research was not used.** Ten common complaints about AI-built websites were collected before job 4. The rule drafted from them was left out of the brief, and the site shows most of them.
+
+**What was seen working.** Each of these happened in a real run, not only in a test.
+
+- The agent asks before building and lists its assumptions on the workflow card.
+- It proposes its own workflow, and each phase card shows the files and pictures made in that phase.
+- Work lands in the trusted folder as a flat site that opens on a double-click, with no zip and no clutter.
+- It looks at public pages and at its own pages at phone, desktop and wide-screen widths.
+- Images: a number approved once and never passed, a shape per picture, the same person and room across six pictures, and phone versions cut with the crop tool.
+- Helpers: three recruited unprompted in one job, two working at the same time on files of their own, and a reviewer held back until the site was integrated.
+- It states what it could not verify.
+
+**Faults.** Eighteen were recorded. Ten were fixed the same day and eight are open.
+
+| Fixed on 11 Dec 2026 | Fix |
+|---|---|
+| Three standard tools (start server, server logs, screenshot app) had never run: a wrapped async call was never awaited | The loop now finishes the call. Two tests call tools the way the loop does |
+| Screenshots failed at once on Windows under reload | The browser runs on its own thread and loop |
+| The agent never looked at its own pages | A standing instruction to look at three widths |
+| The phase card showed no work | The card lists files and picture thumbnails |
+| The agent built a cautious "review edition" | An assumptions box on the workflow card |
+| The agent zipped the site | No share tool or zip wording in a trusted folder |
+| 426 MB of tooling and caches, too many folders, root-relative links | Caches kept outside the folder, the simplest structure, relative paths |
+| No control of image shape, crops done by shell | A shape setting and a crop tool |
+| The shell's limits were not told to the agent | The tool description states them |
+
+Open:
+
+- Approval cards stack, and the second is cut off.
+- Helpers are invisible: no board, "Delegated to" names nobody, their steps and approval cards carry the lead's name, and their reports cannot be read.
+- The lead stands still while helpers work (not confirmed in code).
+- "Thinking" says nothing useful, and its timer is the run clock.
+- Raw asterisks in replies, and the phase tracker wraps.
+- Files written by a shell command or a script are not named in the feed.
+- Phases reach the workflow card as one block of text.
+
+Also noted in job 4:
+
+- The look tool cannot open a file directly, so a plain site needs a server and an approval.
+- Nothing can show a page as it prints or walk it by keyboard. The lead and the reviewer both went hunting for a PDF tool.
+- The reviewer searched the sandbox for a browser before using the tool it had.
+- Phase-card thumbnails are all cut to one shape.
+- Integration in phase 2 was done without looking at a page.
+- Wanted: drag-and-drop of the user's own photographs on the image card.
+
+**Cost.** The app understates real spend, so the account readings are the record.
+
+- Job 3 cost $2.00 on the account against $1.20 in the app. A run cut off part-way showed no cost at all.
+- Runs with many screenshots read low.
+- Job 4's six images cost £0.28 on Google, about 4.7p an image, which is close to the app's $0.04. Google appears to hold an estimate and adjust it later, so that reading may still move.
+- Jobs 2 to 4 together cost $5.59 on OpenAI and £0.48 on Google.
+
+**What the runs say.**
+
+1. **The gap is taste, not plumbing.** By job 4 the harness did what it was built to do. The output was still poor, because nothing in the run holds the work to a standard of design or writing.
+2. **More agents multiplied the weakness.** Helpers and a reviewer added pages and checks of the same kind. A longer job needs a higher bar, not only more hands.
+3. **A review is only as good as its question.** The reviewer answered exactly what it was asked, and was never asked the question I asked on sight.
+4. **"Built" was not the same as "works".** Three standard tools had passing tests and had never run. Only a live run found it.
+5. **Low reasoning was the only setting tried.** Whether a higher setting or another model closes the quality gap is not known.
+6. **The app's money figures cannot be trusted yet.**
 
 ## Tests
 
@@ -238,7 +331,7 @@ What the tests establish:
 
 What they do not establish:
 
-- **How any real model behaves.** Every test uses a scripted model. They prove the harness does the right thing with a given reply, not that a model gives good replies.
+- **How any real model behaves.** Every test uses a scripted model. They prove the harness does the right thing with a given reply, not that a model gives good replies. The only evidence of that here is the four [live runs](#live-runs-with-a-real-model), and it is mixed.
 - **That the Docker sandbox holds.** The tests check the flags passed to Docker, with Docker itself faked. No test attempts an escape from a real container.
 - **Real error shapes from OpenAI and Anthropic.** Sorting a provider error into retry, pause or stop is tested with Google's and Sogni's errors only.
 - **Recovering runs at startup and automatic resuming** have no tests yet.
@@ -256,7 +349,10 @@ What they do not establish:
 - **A timed-out tool running in a thread cannot be killed** and finishes in the background. Commands in the sandbox are killed properly.
 - **Snapshots cover files only.** A pull request already opened, or anything else done outside the workspace, cannot be taken back.
 - **Model kinds are guessed** from id prefixes and keywords when a provider does not say.
-- **No published results for real models** (see Evaluation).
+- **Nothing judges quality.** The harness checks that work is complete and correct. No step holds design or writing to a standard, and in the live runs it showed.
+- **Cost figures read low.** In live runs the app showed less than the providers' accounts charged ($1.20 against $2.00 on one job), and a run cut off part-way showed no cost.
+- **Helpers are hard to follow.** They have no board, their steps and approval cards carry the lead's name, and their reports cannot be read in the workspace.
+- **No published benchmark results for real models.** The four live runs under Evaluation are one model at one reasoning setting.
 
 ## Roadmap
 

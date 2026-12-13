@@ -336,9 +336,44 @@ describe('images in chat', () => {
     expect(screen.queryByAltText('Attachment preview')).not.toBeInTheDocument();
 
     fireEvent.drop(screen.getByTestId('chat'), {
-      dataTransfer: { types: ['Files'], files: [picture('notes.pdf', 'application/pdf')] },
+      dataTransfer: { types: ['Files'], files: [picture('photo.bmp', 'image/bmp')] },
     });
     expect(await screen.findByText('Images must be PNG, JPEG, WebP or GIF.')).toBeInTheDocument();
+  });
+
+  it('keeps the chat and the message box on screen when a file is refused', async () => {
+    renderHome();
+    const box = await screen.findByPlaceholderText('Message Luna...');
+
+    fireEvent.drop(screen.getByTestId('chat'), {
+      dataTransfer: { types: ['Files'], files: [picture('song.mp3', 'audio/mpeg')] },
+    });
+
+    const problem = await screen.findByRole('alert');
+
+    expect(problem).toHaveTextContent('song.mp3 cannot be attached. Images, PDF, Word (.docx) and text files can.');
+    expect(problem.closest('form')).toBe(box.closest('form'));  // it sits with the message box, not across the page
+  });
+
+  it('attaches a dropped document, sends it with the message and shows it by name', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'It opens at nine.', image: null, conversationId: 'c-1' });
+    renderHome();
+    const box = await screen.findByPlaceholderText('Message Luna...');
+
+    fireEvent.drop(screen.getByTestId('chat'), {
+      dataTransfer: { types: ['Files'], files: [picture('plan.pdf', 'application/pdf')] },
+    });
+
+    expect(await screen.findByText('plan.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove plan.pdf' })).toBeInTheDocument();
+
+    await user.type(box, 'When does it open?{Enter}');
+
+    expect(await screen.findByText('It opens at nine.')).toBeInTheDocument();
+    expect(api.getChat).toHaveBeenCalledWith('When does it open?', '1', null, [], null, null, [{ name: 'plan.pdf', data: btoa('pixels') }]);
+    expect(screen.getByText('plan.pdf')).toBeInTheDocument();  // now on the sent message
+    expect(screen.queryByRole('button', { name: 'Remove plan.pdf' })).not.toBeInTheDocument();
   });
 
   it('allows at most four images', async () => {
