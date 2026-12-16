@@ -68,6 +68,36 @@ def to_gemini_tools(tools):
     ]
 
 
+# Types that belong to Gemini Content parts or other providers' raw blocks, never to Gemini Interactions Step items.
+CONTENT_TYPES = frozenset({"audio", "document", "image", "text", "video"})
+FOREIGN_TYPES = frozenset({"thinking", "redacted_thinking", "tool_use", "reasoning", "message"})
+
+
+def gemini_step(item):
+    """True when a saved raw item is a Gemini Interactions step, not a reply block saved by another provider."""
+    if not isinstance(item, dict):
+        return False
+
+    kind = item.get("type")
+
+    if not isinstance(kind, str) or kind in CONTENT_TYPES or kind in FOREIGN_TYPES:
+        return False
+
+    if kind == "function_call":
+        # OpenAI Responses also emits type="function_call", but with call_id and JSON-string arguments.
+        return (
+            isinstance(item.get("id"), str)
+            and isinstance(item.get("name"), str)
+            and isinstance(item.get("arguments"), dict)
+            and "call_id" not in item
+        )
+
+    if kind == "model_output":
+        return item.get("content") is None or isinstance(item.get("content"), list)
+
+    return True
+
+
 def to_gemini_input(messages):
     steps = []
     tool_names = {}
@@ -77,7 +107,7 @@ def to_gemini_input(messages):
             steps.append({
                 "type": "user_input",
                 "content": [
-                    {"type": "text", "text": message["content"]},
+                    {"type": "text", "text": message.get("content") or ""},
                     *[
                         {"type": "image", "data": image, "mime_type": "image/png"}
                         for image in message.get("images") or []
@@ -88,19 +118,30 @@ def to_gemini_input(messages):
             for call in message.get("tool_calls") or []:
                 tool_names[call.id] = call.name
 
-            if message.get("raw"):
-                steps.extend(message["raw"])
-            elif message.get("content"):
-                steps.append({
-                    "type": "model_output",
-                    "content": [{"type": "text", "text": message["content"]}],
-                })
+            raw = message.get("raw") or []
+
+            if raw and all(gemini_step(item) for item in raw):
+                steps.extend(raw)
+            else:
+                if message.get("content"):
+                    steps.append({
+                        "type": "model_output",
+                        "content": [{"type": "text", "text": message["content"]}],
+                    })
+
+                for call in message.get("tool_calls") or []:
+                    steps.append({
+                        "type": "function_call",
+                        "id": call.id,
+                        "name": call.name,
+                        "arguments": call.arguments if isinstance(call.arguments, dict) else {},
+                    })
         elif message["role"] == "tool":
             steps.append({
                 "type": "function_result",
                 "name": tool_names.get(message["tool_call_id"], ""),
                 "call_id": message["tool_call_id"],
-                "result": [{"type": "text", "text": message["content"]}],
+                "result": [{"type": "text", "text": message.get("content") or ""}],
             })
 
     return steps

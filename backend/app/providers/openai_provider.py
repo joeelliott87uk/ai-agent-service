@@ -79,30 +79,65 @@ def to_openai_tools(tools):
     ]
 
 
+FOREIGN_TYPES = frozenset({"thought", "model_output", "thinking", "redacted_thinking", "text", "tool_use"})
+
+
+def openai_item(item):
+    """True when a saved raw item is an OpenAI Responses item, not a reply block saved by another provider."""
+    if not isinstance(item, dict):
+        return hasattr(item, "type")
+
+    kind = item.get("type")
+
+    if not isinstance(kind, str) or kind in FOREIGN_TYPES:
+        return False
+
+    if kind == "function_call":
+        # Gemini Interactions also emits type="function_call", but with dict arguments and id instead of call_id.
+        return (
+            isinstance(item.get("call_id"), str)
+            and isinstance(item.get("name"), str)
+            and isinstance(item.get("arguments"), str)
+        )
+
+    return True
+
+
 def to_openai_input(messages):
     items = []
 
     for message in messages:
         if message["role"] == "user" and message.get("images"):
             items.append({"role": "user", "content": [
-                {"type": "input_text", "text": message["content"]},
+                {"type": "input_text", "text": message.get("content") or ""},
                 *[
                     {"type": "input_image", "image_url": f"data:image/png;base64,{image}"}
                     for image in message["images"]
                 ],
             ]})
         elif message["role"] == "user":
-            items.append({"role": "user", "content": message["content"]})
+            items.append({"role": "user", "content": message.get("content") or ""})
         elif message["role"] == "assistant":
-            if message.get("raw"):
-                items.extend(message["raw"])
-            elif message.get("content"):
-                items.append({"role": "assistant", "content": message["content"]})
+            raw = message.get("raw") or []
+
+            if raw and all(openai_item(item) for item in raw):
+                items.extend(raw)
+            else:
+                if message.get("content"):
+                    items.append({"role": "assistant", "content": message["content"]})
+
+                for call in message.get("tool_calls") or []:
+                    items.append({
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": call.arguments if isinstance(call.arguments, str) else json.dumps(call.arguments),
+                    })
         elif message["role"] == "tool":
             items.append({
                 "type": "function_call_output",
                 "call_id": message["tool_call_id"],
-                "output": message["content"],
+                "output": message.get("content") or "",
             })
 
     return items
