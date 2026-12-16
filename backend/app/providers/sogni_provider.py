@@ -115,6 +115,11 @@ def to_tools(tools):
     return [{"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters}} for tool in tools]
 
 
+def sogni_reply(item):
+    """True when a saved raw item is a chat-completions assistant message, not a reply block saved by another provider."""
+    return isinstance(item, dict) and item.get("role") == "assistant" and "type" not in item
+
+
 def to_messages(messages, system=None):
     items = [{"role": "system", "content": system}] if system else []
 
@@ -128,7 +133,7 @@ def to_messages(messages, system=None):
             ]})
         elif role == "user":
             items.append({"role": "user", "content": message["content"]})
-        elif role == "assistant" and message.get("raw") and not message.get(STALE):
+        elif role == "assistant" and message.get("raw") and not message.get(STALE) and all(sogni_reply(item) for item in message["raw"]):
             items.extend(message["raw"])  # its own reply as it was given
         elif role == "assistant":
             calls = [{"id": call.id, "type": "function", "function": {"name": call.name, "arguments": as_json(call.arguments)}} for call in message.get("tool_calls") or []]

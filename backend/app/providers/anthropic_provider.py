@@ -87,6 +87,9 @@ def kept_blocks(raw, thinking=True):
     blocks = []
 
     for block in raw or []:
+        if not isinstance(block, dict):
+            continue
+
         kind = block.get("type")
 
         if kind in ("thinking", "redacted_thinking") and not thinking:
