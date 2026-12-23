@@ -21,7 +21,7 @@ from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, content, folders, job_costs, panel, swarm, vault, workflows
+from app.runtime import abilities, content, folders, job_costs, locks, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
@@ -266,6 +266,9 @@ async def chat(request: ChatRequest, session):
 
     if in_their_folder:
         system = f"{system}\n\n{FOLDER_NOTE.format(name=workspace.name)}"
+
+    if locks.of(workspace):
+        system = f"{system}\n\n{locks.told(workspace)}"
 
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 

@@ -293,4 +293,21 @@ class TrustedFolder(Base):
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"), index=True)
     path: Mapped[str] = mapped_column(Text)  # the real path, with any link already followed
     in_use: Mapped[bool] = mapped_column(default=True)  # the one the agent works in now
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)  # set when the agent was let into a project, and empty for a folder trusted for this agent alone
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Project(Base):
+    """A folder the owner has opened to work in. It belongs to the owner and not to any agent: any of their agents can be
+    let into it, several at once, and what the owner locks in it no agent may change, move or delete. Closing a project
+    only removes this row and the agents' way in: the folder and everything in it are never touched."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    name: Mapped[str]
+    path: Mapped[str] = mapped_column(Text)  # the real path, with any link already followed
+    locked: Mapped[list[str]] = mapped_column(JSON, default=list)  # paths inside the folder, with forward slashes, that agents may read and never change
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    opened_at: Mapped[datetime] = mapped_column(default=now)  # when the owner last opened it, so the newest comes first

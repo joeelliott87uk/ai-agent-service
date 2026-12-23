@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from app.providers import registry
-from app.runtime import pricing
+from app.runtime import locks, pricing
 from app.runtime.types import Tool, ToolResult
 from app.tools.workspace_tools import inside
 
@@ -131,6 +131,7 @@ def give(agent_id, workspace, files):
         raise ValueError(f"Give between 1 and {MOST_GIVEN} pictures at a time.")
 
     folder = Path(workspace) / GIVEN_FOLDER
+    locks.check(workspace, folder)
     saved = []
 
     for name, data in files:
@@ -244,6 +245,9 @@ class ImageJob:
             target = inside(workspace, save_as.strip())
             kind = SAVE_TYPES.get(target.suffix.lower())
 
+            if lock := locks.covering(workspace, target):
+                return f"Error: {locks.refusal(lock, save_as.strip())}"
+
             if kind is None:
                 return "Error: save_as must end in .png, .jpg or .webp."
 
@@ -292,6 +296,9 @@ class ImageJob:
 
         if kind is None:
             return "Error: save_as must end in .png, .jpg or .webp."
+
+        if lock := locks.covering(workspace, target):
+            return f"Error: {locks.refusal(lock, save_as.strip())}"
 
         was_wide, was_high = await asyncio.to_thread(cropped, source, target, kind, width, height)
         stretched = width > was_wide or height > was_high

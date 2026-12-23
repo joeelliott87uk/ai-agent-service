@@ -25,11 +25,13 @@ from app.api.jobs import router as jobs_router
 from app.api.models import router as models_router
 from app.api.notes import router as notes_router
 from app.api.permissions import router as permissions_router
+from app.api.projects import router as projects_router
 from app.api.runs import router as runs_router
 from app.api.panel import router as panel_router
 from app.api.secrets import router as secrets_router
 from app.api.mcp import router as mcp_router
 from app.api.settings import router as settings_router
+from app.api.stream import router as stream_router
 from app.api.tools import router as tools_router
 from app.api.workflows import router as workflows_router
 from app.media.cleanup import remove_orphan_headshots
@@ -37,6 +39,7 @@ from app.api.auto_resume import auto_resume_loop
 from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
+from app.runtime import locks
 from app.runtime.approvals import lapse_waiting
 from app.runtime.checkpoints import prune, recover_interrupted, resumable_boards
 from app.runtime.team import sweep, unfinished_copies
@@ -51,6 +54,9 @@ async def lifespan(app):
 
     with SessionLocal() as session:
         prepare_accounts(session)
+
+    with SessionLocal() as session:
+        locks.load(session)  # what the owner has locked in each project, before any agent can touch a file
 
     if browser_tools.missing():
         print("WARNING: screenshots will not work, so agents cannot look at pages. Run: python -m pip install playwright, then python -m playwright install chromium")
@@ -112,11 +118,13 @@ app.include_router(models_router)
 app.include_router(notes_router)
 app.include_router(jobs_router)
 app.include_router(permissions_router)
+app.include_router(projects_router)
 app.include_router(runs_router)
 app.include_router(panel_router)
 app.include_router(secrets_router)
 app.include_router(mcp_router)
 app.include_router(settings_router)
+app.include_router(stream_router)
 app.include_router(tools_router)
 app.include_router(workflows_router)
 # /media is served by app/api/media_files.py, which checks the sign-in

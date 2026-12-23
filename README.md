@@ -62,6 +62,8 @@ Most agent demos are a prompt wrapped in a framework. I wanted to build the loop
 - **Risky calls wait for a person.** The call is shown as a card with its arguments. No answer within the timeout counts as no.
 - **"Yes for the rest of this run" exists for some tools and not others.** Commands, the dev server and repository downloads can be approved once for a run. A command with network access and one without are separate approvals. Opening a pull request always asks.
 - **Trusted folders.** An agent normally works in a workspace the app made for it. The owner can instead trust a real project folder. System folders are refused, the agent can reach nothing outside the folder, and snapshots and working copies are kept in the app's storage, never in the folder.
+- **Projects.** A project is a folder the owner opens. It belongs to the owner and not to any agent, so it is there before an agent is, and any number of their agents can be let into it. An agent that is let in works there under the trusted-folder rules. Closing a project never touches the folder.
+- **Locked files.** In a project the owner can lock any file or folder, such as model weights or a frozen dataset. Agents can read what is locked and can never change, move or delete it: the file tools refuse, a command in the sandbox sees it mounted read-only with every folder above it pinned in place, builders' copies carry the same locks, and going back to a checkpoint leaves it alone. See [`runtime/locks.py`](backend/app/runtime/locks.py) and [`test_projects.py`](backend/tests/test_projects.py), which makes the same mounts for real and lets a command do its worst.
 
 ### Long jobs: checkpoints, snapshots and branches
 
@@ -342,15 +344,16 @@ What they do not establish:
 ## Known limitations
 
 - **One server process.** Pending approvals, background jobs and the login lockout are held in memory, so they do not survive a restart and would not work across several workers. Run steps and checkpoints are in the database and do survive.
-- **No streaming.** The workspace polls for activity. A reply appears whole.
+- **Replies are not streamed word by word.** What an agent is doing and what it is waiting on are sent to the page as they happen ([`api/stream.py`](backend/app/api/stream.py)), and the page asks instead only while that connection is down. The reply itself still appears whole.
 - **Voice is not wired in.** An agent can store a voice id and nothing uses it yet.
 - **Accounts are basic.** No roles, invitations, password-change page or two-factor sign-in. Cross-site request protection is the SameSite cookie and nothing more.
 - **No migration tool.** New tables and nullable columns are added at startup. Anything else is altered by hand.
 - **A timed-out tool running in a thread cannot be killed** and finishes in the background. Commands in the sandbox are killed properly.
+- **Locks have edges.** A lock applies to every command started after it is set: a dev server that was already running keeps the folder as it was mounted when it started. The read-only mounts are checked in the tests with the same kernel mechanism Docker uses, and have not yet been run on Docker Desktop for Windows. A builder's copy of a project still copies locked files in full, which is slow when they are large.
 - **Snapshots cover files only.** A pull request already opened, or anything else done outside the workspace, cannot be taken back.
 - **Model kinds are guessed** from id prefixes and keywords when a provider does not say.
 - **Nothing judges quality.** The harness checks that work is complete and correct. No step holds design or writing to a standard, and in the live runs it showed.
-- **Cost figures read low.** In live runs the app showed less than the providers' accounts charged ($1.20 against $2.00 on one job), and a run cut off part-way showed no cost.
+- **Cost figures read low.** In live runs the app showed less than the providers' accounts charged ($1.20 against $2.00 on one job), and a run cut off part-way showed no cost. Since then a run is billed as it goes, and a request over the size at which a model charges more is billed at that dearer price. Neither has been checked against a provider's account yet.
 - **Helpers are hard to follow.** They have no board, their steps and approval cards carry the lead's name, and their reports cannot be read in the workspace.
 - **No published benchmark results for real models.** The four live runs under Evaluation are one model at one reasoning setting.
 
@@ -380,6 +383,8 @@ What they do not establish:
 - [ ] Research track: open-weights experiments, LoRA fine-tuning, and a small model of my own (Luvio Thistle 3B)
 
 ## Run it locally
+
+On Windows, double-click `start.bat`. It brings the packages up to date, starts the backend and the page, and opens it in the browser. Run it again after any update. By hand:
 
 Backend (PowerShell):
 

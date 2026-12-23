@@ -7,7 +7,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from app.runtime import vault
+from app.runtime import locks, vault
 from app.runtime.types import Tool
 from app.tools import file_tools
 
@@ -150,6 +150,7 @@ def sandbox_args(command, network, workspace, name, image, memory="512m", cpus="
         "--read-only", "--tmpfs", f"/tmp:rw,{'exec,' if env else ''}mode=1777,size={tmp}",  # scratch space that can run what is put there, for a project's commands
         "--user", "1000:1000", *home, *[part for variable in variables for part in ("-e", variable)], *[part for secret in secrets for part in ("-e", secret)],
         "--mount", f"type=bind,source={workspace},target=/workspace",
+        *locks.mounts(workspace),  # what the owner has locked is read-only in here and cannot be moved away, whatever the command
         "-w", "/workspace",
         image, "sh", "-c", command,
     ]

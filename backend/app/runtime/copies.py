@@ -7,6 +7,8 @@ import shutil
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from app.runtime import locks
+
 LEFT_OUT = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".pytest_cache", "dist", "build", ".next"}
 
 
@@ -32,6 +34,7 @@ def make(workspace, copy, keep_base=False):
     """Copies a workspace, leaving out the folders that are only ever built. Returns the fingerprints of the copy as it starts.
     With keep_base a second, untouched copy is kept beside it, which a merge of both sides' changes needs."""
     shutil.copytree(workspace, copy, ignore=shutil.ignore_patterns(*LEFT_OUT))
+    locks.put(copy, locks.of(workspace))  # what is locked in the project is locked in its copy, so nobody builds on a change that can never come back
 
     if keep_base:
         shutil.copytree(copy, base_of(copy))
@@ -40,6 +43,7 @@ def make(workspace, copy, keep_base=False):
 
 
 def discard(copy):
+    locks.drop(copy)
     shutil.rmtree(copy, True)
     shutil.rmtree(base_of(copy), True)
 
@@ -108,6 +112,9 @@ def merge_both(workspace, copy, before, whose="helper"):
         if now.get(path) == after.get(path):  # both ended up with the same thing
             continue
 
+        if locks.covering(workspace, path):  # locked by the owner: it stays exactly as it is here
+            continue
+
         if now.get(path) == before.get(path):  # only the copy changed it
             if path in after:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +158,11 @@ def merge_into(workspace, copy, before, allowed=None, during="the work was being
 
     if outside:
         return [], f"it changed files outside its claim ({', '.join(outside[:10])})", outside
+
+    locked = [path for path in changed if locks.covering(workspace, path)]
+
+    if locked:
+        return [], f"it changed files the owner has locked, which nobody may change ({', '.join(locked[:10])})", locked
 
     now = hashes(workspace)
     moved = [path for path in changed if now.get(path) != before.get(path)]
