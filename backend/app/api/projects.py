@@ -1,0 +1,122 @@
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from app.auth.deps import current_user
+from app.auth.owners import agent_for
+from app.persistence.database import get_session
+from app.runtime import folders, projects
+
+router = APIRouter()
+
+
+class OpenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)
+    name: str | None = Field(default=None, max_length=projects.NAME_CHARS)
+
+
+class RenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=projects.NAME_CHARS)
+
+
+class LockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paths: list[str] = Field(max_length=projects.MOST_LOCKS)  # the whole list. An empty one unlocks everything
+
+
+def owner_of(user):
+    return user.id if user else None
+
+
+def project_for(session, project_id, user):
+    try:
+        return projects.find(session, project_id, owner_of(user))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+
+def refused(error):
+    return HTTPException(status_code=422, detail=str(error))
+
+
+@router.get("/projects")
+def list_projects(session: Session = Depends(get_session), user=Depends(current_user)):
+    return projects.listing(session, owner_of(user))
+
+
+@router.post("/projects", status_code=201)
+def open_project(body: OpenRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Opens a folder on this computer as a project. Opening one that is already a project only moves it to the top."""
+    try:
+        return projects.shown(session, projects.open_folder(session, owner_of(user), body.path, body.name))
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    return projects.shown(session, project_for(session, project_id, user))
+
+
+@router.put("/projects/{project_id}")
+def rename_project(project_id: uuid.UUID, body: RenameRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.shown(session, projects.rename(session, project, body.name))
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+def close_project(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Closes the project. The folder itself and everything in it stay exactly as they are."""
+    projects.close(session, project_for(session, project_id, user))
+
+
+@router.put("/projects/{project_id}/agents/{agent_id}")
+def let_agent_in(project_id: uuid.UUID, agent_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+    agent = agent_for(session, agent_id, user)
+
+    try:
+        projects.let_in(session, project, agent)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    except folders.Refused as error:
+        raise refused(error)
+
+    return projects.shown(session, project)
+
+
+@router.delete("/projects/{project_id}/agents/{agent_id}")
+def take_agent_out(project_id: uuid.UUID, agent_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+    agent = agent_for(session, agent_id, user)
+
+    try:
+        projects.take_out(session, project, agent)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+    return projects.shown(session, project)
+
+
+@router.put("/projects/{project_id}/locks")
+def set_locks(project_id: uuid.UUID, body: LockRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Sets which files and folders in the project no agent may change, move or delete. It takes effect at once, also for a job that is running."""
+    project = project_for(session, project_id, user)
+
+    try:
+        projects.lock(session, project, body.paths)
+    except folders.Refused as error:
+        raise refused(error)
+
+    return projects.shown(session, project)

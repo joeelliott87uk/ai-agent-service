@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from app.providers import registry
-from app.runtime import checkpoints, pricing
+from app.runtime import checkpoints, locks, pricing
 from app.runtime.approvals import asked_by
 from app.runtime.copies import LEFT_OUT, hashes, merge_into
 from app.runtime.pricing import Budget
@@ -383,6 +383,7 @@ class Team:
                 state = {"before": await asyncio.to_thread(hashes, copy), "attempt": 1, "stage": "building", "messages": [], "report": "", "feedback": ""}
                 self.remember(part, state)
 
+            locks.put(copy, locks.of(self.workspace))  # the builder's copy carries the project's locks, on a first go and on a resumed one
             before = state["before"]
             snapshots = Snapshots(copy, "part", store=self.folder() / f"{part['copy']}.snapshots")  # the part's own, taken before each step that changes its files
             report, feedback = state["report"], state["feedback"]

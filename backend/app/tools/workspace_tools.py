@@ -3,7 +3,7 @@ import os
 import re
 from pathlib import Path
 
-from app.runtime import vault
+from app.runtime import locks, vault
 from app.runtime.types import Tool
 from app.tools import dev_server, file_tools, github_publish, github_tools, repo_download, sandbox_tools
 from app.tools.file_tools import write_file_from
@@ -53,6 +53,7 @@ def read_lines(workspace, path, start_line=0, end_line=0):
 
 def edit_file(workspace, path, edits):
     target = inside(workspace, path)
+    locks.check(workspace, target)
     text = read_text(target, path)
     changes = edit_list(path, edits)
 
@@ -193,8 +194,10 @@ async def publish(workspace, repo, title, body, branch, folder, paths, deleted, 
 
 async def download(workspace, repo, ref, folder):
     name = (folder or "").strip() or repo.rsplit("/", 1)[-1]
+    destination = inside(workspace, name)
+    locks.check(workspace, destination)  # a download replaces the folder it lands in, so never one that is locked or holds a lock
 
-    return await repo_download.download_repo(inside(workspace, name), repo, ref)
+    return await repo_download.download_repo(destination, repo, ref)
 
 
 def read_file_tool(workspace):

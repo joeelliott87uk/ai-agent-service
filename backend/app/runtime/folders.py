@@ -140,7 +140,10 @@ def of(session, agent_id):
 
 
 def shown(folder):
-    return {"id": str(folder.id), "path": folder.path, "name": Path(folder.path).name, "in_use": folder.in_use, "missing": not Path(folder.path).is_dir()}
+    return {
+        "id": str(folder.id), "path": folder.path, "name": Path(folder.path).name, "in_use": folder.in_use, "missing": not Path(folder.path).is_dir(),
+        "project_id": str(folder.project_id) if folder.project_id else None,
+    }
 
 
 def listing(session, agent):
@@ -156,7 +159,7 @@ def trust(session, agent, path):
     if any(Path(other.path) == folder for other in held):
         raise Refused("That folder is already trusted for this agent.")
 
-    if len(held) >= limit:
+    if len([other for other in held if other.project_id is None]) >= limit:  # a project the agent was let into is the owner's own choice each time, and is not counted
         raise Refused(f"This agent already has {limit} trusted folder{'s' if limit != 1 else ''}, which is the most allowed. Remove one first, or raise the number in the settings.")
 
     for other in held:

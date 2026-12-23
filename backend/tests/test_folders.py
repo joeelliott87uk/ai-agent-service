@@ -120,7 +120,7 @@ def test_trusting_a_folder_puts_the_agent_to_work_in_it(home, project, session):
 
     assert folders.working_folder(session, agent.id) == project
     assert folders.listing(session, agent) == {
-        "folders": [{"id": str(folders.of(session, agent.id)[0].id), "path": str(project), "name": "shop", "in_use": True, "missing": False}], "max_folders": 1,
+        "folders": [{"id": str(folders.of(session, agent.id)[0].id), "path": str(project), "name": "shop", "in_use": True, "missing": False, "project_id": None}], "max_folders": 1,
     }
 
 

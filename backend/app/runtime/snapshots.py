@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from app.runtime import locks
 from app.runtime.types import Tool
 
 LOG = logging.getLogger("uvicorn.error")
@@ -19,6 +20,13 @@ GC_EVERY = 25  # snapshots between tidy-ups of the store
 MAX_LISTED_FILES = 60  # the most files an approval card lists for one phase
 LISTED = 20
 SUBJECT = re.compile(r"^seq=(\d+|-) \| (.*)$")
+
+
+def locked_note(done):
+    """A few words for the files a revert left alone because the owner has locked them."""
+    count = done.get("locked", 0)
+
+    return f", {count} locked file{'s' if count != 1 else ''} left as {'they are' if count != 1 else 'it is'}" if count else ""
 
 
 def one_line(text, limit=80):
@@ -328,6 +336,8 @@ class Snapshots:
         raw = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", now["tree"], target["tree"]).stdout.decode("utf-8", "replace")
         parts = raw.split("\0")
         changes = [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+        kept = [path for _, path in changes if locks.covering(self.workspace, path)]  # locked by the owner: going back never touches these
+        changes = [(status, path) for status, path in changes if path not in kept]
         removed = [path for status, path in changes if status in ("D", "T")]
         restored = [path for status, path in changes if status in ("A", "M", "T")]
 
@@ -340,7 +350,7 @@ class Snapshots:
                 stdin="\0".join(restored).encode("utf-8") + b"\0",
             )
 
-        return {"restored": len(restored), "removed": len(removed), "safety": safety}
+        return {"restored": len(restored), "removed": len(removed), "safety": safety, **({"locked": len(kept)} if kept else {})}
 
     def delete(self, relative):
         path = self.workspace / relative
@@ -399,7 +409,7 @@ class Snapshots:
             done = self.revert(number)
 
             return (
-                f"Your files are back as they were at checkpoint {number}: {done['restored']} restored, {done['removed']} removed. "
+                f"Your files are back as they were at checkpoint {number}: {done['restored']} restored, {done['removed']} removed{locked_note(done)}. "
                 f"The state just before this revert is checkpoint {done['safety']}, in case you want to undo it. "
                 "Your notes and the conversation are unchanged, and anything outside your workspace (a pull request, a message) is not undone."
             )

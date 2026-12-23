@@ -13,7 +13,7 @@ from app.auth.deps import current_user
 from app.auth.owners import agent_for, guard, run_for
 from app.persistence.database import get_session
 from app.persistence.models import Agent, RunMessage, RunRecord
-from app.runtime import folders
+from app.runtime import folders, locks
 from app.runtime.jobs import jobs
 from app.runtime.runs import runs
 from app.tools.workspace_tools import agent_workspace
@@ -85,6 +85,9 @@ def export_files(snaps, number, target):
 
                 if destination != root and not destination.is_relative_to(root):
                     continue
+
+                if destination != root and (locks.covering(root, destination) or (member.isfile() and locks.holding(root, destination))):
+                    continue  # locked by the owner of the folder it is going into: never replaced
 
                 if member.isdir():
                     destination.mkdir(parents=True, exist_ok=True)

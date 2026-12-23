@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from app.runtime import locks
 from app.runtime.types import Tool
 
 WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
@@ -29,6 +30,8 @@ def write_file_from(workspace, path, content, overwrite):
 
     if target == workspace or not target.is_relative_to(workspace):
         raise PermissionError("Access denied: files must be inside the workspace folder.")
+
+    locks.check(workspace, target)  # what the owner has locked is never written over
 
     if len(content) > MAX_WRITE_CHARS:
         raise ValueError(f"Content is too long: the limit is {MAX_WRITE_CHARS} characters.")
