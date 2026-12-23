@@ -168,7 +168,7 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
 
             {/* The files stay in place while Access is looked at, so nothing that was typed is lost by going there */}
             <div className="codeFiles" hidden={view !== 'files'}>
-                {project.missing ? <div className="agentEmpty">This project's folder is no longer on this computer.</div> : <ProjectFiles project={project} />}
+                {project.missing ? <div className="agentEmpty">This project's folder is no longer on this computer.</div> : <ProjectFiles project={project} onProject={onChange} />}
             </div>
 
             <div className="codeAccess" hidden={view !== 'access'}>

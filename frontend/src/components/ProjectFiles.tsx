@@ -1,10 +1,19 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, Lock, RefreshCw, Save, X } from 'lucide-react';
-import { FileChanged, getProjectFile, getProjectFiles, saveProjectFile, type Project, type ProjectFolder } from '../api';
+import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, Save, Settings, X } from 'lucide-react';
+import {
+    CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
+    saveCodeSettings, saveProjectFile, type CodeSettings, type Project, type ProjectEntry, type ProjectFolder,
+} from '../api';
+import { askEditor } from './editorActions';
+import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
+import CommandPalette, { type Command } from './CommandPalette';
 import QuickOpen from './QuickOpen';
 
 // The editor is heavy, so it is fetched when the first file is opened and not before
 const CodeEditor = lazy(() => import('./CodeEditor'));
+
+const AUTOSAVE_MS = 1000;  // how long typing must pause before a file is saved by itself, when the owner has asked for that
+const DARK = new Set(['vs-dark', 'hc-black']);  // the editor's themes that are dark, so the frame around it goes dark with them
 
 // If the editor itself cannot be fetched, the page says so in its place and everything else carries on working
 class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -34,6 +43,9 @@ type OpenFile = {
     changed: boolean;  // it was changed on disk after it was opened, and a save was refused because of it
 };
 
+// What is being typed into the box above the tree: the path of something new, or the new path of something that is there
+type Naming = { what: 'file' | 'folder' | 'move'; value: string; source?: string };
+
 function reason(problem: unknown, fallback: string) {
     return problem instanceof Error ? problem.message : fallback;
 }
@@ -42,32 +54,64 @@ function parentOf(path: string) {
     return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 }
 
+function nameOf(path: string) {
+    return path.slice(path.lastIndexOf('/') + 1);
+}
+
+function under(path: string, other: string) {
+    return path === other || path.startsWith(`${other}/`);
+}
+
+// A path after something above it, or it, was moved from one place to another
+function moved(path: string, from: string, to: string) {
+    return under(path, from) ? `${to}${path.slice(from.length)}` : path;
+}
+
+type ProjectFilesProps = {
+    project: Project;
+    onProject?: (project: Project) => void;  // told when something done here changed the project itself, such as a lock moving with a renamed folder
+};
+
 // The working part of a project: its files down the left, and the ones that are open in tabs on the right
-export default function ProjectFiles({ project }: { project: Project }) {
+export default function ProjectFiles({ project, onProject }: ProjectFilesProps) {
     const [folders, setFolders] = useState<Record<string, ProjectFolder>>({});
     const [expanded, setExpanded] = useState<string[]>([]);
     const [files, setFiles] = useState<OpenFile[]>([]);
     const [active, setActive] = useState<string | null>(null);
     const [finding, setFinding] = useState(false);
-    const [naming, setNaming] = useState<string | null>(null);  // the path being typed for a new file, while one is
+    const [commanding, setCommanding] = useState(false);
+    const [setting, setSetting] = useState(false);
+    const [settings, setSettings] = useState<CodeSettings>(CODE_DEFAULTS);
+    const [naming, setNaming] = useState<Naming | null>(null);
+    const [menu, setMenu] = useState<{ entry: ProjectEntry; x: number; y: number } | null>(null);
+    const [deleted, setDeleted] = useState<{ id: string; path: string } | null>(null);  // the last thing deleted, while it can still be put back from here
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
-    const state = useRef({ files, active });
+    const state = useRef({ files, active, expanded });
     const typed = useRef<Record<string, string>>({});  // what is in the editor for each file, the instant it is typed. A save straight after a keystroke must not miss it
     const busy = useRef(false);  // a save is on its way, so a second press of Ctrl+S does not send the same file twice
 
-    state.current = { files, active };
+    state.current = { files, active, expanded };
 
     const shown = files.find(file => file.path === active) ?? null;
     const unsaved = files.some(file => file.current !== file.saved);
 
+    // Reads one folder of the tree. One that has gone is dropped from the tree
     function load(path: string) {
         return getProjectFiles(project.id, path)
             .then(found => setFolders(prev => ({ ...prev, [path]: found })))
-            .catch(problem => setError(reason(problem, 'Could not open that folder')));
+            .catch(() => setFolders(prev => Object.fromEntries(Object.entries(prev).filter(([other]) => other !== path || path === ''))));
     }
 
-    useEffect(() => { load(''); }, [project.id]);
+    useEffect(() => {
+        getProjectFiles(project.id, '')
+            .then(found => setFolders({ '': found }))
+            .catch(problem => setError(reason(problem, 'Could not open the project')));
+    }, [project.id]);
+
+    useEffect(() => {
+        getCodeSettings().then(setSettings).catch(() => {});  // the defaults do until they can be read
+    }, []);
 
     // What is locked shows in the tree, so the tree is read again when the locks change
     useEffect(() => {
@@ -83,23 +127,54 @@ export default function ProjectFiles({ project }: { project: Project }) {
         return () => window.removeEventListener('beforeunload', ask);
     }, [unsaved]);
 
-    // Ctrl+S saves and Ctrl+P finds a file wherever the cursor is, not only inside the editor
+    // Ctrl+S saves, Ctrl+P finds a file and Ctrl+Shift+P lists everything that can be done, wherever the cursor is
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
-            if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;  // the editor has its own, and has dealt with it
+            if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey) return;  // the editor has its own, and has dealt with it
 
-            if (e.key.toLowerCase() === 's') {
+            const key = e.key.toLowerCase();
+
+            if (key === 's' && !e.shiftKey) {
                 e.preventDefault();
                 save();
-            } else if (e.key.toLowerCase() === 'p') {
+            } else if (key === 'p') {
                 e.preventDefault();
-                setFinding(true);
+                if (e.shiftKey) setCommanding(true);
+                else setFinding(true);
             }
         }
 
         window.addEventListener('keydown', handleKey);
         return () => window.removeEventListener('keydown', handleKey);
     }, [project.id]);
+
+    // A menu opened on a row closes at the next click anywhere, or at Escape
+    useEffect(() => {
+        if (!menu) return;
+
+        const close = () => setMenu(null);
+        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
+
+        window.addEventListener('click', close);
+        window.addEventListener('keydown', key);
+        return () => {
+            window.removeEventListener('click', close);
+            window.removeEventListener('keydown', key);
+        };
+    }, [menu]);
+
+    // With autosave on, a file is saved a moment after typing in it stops. Never one a save was just refused for
+    useEffect(() => {
+        if (!settings.autosave || !shown || shown.changed || shown.current === shown.saved) return;
+
+        const timer = setTimeout(() => save(), AUTOSAVE_MS);
+        return () => clearTimeout(timer);
+    }, [settings.autosave, shown?.path, shown?.current, shown?.saved, shown?.changed]);
+
+    function change(next: CodeSettings) {
+        setSettings(next);
+        saveCodeSettings(next).catch(problem => setError(reason(problem, 'Could not save the editor settings')));
+    }
 
     function toggle(path: string) {
         if (expanded.includes(path)) {
@@ -113,7 +188,7 @@ export default function ProjectFiles({ project }: { project: Project }) {
 
     function refresh() {
         setError('');
-        ['', ...expanded].forEach(load);
+        return Promise.all(['', ...state.current.expanded].map(load));
     }
 
     async function open(path: string) {
@@ -142,7 +217,6 @@ export default function ProjectFiles({ project }: { project: Project }) {
     // Saves the file being shown. over true saves it over whatever is on disk, after the person has said so
     async function save(over = false) {
         const file = state.current.files.find(found => found.path === state.current.active);
-
         const content = file ? typed.current[file.path] ?? file.current : '';
 
         if (!file || busy.current || (content === file.saved && !over)) return;
@@ -184,35 +258,172 @@ export default function ProjectFiles({ project }: { project: Project }) {
 
         if (file && file.current !== file.saved && !window.confirm(`Close ${file.name} without saving? What you changed in it will be lost.`)) return;
 
-        delete typed.current[path];
-
-        const left = files.filter(found => found.path !== path);
-        const at = files.findIndex(found => found.path === path);
-
-        setFiles(left);
-        if (active === path) setActive(left[Math.min(at, left.length - 1)]?.path ?? null);
+        drop([path]);
     }
 
-    async function create(path: string) {
-        const wanted = path.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    function closeAll() {
+        const lost = files.filter(file => file.current !== file.saved);
+
+        if (lost.length > 0 && !window.confirm(`Close every file without saving? What you changed in ${lost.map(file => file.name).join(', ')} will be lost.`)) return;
+
+        drop(files.map(file => file.path));
+    }
+
+    // Takes tabs away, and shows the one that was beside the one being shown if that went too
+    function drop(paths: string[]) {
+        const left = files.filter(found => !paths.includes(found.path));
+        const at = files.findIndex(found => found.path === active);
+
+        paths.forEach(path => { delete typed.current[path]; });
+        setFiles(left);
+        if (active !== null && paths.includes(active)) setActive(left[Math.min(at, left.length - 1)]?.path ?? null);
+    }
+
+    // The folder something new goes in by default: the one that was clicked on, or the one the open file is in
+    function beside(entry?: ProjectEntry) {
+        const folder = entry ? (entry.kind === 'folder' ? entry.path : parentOf(entry.path)) : active ? parentOf(active) : '';
+
+        return folder ? `${folder}/` : '';
+    }
+
+    function showFoldersAbove(path: string) {
+        const above: string[] = [];
+
+        for (let folder = parentOf(path); folder; folder = parentOf(folder)) above.push(folder);
+
+        setExpanded(prev => [...new Set([...prev, ...above])]);
+
+        return Promise.all(['', ...above].map(load));
+    }
+
+    async function finishNaming(asked: Naming) {
+        const wanted = asked.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 
         if (!wanted) return;
 
         setError('');
 
         try {
-            const made = await saveProjectFile(project.id, { path: wanted, content: '', version: null, create: true });
-            const above: string[] = [];
+            if (asked.what === 'file') {
+                const made = await saveProjectFile(project.id, { path: wanted, content: '', version: null, create: true });
 
-            for (let folder = parentOf(made.path); folder; folder = parentOf(folder)) above.push(folder);
+                setNaming(null);
+                await showFoldersAbove(made.path);
+                await open(made.path);
+            } else if (asked.what === 'folder') {
+                const made = await makeProjectFolder(project.id, wanted);
 
-            setNaming(null);
-            setExpanded(prev => [...new Set([...prev, ...above])]);
-            await Promise.all(['', ...above].map(load));
-            await open(made.path);
+                setNaming(null);
+                setExpanded(prev => [...new Set([...prev, made.path])]);
+                await showFoldersAbove(made.path);
+                await load(made.path);
+            } else if (asked.source && wanted !== asked.source) {
+                const done = await moveInProject(project.id, asked.source, wanted);
+                const after = (path: string) => moved(path, done.from, done.to);
+
+                // Everything that was known by the old path is now known by the new one: tabs, what was typed, open folders
+                typed.current = Object.fromEntries(Object.entries(typed.current).map(([path, text]) => [after(path), text]));
+                state.current.expanded = state.current.expanded.map(after);
+                setFiles(prev => prev.map(file => (under(file.path, done.from) ? { ...file, path: after(file.path), name: nameOf(after(file.path)) } : file)));
+                setActive(prev => (prev === null ? null : after(prev)));
+                setExpanded(prev => prev.map(after));
+                setFolders(prev => Object.fromEntries(Object.entries(prev).filter(([path]) => !under(path, done.from))));
+                setNaming(null);
+                onProject?.(done.project);
+                await showFoldersAbove(done.to);
+                await refresh();
+            } else {
+                setNaming(null);
+            }
         } catch (problem) {
-            setError(reason(problem, 'Could not make that file'));
+            setError(reason(problem, 'That did not work'));
         }
+    }
+
+    async function remove(entry: { path: string; name: string }) {
+        const lost = files.filter(file => under(file.path, entry.path) && file.current !== file.saved);
+
+        if (lost.length > 0 && !window.confirm(`Delete ${entry.name}? What you changed in ${lost.map(file => file.name).join(', ')} and have not saved will be lost.`)) return;
+
+        setError('');
+
+        try {
+            const gone = await deleteFromProject(project.id, entry.path);
+
+            drop(files.filter(file => under(file.path, entry.path)).map(file => file.path));
+            setExpanded(prev => prev.filter(path => !under(path, entry.path)));
+            state.current.expanded = state.current.expanded.filter(path => !under(path, entry.path));
+            setDeleted(gone);
+            await refresh();
+        } catch (problem) {
+            setError(reason(problem, 'Could not delete that'));
+        }
+    }
+
+    async function putBack() {
+        if (!deleted) return;
+
+        setError('');
+
+        try {
+            const back = await restoreToProject(project.id, deleted.id);
+
+            setDeleted(null);
+            await showFoldersAbove(back.path);
+        } catch (problem) {
+            setError(reason(problem, 'Could not put that back'));
+        }
+    }
+
+    function rename(entry: { path: string }) {
+        setNaming({ what: 'move', value: entry.path, source: entry.path });
+    }
+
+    function rowKey(e: React.KeyboardEvent, entry: ProjectEntry) {
+        if (e.key === 'F2') {
+            e.preventDefault();
+            rename(entry);
+        } else if (e.key === 'Delete') {
+            e.preventDefault();
+            remove(entry);
+        }
+    }
+
+    // Everything that can be done here, by name. Built from what is on the page now, so nothing in it is ever stale
+    function commands(): Command[] {
+        const file = shown;
+        const list: Command[] = [
+            { name: 'Open a file by name', keys: 'Ctrl+P', run: () => setFinding(true) },
+            { name: 'New file', run: () => setNaming({ what: 'file', value: beside() }) },
+            { name: 'New folder', run: () => setNaming({ what: 'folder', value: beside() }) },
+            { name: 'Read the files again', run: () => { refresh(); } },
+            { name: 'Editor settings', run: () => setSetting(true) },
+            ...Object.keys(THEME_NAMES).filter(theme => theme !== settings.theme).map(theme => ({ name: `Theme: ${THEME_NAMES[theme]}`, run: () => change({ ...settings, theme }) })),
+            { name: 'Bigger text', run: () => change({ ...settings, font_size: Math.min(settings.font_size + 1, 40) }) },
+            { name: 'Smaller text', run: () => change({ ...settings, font_size: Math.max(settings.font_size - 1, 8) }) },
+            { name: settings.word_wrap ? 'Stop wrapping long lines' : 'Wrap long lines', run: () => change({ ...settings, word_wrap: !settings.word_wrap }) },
+            { name: settings.minimap ? 'Hide the overview down the side' : 'Show the overview down the side', run: () => change({ ...settings, minimap: !settings.minimap }) },
+            { name: settings.autosave ? 'Stop saving by itself' : 'Save a moment after typing stops', run: () => change({ ...settings, autosave: !settings.autosave }) },
+        ];
+
+        if (file) {
+            list.unshift(
+                { name: `Save ${file.name}`, keys: 'Ctrl+S', run: () => { save(); } },
+                { name: `Close ${file.name}`, run: () => close(file.path) },
+                { name: 'Close every file', run: closeAll },
+                { name: `Rename or move ${file.name}`, keys: 'F2', run: () => rename(file) },
+                { name: `Delete ${file.name}`, run: () => { remove(file); } },
+                { name: 'Find in this file', keys: 'Ctrl+F', run: () => askEditor('actions.find') },
+                { name: 'Find and replace in this file', keys: 'Ctrl+H', run: () => askEditor('editor.action.startFindReplaceAction') },
+                { name: 'Go to a line', keys: 'Ctrl+G', run: () => askEditor('editor.action.gotoLine') },
+                { name: 'Tidy the layout of this file', run: () => askEditor('editor.action.formatDocument') },
+                { name: 'Every editor command', keys: 'F1', run: () => askEditor('editor.action.quickCommand') },
+            );
+        }
+
+        if (deleted) list.unshift({ name: `Put back ${deleted.path}`, run: () => { putBack(); } });
+
+        return list;
     }
 
     function rows(path: string, depth: number): React.ReactNode {
@@ -228,16 +439,24 @@ export default function ProjectFiles({ project }: { project: Project }) {
 
                     return (
                         <div key={entry.path} role="none">
-                            <button
-                                type="button" role="treeitem" aria-expanded={entry.kind === 'folder' ? isOpen : undefined} aria-selected={entry.path === active}
-                                className={`treeRow ${entry.path === active ? 'active' : ''}`} style={{ paddingLeft: `${0.5 + depth * 0.875}rem` }} title={entry.path}
-                                onClick={() => (entry.kind === 'folder' ? toggle(entry.path) : open(entry.path))}
-                            >
-                                <span className="treeTwist">{entry.kind === 'folder' && (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}</span>
-                                {entry.kind === 'folder' ? (isOpen ? <FolderOpen size={15} /> : <Folder size={15} />) : <File size={15} />}
-                                <span className="treeName">{entry.name}</span>
-                                {entry.locked_by && <span className="treeLock" title={note} aria-label={note}><Lock size={12} /></span>}
-                            </button>
+                            <div className={`treeRow ${entry.path === active ? 'active' : ''}`} onContextMenu={e => { e.preventDefault(); setMenu({ entry, x: e.clientX, y: e.clientY }); }}>
+                                <button
+                                    type="button" role="treeitem" aria-expanded={entry.kind === 'folder' ? isOpen : undefined} aria-selected={entry.path === active}
+                                    className="treeOpen" style={{ paddingLeft: `${0.5 + depth * 0.875}rem` }} title={entry.path}
+                                    onClick={() => (entry.kind === 'folder' ? toggle(entry.path) : open(entry.path))} onKeyDown={e => rowKey(e, entry)}
+                                >
+                                    <span className="treeTwist">{entry.kind === 'folder' && (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}</span>
+                                    {entry.kind === 'folder' ? (isOpen ? <FolderOpen size={15} /> : <Folder size={15} />) : <File size={15} />}
+                                    <span className="treeName">{entry.name}</span>
+                                    {entry.locked_by && <span className="treeLock" title={note} aria-label={note}><Lock size={12} /></span>}
+                                </button>
+                                <button
+                                    type="button" className="treeMore" aria-label={`More for ${entry.name}`} title="Rename, delete and more"
+                                    onClick={e => { e.stopPropagation(); const at = e.currentTarget.getBoundingClientRect(); setMenu({ entry, x: at.left, y: at.bottom }); }}
+                                >
+                                    <Ellipsis size={14} />
+                                </button>
+                            </div>
                             {isOpen && <div role="group">{rows(entry.path, depth + 1)}</div>}
                         </div>
                     );
@@ -248,19 +467,23 @@ export default function ProjectFiles({ project }: { project: Project }) {
         );
     }
 
+    const asking = naming && { file: 'Path of the new file', folder: 'Path of the new folder', move: `New path for ${naming.source}` }[naming.what];
+
     return (
-        <div className="codeWork">
+        <div className={`codeWork ${DARK.has(settings.theme) ? 'dark' : ''}`}>
             <aside className="codeTree" aria-label="Files">
                 <div className="treeHead">
                     <span>Files</span>
-                    <button type="button" className="treeButton" aria-label="New file" title="New file" onClick={() => setNaming(active ? `${parentOf(active)}${parentOf(active) ? '/' : ''}` : '')}><FilePlus size={15} /></button>
+                    <button type="button" className="treeButton" aria-label="New file" title="New file" onClick={() => setNaming({ what: 'file', value: beside() })}><FilePlus size={15} /></button>
+                    <button type="button" className="treeButton" aria-label="New folder" title="New folder" onClick={() => setNaming({ what: 'folder', value: beside() })}><FolderPlus size={15} /></button>
                     <button type="button" className="treeButton" aria-label="Read the files again" title="Read the files again" onClick={refresh}><RefreshCw size={14} /></button>
                 </div>
-                {naming !== null && (
-                    <form className="treeNew" onSubmit={e => { e.preventDefault(); create(naming); }}>
+                {naming && (
+                    <form className="treeNew" onSubmit={e => { e.preventDefault(); finishNaming(naming); }}>
+                        <label htmlFor="treeNaming">{asking}</label>
                         <input
-                            autoFocus aria-label="Path of the new file" value={naming} placeholder="folder/name.ext" spellCheck={false}
-                            onChange={e => setNaming(e.target.value)} onKeyDown={e => e.key === 'Escape' && setNaming(null)}
+                            id="treeNaming" autoFocus value={naming.value} placeholder="folder/name" spellCheck={false}
+                            onChange={e => setNaming({ ...naming, value: e.target.value })} onKeyDown={e => e.key === 'Escape' && setNaming(null)}
                         />
                     </form>
                 )}
@@ -286,8 +509,16 @@ export default function ProjectFiles({ project }: { project: Project }) {
 
                 {error && <div className="agentError editNote" role="alert">{error}</div>}
 
+                {deleted && (
+                    <div className="editBar" role="status">
+                        <span>Deleted {deleted.path}. It can be put back for a week.</span>
+                        <button type="button" className="secondaryButton" onClick={putBack}>Put it back</button>
+                        <button type="button" className="editTabClose" aria-label="Dismiss" onClick={() => setDeleted(null)}><X size={13} /></button>
+                    </div>
+                )}
+
                 {shown?.changed && (
-                    <div className="editChanged" role="alert">
+                    <div className="editBar warn" role="alert">
                         <span>{shown.name} was changed on disk after you opened it, so it was not saved.</span>
                         <button type="button" className="secondaryButton" onClick={() => reload(shown.path)}>Load the one on disk</button>
                         <button type="button" className="secondaryButton" onClick={() => save(true)}>Save mine over it</button>
@@ -296,31 +527,45 @@ export default function ProjectFiles({ project }: { project: Project }) {
 
                 {shown ? (
                     <EditorGuard>
-                    <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
-                        <CodeEditor
-                            projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)}
-                            onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }} onSave={() => save()} onQuickOpen={() => setFinding(true)}
-                        />
-                    </Suspense>
+                        <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
+                            <CodeEditor
+                                projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
+                                onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
+                                onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)}
+                            />
+                        </Suspense>
                     </EditorGuard>
                 ) : (
                     <div className="editEmpty">Open a file from the left, or press Ctrl+P to find one by name.</div>
                 )}
 
-                {shown && (
-                    <div className="editStatus">
-                        <span className="editPath" title={shown.path}>{shown.path}</span>
-                        {shown.locked_by && <span className="folderTag">Locked for agents</span>}
-                        <span className="editState">{shown.current === shown.saved ? 'Saved' : 'Not saved'}</span>
+                <div className="editStatus">
+                    <span className="editPath" title={shown?.path}>{shown?.path ?? ''}</span>
+                    {shown?.locked_by && <span className="folderTag">Locked for agents</span>}
+                    {shown && <span className="editState">{shown.current === shown.saved ? 'Saved' : 'Not saved'}</span>}
+                    {shown && (
                         <button type="button" className="secondaryButton" disabled={saving || shown.current === shown.saved} onClick={() => save()}>
                             <Save size={14} />
                             Save
                         </button>
-                    </div>
-                )}
+                    )}
+                    <button type="button" className="secondaryButton" title="Everything that can be done here (Ctrl+Shift+P)" onClick={() => setCommanding(true)}>Commands</button>
+                    <button type="button" className="treeButton" aria-label="Editor settings" title="Editor settings" onClick={() => setSetting(true)}><Settings size={15} /></button>
+                </div>
             </section>
 
+            {menu && (
+                <div className="menuPopup treeMenu" role="menu" aria-label={`Actions for ${menu.entry.name}`} style={{ left: menu.x, top: menu.y }}>
+                    <button type="button" role="menuitem" onClick={() => setNaming({ what: 'file', value: beside(menu.entry) })}>New file here</button>
+                    <button type="button" role="menuitem" onClick={() => setNaming({ what: 'folder', value: beside(menu.entry) })}>New folder here</button>
+                    <button type="button" role="menuitem" onClick={() => rename(menu.entry)}>Rename or move</button>
+                    <button type="button" role="menuitem" className="danger" onClick={() => remove(menu.entry)}>Delete</button>
+                </div>
+            )}
+
             {finding && <QuickOpen projectId={project.id} onOpen={open} onClose={() => setFinding(false)} />}
+            {commanding && <CommandPalette commands={commands()} onClose={() => setCommanding(false)} />}
+            {setting && <CodeSettingsModal settings={settings} onChange={change} onClose={() => setSetting(false)} />}
         </div>
     );
 }
