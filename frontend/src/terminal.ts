@@ -12,8 +12,9 @@ export type Joined = {
 // Joins the page to a terminal that is running on the server. What the terminal prints arrives over one open
 // connection, and every piece says how far it goes, so after a dropped connection the page asks again from exactly
 // there: nothing is shown twice and nothing is missed. What is typed is sent one request at a time, so it always
-// arrives in the order it was typed. onEnded is called once, when the shell has ended or the terminal has been closed.
-export function joinTerminal(projectId: string, id: string, onData: (bytes: Uint8Array) => void, onEnded: () => void): Joined {
+// arrives in the order it was typed. onEnded is called once: with how the shell ended, or with gone true when the
+// terminal is no longer on the server at all, having been closed from somewhere else.
+export function joinTerminal(projectId: string, id: string, onData: (bytes: Uint8Array) => void, onEnded: (code: number | null, gone: boolean) => void): Joined {
   const base = `/api/projects/${projectId}/terminals/${id}`;
   let at = 0;
   let left = false;
@@ -22,11 +23,11 @@ export function joinTerminal(projectId: string, id: string, onData: (bytes: Uint
   let waiting = '';
   let sending = false;
 
-  function end() {
+  function end(code: number | null, gone: boolean) {
     if (left) return;
 
     leave();
-    onEnded();
+    onEnded(code, gone);
   }
 
   function listen() {
@@ -38,7 +39,7 @@ export function joinTerminal(projectId: string, id: string, onData: (bytes: Uint
       const message = JSON.parse(event.data);
 
       if (message.ended) {
-        end();
+        end(message.code ?? null, false);
         return;
       }
 
@@ -54,8 +55,8 @@ export function joinTerminal(projectId: string, id: string, onData: (bytes: Uint
       if (left) return;
 
       getTerminals(projectId)
-        .then(found => (found.terminals.some(terminal => terminal.id === id) ? again() : end()))
-        .catch(again);
+        .then(found => (found.terminals.some(terminal => terminal.id === id) ? again() : end(null, true)))
+        .catch(() => again());
     };
   }
 

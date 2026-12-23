@@ -25,10 +25,11 @@ type TerminalViewProps = {
     id: string;
     dark: boolean;
     fontSize: number;
-    onEnded: () => void;  // its shell ended, or it was closed somewhere else
+    kept?: boolean;  // it ran one command and stays after it: what it printed can still be read, and it says how it ended
+    onEnded: (gone: boolean) => void;  // its shell ended, or with gone true it was closed somewhere else and is no longer there
 };
 
-export default function TerminalView({ projectId, id, dark, fontSize, onEnded }: TerminalViewProps) {
+export default function TerminalView({ projectId, id, dark, fontSize, kept, onEnded }: TerminalViewProps) {
     const host = useRef<HTMLDivElement>(null);
     const shown = useRef<{ terminal: Terminal; fit: () => void } | null>(null);
     const ended = useRef(onEnded);
@@ -40,7 +41,11 @@ export default function TerminalView({ projectId, id, dark, fontSize, onEnded }:
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize, theme: dark ? DARK : LIGHT, cursorBlink: true, scrollback: 10000,
         });
         const fitter = new FitAddon();
-        const joined = joinTerminal(projectId, id, bytes => terminal.write(bytes), () => ended.current());
+        const joined = joinTerminal(projectId, id, bytes => terminal.write(bytes), (code, gone) => {
+            if (kept && !gone) terminal.write(`\r\n\x1b[2m[ended${code ? ` with code ${code}` : ''}]\x1b[0m\r\n`);
+
+            ended.current(gone);
+        });
         let told = '';
 
         // Makes the terminal as many columns and rows as fit in its panel, and tells the shell when that changes

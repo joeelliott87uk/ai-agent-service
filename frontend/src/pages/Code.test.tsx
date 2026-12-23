@@ -17,6 +17,7 @@ vi.mock('../api', async importOriginal => ({
   getProjectFiles: vi.fn(),
   getProjectFile: vi.fn(),
   getTerminals: vi.fn(),
+  getServers: vi.fn(),
   startTerminal: vi.fn(),
   browseFolders: vi.fn(),
 }));
@@ -81,8 +82,9 @@ function renderCode(path = '/code') {
 
 beforeEach(() => {
   window.localStorage.clear();
-  vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [{ id: 't-1', name: 'PowerShell', number: 1 }], shells: ['PowerShell'] });
+  vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [{ id: 't-1', name: 'PowerShell', number: 1, kept: false, ended: false }], shells: ['PowerShell'] });
   vi.mocked(api.startTerminal).mockReset();
+  vi.mocked(api.getServers).mockReset().mockResolvedValue([]);
   vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
   vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
   vi.mocked(api.browseFolders).mockReset().mockImplementation(async path => (path === shopFolder.path ? shopFolder : work));

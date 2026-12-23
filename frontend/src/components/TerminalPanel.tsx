@@ -13,7 +13,7 @@ function reason(problem: unknown, fallback: string) {
 }
 
 function label(terminal: TerminalInfo) {
-    return terminal.number === 1 ? terminal.name : `${terminal.name} ${terminal.number}`;
+    return terminal.kept || terminal.number === 1 ? terminal.name : `${terminal.name} ${terminal.number}`;  // one that runs a server is known by the server's name
 }
 
 function keptShell() {
@@ -28,12 +28,13 @@ type TerminalPanelProps = {
     projectId: string;
     dark: boolean;
     fontSize: number;
+    show?: { id: string } | null;  // a terminal started somewhere else on the page, such as a server's, to be shown now
 };
 
 // The owner's terminals in a project: one tab each, and the one that is chosen shown under them. They run on the
 // server, so the ones that were open are here again when the panel or the page is opened again. Opening the panel with
 // none running starts one
-export default function TerminalPanel({ projectId, dark, fontSize }: TerminalPanelProps) {
+export default function TerminalPanel({ projectId, dark, fontSize, show }: TerminalPanelProps) {
     const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null);
     const [shells, setShells] = useState<string[]>([]);
     const [shell, setShell] = useState<string | null>(keptShell);
@@ -76,6 +77,19 @@ export default function TerminalPanel({ projectId, dark, fontSize }: TerminalPan
 
         return () => { current = false; };
     }, [projectId]);
+
+    // A terminal started somewhere else is read in with whatever else has changed, and shown
+    useEffect(() => {
+        if (!show) return;
+
+        let current = true;
+
+        getTerminals(projectId)
+            .then(found => { if (current) { setTerminals(found.terminals); setActive(found.terminals.some(terminal => terminal.id === show.id) ? show.id : found.terminals[found.terminals.length - 1]?.id ?? null); } })
+            .catch(() => {});
+
+        return () => { current = false; };
+    }, [show]);
 
     // Takes a terminal off the page, and shows the one that was beside it
     function forget(id: string) {
@@ -130,7 +144,10 @@ export default function TerminalPanel({ projectId, dark, fontSize }: TerminalPan
             {shown ? (
                 <LoadGuard message="The terminal could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="ideSoon">Loading the terminal…</div>}>
-                        <TerminalView key={shown.id} projectId={projectId} id={shown.id} dark={dark} fontSize={fontSize} onEnded={() => forget(shown.id)} />
+                        <TerminalView
+                            key={shown.id} projectId={projectId} id={shown.id} dark={dark} fontSize={fontSize} kept={shown.kept}
+                            onEnded={gone => (shown.kept && !gone ? setTerminals(prev => (prev ?? []).map(terminal => (terminal.id === shown.id ? { ...terminal, ended: true } : terminal))) : forget(shown.id))}
+                        />
                     </Suspense>
                 </LoadGuard>
             ) : (

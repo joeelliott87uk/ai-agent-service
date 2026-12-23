@@ -1,0 +1,83 @@
+"""A project's servers, as the page reaches them: what there is to run, whether each is ready, and starting and stopping
+them. They run in the owner's terminals, so the same rule holds: only this app's own pages get here."""
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from app.api.projects import project_for
+from app.api.terminals import from_this_app
+from app.auth.deps import current_user
+from app.persistence.database import get_session
+from app.runtime import servers
+
+router = APIRouter(dependencies=[Depends(from_this_app)])
+
+
+class KeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=300)
+
+
+class FixRequest(KeyRequest):
+    need: str = Field(min_length=1, max_length=200)  # the need to put right, by its name
+
+
+class OwnServer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=60)
+    folder: str = Field(default="", max_length=500)  # inside the project. Empty is the project's own folder
+    command: str = Field(min_length=1, max_length=2000)
+
+
+class OwnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    servers: list[OwnServer] = Field(max_length=servers.MOST_OWN)  # the whole list
+
+
+def done(work):
+    try:
+        return work()
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Server not found")
+    except servers.Refused as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+@router.get("/projects/{project_id}/servers")
+def list_servers(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    return servers.listing(project_for(session, project_id, user))
+
+
+@router.post("/projects/{project_id}/servers/start")
+def start_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Starts a server, or starts it again if it is running. Answers with the terminal it runs in."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: servers.start(project, body.key).shown())
+
+
+@router.post("/projects/{project_id}/servers/stop", status_code=204)
+def stop_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    servers.stop(project_for(session, project_id, user), body.key)
+
+
+@router.post("/projects/{project_id}/servers/fix")
+def fix_server(project_id: uuid.UUID, body: FixRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs the command that meets one of a server's needs, such as installing its packages."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: servers.fix(project, body.key, body.need).shown())
+
+
+@router.put("/projects/{project_id}/servers/own")
+def set_own_servers(project_id: uuid.UUID, body: OwnRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+
+    done(lambda: servers.set_own(session, project, [server.model_dump() for server in body.servers]))
+
+    return servers.listing(project)

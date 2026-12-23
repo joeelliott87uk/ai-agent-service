@@ -4285,6 +4285,317 @@ button.lockName:hover{
     text-align: center;
 }
 
+/* A file and a view share the middle of the window: one is on top at a time */
+
+.editFile,
+.editView{
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.editFile[hidden]{
+    display: none;
+}
+
+/* A server's light, the three of a traffic light */
+
+.light{
+    flex-shrink: 0;
+    width: 0.5625rem;
+    height: 0.5625rem;
+    border-radius: 50%;
+    background: #1a7f37;
+}
+
+.light.amber{
+    background: #d39b00;
+}
+
+.light.red{
+    background: #c62828;
+}
+
+/* The servers in the bar across the top: their lights, and one button for all of them */
+
+.serverControl{
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    margin-right: 0.5rem;
+    padding-right: 0.5rem;
+    border-right: 1px solid var(--ide-line);
+}
+
+.serverLights{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    height: 1.75rem;
+    padding: 0 0.375rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    cursor: pointer;
+}
+
+.serverLights:hover{
+    background: var(--ide-hover);
+}
+
+.serverButton,
+.serverNone{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 1.625rem;
+    padding: 0 0.625rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.5rem;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.serverNone{
+    margin-right: 0.5rem;
+    color: var(--ide-dim);
+}
+
+.serverButton:hover:not(:disabled),
+.serverNone:hover{
+    border-color: var(--ide-dim);
+    color: var(--ide-text);
+}
+
+.serverButton:disabled,
+.ideButton:disabled{
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* The servers one by one, in the panel down the left */
+
+.serverCard{
+    padding-bottom: 0.625rem;
+}
+
+.serverCard .accessRow{
+    gap: 0.375rem;
+}
+
+.serverCard .accessRow .light{
+    margin: 0 0.25rem 0 0.125rem;
+}
+
+.serverState,
+.serverCommand,
+.serverNeeds{
+    margin-left: 1.3125rem;  /* under the name, clear of the light */
+}
+
+.serverState{
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+    overflow-wrap: anywhere;
+}
+
+.serverState .linkButton{
+    padding: 0;
+    font-size: inherit;
+    text-align: left;
+}
+
+.serverCommand{
+    display: block;
+    margin-top: 0.25rem;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.6875rem;
+    color: var(--ide-dim);
+}
+
+.serverNeeds{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-top: 0.375rem;
+    list-style: none;
+    font-size: 0.75rem;
+}
+
+.serverNeeds li{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 1.5rem;
+    color: #c62828;
+}
+
+.serverNeeds li.met{
+    color: var(--ide-dim);
+}
+
+.serverNeeds li.met svg{
+    color: #1a7f37;
+}
+
+.serverNeeds span{
+    flex: 1;
+    min-width: 0;
+    color: var(--ide-text);
+}
+
+.serverNeeds li.met span{
+    color: var(--ide-dim);
+}
+
+.serverNeeds .secondaryButton,
+.serverAdd .secondaryButton,
+.accessView > .secondaryButton{
+    padding: 0.1875rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.accessView > .secondaryButton{
+    align-self: flex-start;
+    padding: 0.375rem 0.75rem;
+}
+
+.serverAdd{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding-top: 0.625rem;
+    border-top: 1px solid var(--ide-line);
+}
+
+.serverAdd label{
+    display: flex;
+    flex-direction: column;
+    gap: 0.1875rem;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.serverAdd input,
+.liveAddress,
+.liveSide,
+.liveSize{
+    height: 1.625rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font: inherit;
+    font-size: 0.8rem;
+}
+
+.serverAddActions{
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+.serverAdd .primaryButton{
+    align-self: auto;
+}
+
+/* The live view: a bar for the address and the screen, and the page under it */
+
+.liveView{
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.liveBar{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 0.375rem;
+    height: var(--ide-bar);
+    padding: 0 0.5rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+}
+
+.liveAddress{
+    flex: 1;
+    min-width: 6rem;
+}
+
+.liveSize{
+    max-width: 13rem;
+    padding: 0 0.25rem;
+}
+
+.liveSize option{
+    background: #ffffff;
+    color: #111111;
+}
+
+.liveSide{
+    width: 4.25rem;
+    padding: 0 0.25rem 0 0.5rem;
+}
+
+.liveBy,
+.liveScale{
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.liveScale{
+    width: 2.5rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.liveSpace{
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--ide-bg);
+}
+
+.liveSpace.sized{
+    align-items: flex-start;
+    justify-content: center;
+    background: var(--ide-hover);
+}
+
+.liveScreen{
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    background: #ffffff;
+}
+
+.liveSpace.sized .liveScreen{
+    flex: none;
+    display: block;
+    box-shadow: 0 0 0 1px var(--ide-line);
+}
+
+.liveScreen iframe{
+    flex: 1;
+    display: block;
+    border: none;
+    background: #ffffff;
+    transform-origin: 0 0;
+}
+
 /* The edge between two panels. It is one line to look at, and wider than that to take hold of */
 
 .ideEdge{
@@ -4550,6 +4861,27 @@ body.resizing{
     border-top: 1px solid #e5e5e5;
     border-radius: 0;
     box-shadow: none;
+}
+
+/* What the agent is told the owner is looking at, said plainly above what they type */
+
+.chatLooking{
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    padding: 0 0.375rem;
+    font-size: 0.75rem;
+    color: #777777;
+    white-space: nowrap;
+}
+
+.chatLooking span{
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .chat.placed .composer textarea{

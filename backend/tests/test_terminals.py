@@ -90,17 +90,15 @@ def test_it_is_told_when_the_panel_changes_size(client, project):
     assert client.post(f"{path}/{terminal['id']}/size", json={"cols": 1, "rows": 43}).status_code == 422
 
 
-def test_the_services_own_secrets_are_not_handed_to_the_shell(client, project, tmp_path, monkeypatch):
-    (tmp_path / ".env").write_text("OPENAI_API_KEY=from-the-env-file\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("OPENAI_API_KEY", "from-the-env-file")
-    monkeypatch.setenv("ORDINARY", "kept")
+def test_the_shell_has_the_owners_keys_and_never_the_address_of_this_services_database(client, project, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "the-owners-key")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///the-services-own.db")
     path = f"/projects/{project['id']}/terminals"
     terminal = client.post(path, json={}).json()
 
-    client.post(f"{path}/{terminal['id']}/input", json={"data": "echo key=[$OPENAI_API_KEY] other=[$ORDINARY]\n"})
+    client.post(f"{path}/{terminal['id']}/input", json={"data": "echo key=[$OPENAI_API_KEY] data=[$DATABASE_URL]\n"})
 
-    assert "key=[] other=[kept]" in printed(client, project, terminal, "other=[kept]")
+    assert "key=[the-owners-key] data=[]" in printed(client, project, terminal, "data=[]")
 
 
 def test_closing_a_terminal_ends_what_was_running_in_it(client, project):

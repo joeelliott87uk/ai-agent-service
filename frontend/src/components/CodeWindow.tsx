@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
 import type { Command } from './CommandPalette';
+import LiveView from './LiveView';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
+import ServerControl from './ServerControl';
+import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
 import TerminalPanel from './TerminalPanel';
 
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
+    { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
 ];
@@ -142,12 +147,39 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: shape.bottom ? 'Hide the terminal panel' : 'Show the terminal panel', keys: 'Ctrl+J', run: toggles.bottom },
         { name: shape.right ? 'Hide the agents panel' : 'Show the agents panel', keys: 'Ctrl+Alt+B', run: toggles.right },
         ...SIDES.filter(side => side.id !== shape.side).map(side => ({ name: `Show: ${side.name}`, run: () => show(side.id) })),
+        { name: 'Start the servers, or start them again', run: () => { run.startAll(); } },
+        { name: 'Stop the servers', run: () => { run.stopAll(); } },
+        { name: 'Show the live view', run: () => showLive() },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
         ...PAGES.filter(page => page.to !== '/code').map(page => ({ name: `Go to ${page.name}`, run: () => leave(page.to) })),
     ];
 
-    const files = useProjectFiles(project, onChange, more);
+    const [terminal, setTerminal] = useState<{ id: string } | null>(null);  // the terminal the panel is asked to show
+    const [live, setLive] = useState(false);  // whether the live view has a tab
+    const run = useServers(project.id, started => (started ? showTerminal(started.id) : setTerminal({ id: '' })));
+    const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
+    const files = useProjectFiles(project, onChange, more, live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} />, close: () => setLive(false) }] : []);
+
+    function showTerminal(id: string) {
+        setTerminal({ id });
+        reshape({ bottom: true });
+    }
+
+    function showLive() {
+        setLive(true);
+        files.view('live');
+    }
+
+    // The page of a server that has just come up is shown without being asked for
+    const seen = useRef(new Set<string>());
+
+    useEffect(() => {
+        const fresh = run.going.filter(server => server.address && !seen.current.has(`${server.terminal} ${server.address}`));
+
+        fresh.forEach(server => seen.current.add(`${server.terminal} ${server.address}`));
+        if (fresh.length > 0) showLive();
+    }, [addresses.map(found => found.address).join(' ')]);
     const unsaved = useRef(files.unsaved);
 
     unsaved.current = files.unsaved;
@@ -202,6 +234,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     <span>Search files or run a command</span>
                 </button>
                 <div className="ideToggles">
+                    {!project.missing && <ServerControl run={run} onDetails={() => reshape({ side: 'servers', lastSide: 'servers' })} onLive={showLive} />}
                     <button type="button" className="ideButton" aria-label="Left panel" aria-pressed={Boolean(shape.side)} title="Show or hide the left panel (Ctrl+B)" onClick={toggles.side}><PanelLeft size={16} /></button>
                     <button type="button" className="ideButton" aria-label="Terminal panel" aria-pressed={shape.bottom} title="Show or hide the terminal panel (Ctrl+J)" onClick={toggles.bottom}><PanelBottom size={16} /></button>
                     <button type="button" className="ideButton" aria-label="Agents panel" aria-pressed={shape.right} title="Show or hide the agents panel (Ctrl+Alt+B)" onClick={toggles.right}><PanelRight size={16} /></button>
@@ -224,6 +257,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
+                            {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}
                         </div>
@@ -239,7 +273,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} />
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} />
                             </section>
                         </>
                     )}
@@ -254,6 +288,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                                     projectId: project.id,
                                     projectName: project.name,
                                     agentIds: project.agents.map(agent => agent.id),
+                                    looking: files.looking,
                                     onWorkHere: agentId => setProjectAgent(project.id, agentId, true).then(onChange),
                                     empty: (
                                         <div className="ideNone">

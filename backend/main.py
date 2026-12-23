@@ -29,6 +29,7 @@ from app.api.projects import router as projects_router
 from app.api.runs import router as runs_router
 from app.api.panel import router as panel_router
 from app.api.secrets import router as secrets_router
+from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
 from app.api.settings import router as settings_router
 from app.api.stream import router as stream_router
@@ -124,6 +125,7 @@ app.include_router(projects_router)
 app.include_router(runs_router)
 app.include_router(panel_router)
 app.include_router(secrets_router)
+app.include_router(servers_router)
 app.include_router(mcp_router)
 app.include_router(settings_router)
 app.include_router(stream_router)

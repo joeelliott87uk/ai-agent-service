@@ -34,6 +34,10 @@ for (const kind of ['typescriptDefaults', 'javascriptDefaults']) {
     scripts?.[kind]?.setDiagnosticsOptions?.({ noSemanticValidation: true, noSyntaxValidation: false });
 }
 
+// Kinds of file the editor has no colours of its own for, shown with the ones of the kind they are written most like
+monaco.languages.register({ id: 'ini', extensions: ['.toml', '.cfg', '.conf', '.env', '.editorconfig'], filenames: ['.env', '.gitconfig', '.npmrc'], filenamePatterns: ['.env.*'] });
+monaco.languages.register({ id: 'shell', filenames: ['.gitignore', '.dockerignore', '.gitattributes'] });
+
 export type EditorFile = { path: string; content: string; revision: number };  // revision goes up when content was read from disk again
 
 type CodeEditorProps = {
@@ -45,7 +49,7 @@ type CodeEditorProps = {
     onSave: () => void;
     onQuickOpen: () => void;
     onCommands: () => void;
-    onPlace?: (place: { line: number; column: number; language: string } | null) => void;  // told where the cursor is, and what kind of file this is
+    onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
 
 function look(settings: CodeSettings): monaco.editor.IEditorOptions {
@@ -73,7 +77,12 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
 
         const known = monaco.languages.getLanguages().find(language => language.id === id);
 
-        calls.current.onPlace?.({ line: at.lineNumber, column: at.column, language: known?.aliases?.[0] ?? id });
+        const chosen = editor.current?.getSelection();
+
+        calls.current.onPlace?.({
+            line: at.lineNumber, column: at.column, language: known?.aliases?.[0] ?? id,
+            selected: chosen && !chosen.isEmpty() ? [chosen.startLineNumber, chosen.endColumn === 1 && chosen.endLineNumber > chosen.startLineNumber ? chosen.endLineNumber - 1 : chosen.endLineNumber] : null,
+        });
     }
 
     useEffect(() => {
@@ -87,6 +96,7 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, () => calls.current.onCommands());
         editor.current = made;
         made.onDidChangeCursorPosition(tell);
+        made.onDidChangeCursorSelection(tell);
 
         const act = (event: Event) => {
             made.focus();

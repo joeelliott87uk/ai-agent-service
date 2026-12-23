@@ -54,7 +54,7 @@ describe('joinTerminal', () => {
 
   it('listens again from where it got to when the connection drops, so nothing is shown twice or missed', async () => {
     vi.useFakeTimers();
-    vi.mocked(api.getTerminals).mockResolvedValue({ terminals: [{ id: 't-1', name: 'sh', number: 1 }], shells: [] });
+    vi.mocked(api.getTerminals).mockResolvedValue({ terminals: [{ id: 't-1', name: 'sh', number: 1, kept: false, ended: false }], shells: [] });
     joinTerminal('p-1', 't-1', () => {}, () => {});
 
     FakeSource.made[0].say({ at: 120, data: btoa('x') });
@@ -73,6 +73,7 @@ describe('joinTerminal', () => {
     FakeSource.made[0].say({ ended: true, code: 0 });
 
     expect(ended).toHaveBeenCalledTimes(1);
+    expect(ended).toHaveBeenCalledWith(0, false);
     expect(FakeSource.made[0].closed).toBe(true);
   });
 
@@ -82,7 +83,7 @@ describe('joinTerminal', () => {
     joinTerminal('p-1', 't-1', () => {}, ended);
 
     FakeSource.made[0].onerror?.();
-    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledWith(null, true));
 
     expect(FakeSource.made).toHaveLength(1);
   });

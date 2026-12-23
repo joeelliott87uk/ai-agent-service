@@ -6,6 +6,9 @@ A terminal belongs to the server, not to the page. It carries on while its panel
 the last of what it printed is kept so the page can show it again when it comes back. Nothing is written to disk and
 nothing outlives the server.
 
+A terminal can also be started to run one command and nothing else, which is how a project's servers are run. That
+kind is kept after its command ends, so what it printed last can still be read.
+
 These are for the owner. Agents never reach them: an agent's commands go through its own tools, which are held to the
 project's locks and limits."""
 import os
@@ -15,8 +18,6 @@ import subprocess
 import threading
 import uuid
 from pathlib import Path
-
-from dotenv import dotenv_values, find_dotenv
 
 WINDOWS = os.name == "nt"
 MOST = 8  # terminals open at once in one project
@@ -90,13 +91,13 @@ def shells():
     return found
 
 
+NOT_PASSED_ON = {"DATABASE_URL"}  # where this service keeps its own data. A project that reads the same name would write into it
+
+
 def clean_environment():
-    """What a shell is started with: what the server has, without the keys the server read from its own .env file. Those
-    are the service's secrets, and a terminal that carried them would hand them to every program run in it and show
-    them to anyone looking at the screen."""
-    kept_in = find_dotenv(usecwd=True)
-    secret = set(dotenv_values(kept_in)) if kept_in else set()
-    environment = {name: value for name, value in os.environ.items() if name not in secret}
+    """What a shell is started with: everything the server has, keys for the model providers included, since this is
+    the owner's own computer and their own terminal. The one thing held back is the address of this service's database."""
+    environment = {name: value for name, value in os.environ.items() if name not in NOT_PASSED_ON}
 
     if not WINDOWS:
         environment.update(TERM="xterm-256color", COLORTERM="truecolor")
@@ -216,12 +217,19 @@ class WindowsShell:
         return self.process.wait()
 
 
+def one_command(command):
+    """How one command line is run without a shell staying open after it: by the command shell every computer of this
+    kind has."""
+    return [shutil.which("cmd.exe") or "cmd.exe", "/d", "/s", "/c", command] if WINDOWS else [shutil.which("sh") or "/bin/sh", "-c", command]
+
+
 class Terminal:
-    def __init__(self, project_id, number, name, command, folder, cols, rows):
+    def __init__(self, project_id, number, name, command, folder, cols, rows, kept=False):
         self.id = uuid.uuid4().hex
         self.project_id = project_id
         self.number = number
         self.name = name
+        self.is_kept = kept  # it stays, with what it printed, after its command has ended
         self.kept = bytearray()
         self.begins = 0  # how many bytes were printed before the first one still kept
         self.ended = False
@@ -256,25 +264,39 @@ class Terminal:
             return bytes(self.kept[start - self.begins:start - self.begins + READ_BYTES]), min(start + READ_BYTES, end)
 
     def shown(self):
-        return {"id": self.id, "name": self.name, "number": self.number}
+        return {"id": self.id, "name": self.name, "number": self.number, "kept": self.is_kept, "ended": self.ended}
+
+    def text(self):
+        """What it printed that is still kept, as text."""
+        with self.lock:
+            return bytes(self.kept).decode("utf-8", "replace")
 
 
-def start(project, shell=None, cols=80, rows=24):
-    """Starts a shell in the project's folder. shell is one of the names from shells(), or None for the first of them."""
-    folder = Path(project.path)
+def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None):
+    """Starts a shell in the project's folder. shell is one of the names from shells(), or None for the first of them.
+    With run, it runs that one command instead, in the folder `inside` the project, under the name given, and is kept
+    after the command ends."""
+    folder = (Path(project.path) / inside).resolve()
 
-    if not folder.is_dir():
+    if not Path(project.path).is_dir():
         raise Refused("That project's folder is no longer on this computer.")
 
-    found = shells()
+    if not folder.is_dir() or not folder.is_relative_to(Path(project.path).resolve()):
+        raise Refused("That folder is not in the project.")
 
-    if not found:
-        raise Refused("No shell was found on this computer.")
+    if run is None:
+        found = shells()
 
-    if shell is not None and shell not in found:
-        raise Refused("That shell is not on this computer.")
+        if not found:
+            raise Refused("No shell was found on this computer.")
 
-    name = shell or next(iter(found))
+        if shell is not None and shell not in found:
+            raise Refused("That shell is not on this computer.")
+
+        name = shell or next(iter(found))
+        command = found[name]
+    else:
+        command = one_command(run)
 
     with guard:
         mine = [terminal for terminal in open_terminals.values() if terminal.project_id == project.id and not terminal.ended]
@@ -285,7 +307,7 @@ def start(project, shell=None, cols=80, rows=24):
         number = max((terminal.number for terminal in mine), default=0) + 1
 
         try:
-            terminal = Terminal(project.id, number, name, found[name], str(folder), cols, rows)
+            terminal = Terminal(project.id, number, name, command, str(folder), cols, rows, kept=run is not None)
         except OSError as error:
             raise Refused(f"{name} could not be started: {error}")
 
@@ -297,7 +319,7 @@ def start(project, shell=None, cols=80, rows=24):
 def of(project_id):
     """The terminals running in a project, oldest first. One whose shell has ended is forgotten here."""
     with guard:
-        for gone in [terminal.id for terminal in open_terminals.values() if terminal.ended]:
+        for gone in [terminal.id for terminal in open_terminals.values() if terminal.ended and not terminal.is_kept]:
             del open_terminals[gone]
 
         return sorted((terminal for terminal in open_terminals.values() if terminal.project_id == project_id), key=lambda terminal: terminal.number)

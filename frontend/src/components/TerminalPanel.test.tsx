@@ -13,13 +13,13 @@ vi.mock('../api', async importOriginal => ({
 
 // What draws a terminal needs a real browser. This stands in for it, with a button that says its shell ended
 vi.mock('./TerminalView', () => ({
-  default: ({ id, dark, fontSize, onEnded }: { id: string; dark: boolean; fontSize: number; onEnded: () => void }) => (
-    <div data-testid="terminal" data-id={id} data-dark={dark} data-size={fontSize}><button type="button" onClick={onEnded}>shell ends</button></div>
+  default: ({ id, dark, fontSize, onEnded }: { id: string; dark: boolean; fontSize: number; onEnded: (gone: boolean) => void }) => (
+    <div data-testid="terminal" data-id={id} data-dark={dark} data-size={fontSize}><button type="button" onClick={() => onEnded(false)}>shell ends</button><button type="button" onClick={() => onEnded(true)}>closed elsewhere</button></div>
   ),
 }));
 
-const first = { id: 't-1', name: 'PowerShell', number: 1 };
-const second = { id: 't-2', name: 'PowerShell', number: 2 };
+const first = { id: 't-1', name: 'PowerShell', number: 1, kept: false, ended: false };
+const second = { id: 't-2', name: 'PowerShell', number: 2, kept: false, ended: false };
 const shells = ['PowerShell', 'Command Prompt', 'Git Bash'];
 
 function renderPanel() {
@@ -29,7 +29,7 @@ function renderPanel() {
 beforeEach(() => {
   window.localStorage.clear();
   vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [first, second], shells });
-  vi.mocked(api.startTerminal).mockReset().mockResolvedValue({ id: 't-3', name: 'PowerShell', number: 3 });
+  vi.mocked(api.startTerminal).mockReset().mockResolvedValue({ id: 't-3', name: 'PowerShell', number: 3, kept: false, ended: false });
   vi.mocked(api.closeTerminal).mockReset().mockResolvedValue(undefined);
 });
 
@@ -63,7 +63,7 @@ describe('TerminalPanel', () => {
   });
 
   it('starts another with the shell that was picked, and remembers the pick', async () => {
-    vi.mocked(api.startTerminal).mockResolvedValue({ id: 't-3', name: 'Git Bash', number: 3 });
+    vi.mocked(api.startTerminal).mockResolvedValue({ id: 't-3', name: 'Git Bash', number: 3, kept: false, ended: false });
     const user = userEvent.setup();
     renderPanel();
 
@@ -117,5 +117,29 @@ describe('TerminalPanel', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('8 terminals are open in this project already. Close one first.');
     expect(screen.getByRole('tab', { name: 'PowerShell 2' })).toBeInTheDocument();
+  });
+
+  it('keeps the tab of a server that stopped, so what it printed can be read, and drops it once it is closed elsewhere', async () => {
+    vi.mocked(api.getTerminals).mockResolvedValue({ terminals: [{ id: 't-5', name: 'React (frontend)', number: 4, kept: true, ended: false }], shells });
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(await screen.findByRole('button', { name: 'shell ends' }));
+
+    expect(screen.getByRole('tab', { name: 'React (frontend)' })).toBeInTheDocument();  // known by the server's name, with no number
+
+    await user.click(screen.getByRole('button', { name: 'closed elsewhere' }));
+
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+
+  it('shows a terminal that was started somewhere else on the page', async () => {
+    const shown = render(<TerminalPanel projectId="p-1" dark={false} fontSize={14} />);
+
+    await screen.findByRole('tab', { name: 'PowerShell 2' });
+    vi.mocked(api.getTerminals).mockResolvedValue({ terminals: [first, second, { id: 't-5', name: 'React (frontend)', number: 3, kept: true, ended: false }], shells });
+    shown.rerender(<TerminalPanel projectId="p-1" dark={false} fontSize={14} show={{ id: 't-5' }} />);
+
+    expect(await screen.findByRole('tab', { name: 'React (frontend)' })).toHaveAttribute('aria-selected', 'true');
   });
 });
