@@ -390,6 +390,145 @@ def test_a_search_gives_back_only_the_best_and_says_there_are_more(home, folder,
     assert projects.find_files(project, "")["more"] is True and len(projects.find_files(project, "")["files"]) == 2
 
 
+# The owner's own files: new folders, renaming, moving and deleting.
+
+def test_a_folder_is_made_and_never_over_something_that_is_there(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+
+    assert projects.make_folder(project, "docs/guides") == {"path": "docs/guides", "name": "guides"} and (folder / "docs" / "guides").is_dir()
+
+    for path, why in (("src", "already in the project"), ("docs/guides", "already in the project"), ("../beside", "not inside"), ("a/ /b", "plain path")):
+        with pytest.raises(Refused, match=why):
+            projects.make_folder(project, path)
+
+    assert not (folder.parent / "beside").exists()
+
+
+def test_a_file_or_folder_is_renamed_or_moved_inside_the_project(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+
+    assert projects.move(session, project, "src/train.py", "src/fit.py") == {"from": "src/train.py", "to": "src/fit.py", "kind": "file"}
+    assert projects.move(session, project, "src", "code/python")["kind"] == "folder"  # the folders on the way are made
+    assert (folder / "code" / "python" / "fit.py").read_text(encoding="utf-8") == "STEPS = 10\n" and not (folder / "src").exists()
+
+
+def test_nothing_is_ever_moved_onto_something_else_out_of_the_project_or_into_itself(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    before = everything(folder)
+
+    for source, target, why in (
+        ("src/train.py", "data/scratch.txt", "already in the project"), ("src", "models", "already in the project"),
+        ("src/train.py", "../train.py", "not inside"), ("../lab", "src/lab", "not inside"),
+        ("src", "src/inner/src", "into itself"), ("nowhere.py", "src/x.py", "is not in the project"), ("src/train.py", "src/ /x.py", "plain path"),
+    ):
+        with pytest.raises(Refused, match=why):
+            projects.move(session, project, source, target)
+
+    assert everything(folder) == before and not (folder.parent / "train.py").exists()
+
+
+def test_a_lock_moves_with_what_it_is_on(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    projects.lock(session, project, ["models/v1", "data/frozen"])
+
+    projects.move(session, project, "models", "weights")
+
+    assert project.locked == ["data/frozen", "weights/v1"] and locks.of(folder) == ("data/frozen", "weights/v1")
+
+    projects.move(session, project, "data/frozen", "data/final")
+
+    assert project.locked == ["data/final", "weights/v1"]
+
+    with pytest.raises(Locked):  # and an agent still cannot touch it where it landed
+        file_tools.write_file_from(folder, "weights/v1/weights.bin", "x", True)
+
+
+def test_what_the_owner_deletes_can_be_put_back_exactly_as_it_was(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    before = everything(folder)
+
+    gone = projects.delete(project, "models")
+    also = projects.delete(project, "src/train.py")
+
+    assert gone["path"] == "models" and not (folder / "models").exists() and not (folder / "src" / "train.py").exists()
+    assert not [path for path in folder.rglob("*") if ".deleted" in path.parts]  # nothing of ours is left in the project
+
+    assert projects.restore(project, gone["id"]) == {"path": "models", "kind": "folder"}
+    assert projects.restore(project, also["id"]) == {"path": "src/train.py", "kind": "file"}
+    assert everything(folder) == before
+
+    with pytest.raises(Refused, match="can no longer be put back"):  # once is enough
+        projects.restore(project, gone["id"])
+
+
+def test_putting_back_never_goes_over_something_that_has_been_put_there_since(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    gone = projects.delete(project, "src/train.py")
+    (folder / "src" / "train.py").write_text("a new one\n", encoding="utf-8")
+
+    with pytest.raises(Refused, match="is in the project again"):
+        projects.restore(project, gone["id"])
+
+    assert (folder / "src" / "train.py").read_text(encoding="utf-8") == "a new one\n"
+
+    (folder / "src" / "train.py").unlink()
+
+    assert projects.restore(project, gone["id"])["path"] == "src/train.py"  # still there to put back once the way is clear
+
+
+def test_deleting_is_only_ever_of_something_in_the_project(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    (folder.parent / "private.txt").write_text("not part of the project", encoding="utf-8")
+
+    for path, why in (("../private.txt", "not inside"), ("nowhere", "is not in the project"), ("", "Give the path"), (".", "not inside")):
+        with pytest.raises(Refused, match=why):
+            projects.delete(project, path)
+
+    for kept in ("../../x", "zz", "g" * 32, ""):
+        with pytest.raises(Refused):
+            projects.restore(project, kept)
+
+    assert (folder.parent / "private.txt").exists()
+
+
+def test_deleting_a_link_removes_the_link_and_not_what_it_points_at(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+
+    try:
+        os.symlink(folder / "models", folder / "shortcut", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make links")
+
+    projects.delete(project, "shortcut")
+
+    assert not (folder / "shortcut").is_symlink() and (folder / "models" / "v1" / "weights.bin").exists()
+
+
+def test_what_was_deleted_more_than_a_week_ago_is_removed_for_good(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    old = projects.delete(project, "data/scratch.txt")
+    stale = projects.bin_of(project) / old["id"]
+    week_and_a_bit = stale.stat().st_mtime - 8 * 86400
+    os.utime(stale, (week_and_a_bit, week_and_a_bit))
+
+    recent = projects.delete(project, "src/train.py")  # deleting something tidies up first
+
+    assert not stale.exists() and (projects.bin_of(project) / recent["id"]).is_dir()
+
+
+# How the owner likes the editor.
+
+def test_the_editor_settings_start_at_the_defaults_and_keep_what_is_set(session):
+    from app.runtime import code_settings
+
+    assert code_settings.load(session, None) == {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False}
+
+    saved = code_settings.save(session, None, {**code_settings.DEFAULTS, "theme": "vs-dark", "font_size": 15, "nonsense": 1})
+
+    assert saved["theme"] == "vs-dark" and saved["font_size"] == 15 and "nonsense" not in saved
+    assert code_settings.load(session, None) == saved
+
+
 # What a lock stops.
 
 def test_the_file_tools_read_what_is_locked_and_never_write_it(home, folder, session):
@@ -650,6 +789,22 @@ def test_a_project_is_opened_agents_let_in_and_files_locked_through_the_api(home
     assert client.get(f"{path}/file", params={"path": "models/v1/weights.bin"}).status_code == 422
     assert client.get(f"{path}/find", params={"query": "train"}).json()["files"] == ["src/train.py"]
 
+    assert client.post(f"{path}/folder", json={"path": "docs"}).status_code == 201 and client.post(f"{path}/folder", json={"path": "docs"}).status_code == 422
+    moved = client.post(f"{path}/move", json={"source": "src/new.py", "target": "docs/new.py"}).json()
+
+    assert (moved["from"], moved["to"], moved["project"]["id"]) == ("src/new.py", "docs/new.py", project["id"])
+    assert client.post(f"{path}/move", json={"source": "docs/new.py", "target": "../new.py"}).status_code == 422
+
+    gone = client.post(f"{path}/delete", json={"path": "docs"}).json()
+
+    assert not (folder / "docs").exists() and client.post(f"{path}/delete", json={"path": "docs"}).status_code == 422
+    assert client.post(f"{path}/restore", json={"id": gone["id"]}).json() == {"path": "docs", "kind": "folder"} and (folder / "docs" / "new.py").exists()
+    assert client.post(f"{path}/restore", json={"id": gone["id"]}).status_code == 422
+
+    assert client.get("/settings/code").json()["theme"] == "vs"
+    assert client.put("/settings/code", json={"theme": "vs-dark", "font_size": 16}).json() == {"theme": "vs-dark", "font_size": 16, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False}
+    assert client.put("/settings/code", json={"theme": "neon"}).status_code == 422 and client.put("/settings/code", json={"font_size": 200}).status_code == 422
+
     listed = client.get(f"{path}/files", params={"path": "models"}).json()
 
     assert [(e["name"], e["locked_by"]) for e in listed["entries"]] == [("v1", "models"), ("notes.md", "models")]
@@ -689,6 +844,10 @@ def test_with_sign_in_on_a_project_is_only_its_owners(home, folder, provider, se
     assert client(sam).get(f"{path}/file", params={"path": "src/train.py"}).status_code == 404
     assert client(sam).put(f"{path}/file", json={"path": "src/train.py", "content": "mine now"}).status_code == 404
     assert client(sam).get(f"{path}/find").status_code == 404
+    assert client(sam).post(f"{path}/delete", json={"path": "src"}).status_code == 404
+    assert client(sam).post(f"{path}/move", json={"source": "src", "target": "mine"}).status_code == 404
+    assert client(sam).post(f"{path}/folder", json={"path": "mine"}).status_code == 404
+    assert client(joe).put("/settings/code", json={"theme": "vs-dark"}).json()["theme"] == "vs-dark" and client(sam).get("/settings/code").json()["theme"] == "vs"
     assert (folder / "src" / "train.py").read_text(encoding="utf-8") == "STEPS = 10\n"
     assert client(joe).put(f"{path}/agents/{sams_agent.id}").status_code == 404  # not Joe's agent to let in
     assert client(joe).get(path).json()["agents"] == []
