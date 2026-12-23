@@ -5,6 +5,7 @@ import { useAuth } from '../auth/AuthGate';
 const titles: Record<string, string> = {
     '/': 'Home',
     '/agents': 'Agents',
+    '/code': 'Code',
 };
 
 export default function Header({ collapsed, onToggleSidebar }: { collapsed: boolean; onToggleSidebar: () => void }) {
@@ -22,7 +23,7 @@ export default function Header({ collapsed, onToggleSidebar }: { collapsed: bool
                 >
                     {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
                 </button>
-                <p className="breadcrumb">{titles[pathname] ?? ''}</p>
+                <p className="breadcrumb">{titles[pathname] ?? titles[`/${pathname.split('/')[1]}`] ?? ''}</p>
             </div>
             <div className='headerRight'>
                 <button className="notifications">Notifications</button>

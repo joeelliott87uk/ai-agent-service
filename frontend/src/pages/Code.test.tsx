@@ -1,0 +1,216 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import Code from './Code';
+import * as api from '../api';
+import type { Agent, FolderBrowse, Project } from '../api';
+
+vi.mock('../api', async importOriginal => ({
+  ...(await importOriginal<typeof import('../api')>()),
+  getProjects: vi.fn(),
+  getAgents: vi.fn(),
+  openProject: vi.fn(),
+  closeProject: vi.fn(),
+  setProjectAgent: vi.fn(),
+  setProjectLocks: vi.fn(),
+  browseFolders: vi.fn(),
+}));
+
+function agent(id: string, name: string): Agent {
+  return { id, name, description: '', gender: 'female', model_id: `model-of-${name.toLowerCase()}`, voice_id: null, headshot: '', system_prompt: 'x', tools: [] };
+}
+
+const luna = agent('1', 'Luna');
+const miles = agent('2', 'Miles');
+const lab: Project = {
+  id: 'p-1', name: 'lab', path: 'C:\\Work\\lab', missing: false, opened_at: '2026-12-23T15:00:00+00:00',
+  locked: [{ path: 'models', missing: false }], agents: [{ id: '1', in_use: true }],
+};
+const site: Project = { id: 'p-2', name: 'site', path: 'C:\\Work\\site', missing: false, opened_at: '2026-12-22T15:00:00+00:00', locked: [], agents: [] };
+const work: FolderBrowse = { path: 'C:\\Work', name: 'Work', parent: 'C:\\', folders: [{ name: 'shop', path: 'C:\\Work\\shop' }], roots: [{ name: 'C:\\', path: 'C:\\' }] };
+const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent: work.path, folders: [], roots: work.roots };
+
+function renderCode(path = '/code') {
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/code" element={<Code />} />
+        <Route path="/code/:projectId" element={<Code />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
+  vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
+  vi.mocked(api.browseFolders).mockReset().mockImplementation(async path => (path === shopFolder.path ? shopFolder : work));
+  vi.mocked(api.openProject).mockReset();
+  vi.mocked(api.closeProject).mockReset();
+  vi.mocked(api.setProjectAgent).mockReset();
+  vi.mocked(api.setProjectLocks).mockReset();
+});
+
+describe('Code', () => {
+  it('lists the open projects with how many agents and locks each has', async () => {
+    renderCode();
+
+    expect(await screen.findByText('lab')).toBeInTheDocument();
+    expect(screen.getByText('C:\\Work\\lab')).toBeInTheDocument();
+    expect(screen.getByText('1 agent · 1 locked')).toBeInTheDocument();
+    expect(screen.getByText('0 agents · 0 locked')).toBeInTheDocument();
+  });
+
+  it('says so when no project is open yet', async () => {
+    vi.mocked(api.getProjects).mockResolvedValue([]);
+    renderCode();
+
+    expect(await screen.findByText('No projects yet. Open a folder to start.')).toBeInTheDocument();
+  });
+
+  it('opens a folder as a project and goes straight into it', async () => {
+    const shop: Project = { ...site, id: 'p-3', name: 'shop', path: shopFolder.path };
+    vi.mocked(api.openProject).mockResolvedValue(shop);
+    const user = userEvent.setup();
+    renderCode();
+
+    await user.click(await screen.findByRole('button', { name: 'Open a folder' }));
+    await user.click(await screen.findByRole('button', { name: 'shop' }));
+    await user.click(await screen.findByRole('button', { name: 'Open shop' }));
+
+    expect(api.openProject).toHaveBeenCalledWith(shopFolder.path);
+    expect(await screen.findByRole('heading', { name: 'shop', level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows why a folder could not be opened and stays where it was', async () => {
+    vi.mocked(api.openProject).mockRejectedValue(new Error('Your home folder is too much to trust. Choose the folder of one project inside it.'));
+    const user = userEvent.setup();
+    renderCode();
+
+    await user.click(await screen.findByRole('button', { name: 'Open a folder' }));
+    await user.click(await screen.findByRole('button', { name: 'Open Work' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your home folder is too much to trust.');
+    expect(screen.getByRole('dialog', { name: 'Open a folder' })).toBeInTheDocument();
+  });
+
+  it('closes a project only after a yes, and says the folder is not touched', async () => {
+    vi.mocked(api.closeProject).mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const user = userEvent.setup();
+    renderCode();
+
+    const close = (await screen.findAllByRole('button', { name: 'Close' }))[0];
+    await user.click(close);
+
+    expect(api.closeProject).not.toHaveBeenCalled();
+    expect(confirm.mock.calls[0][0]).toContain('The folder and everything in it stay exactly as they are.');
+
+    await user.click(close);
+
+    expect(api.closeProject).toHaveBeenCalledWith('p-1');
+    await vi.waitFor(() => expect(screen.queryByText('lab')).not.toBeInTheDocument());
+    expect(screen.getByText('site')).toBeInTheDocument();
+  });
+
+  it('shows who is in a project and what is locked', async () => {
+    renderCode('/code/p-1');
+
+    const agents = within(await screen.findByRole('region', { name: 'Agents' }));
+
+    expect(screen.getByRole('heading', { name: 'lab', level: 1 })).toBeInTheDocument();
+    expect(agents.getByText('In this project')).toBeInTheDocument();
+    expect(agents.getByRole('button', { name: 'Take Luna out' })).toBeInTheDocument();
+    expect(agents.getByRole('button', { name: 'Let Miles in' })).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Locked files' })).getByText('models')).toBeInTheDocument();
+  });
+
+  it('lets an agent in only after a yes that says what it will be able to do', async () => {
+    vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [...lab.agents, { id: '2', in_use: true }] });
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('button', { name: 'Let Miles in' }));
+
+    expect(screen.getByRole('heading', { name: 'Let Miles into lab?' })).toBeInTheDocument();
+    expect(screen.getByText('Miles can read, change and delete the files inside it, and run commands there.')).toBeInTheDocument();
+    expect(api.setProjectAgent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'No, go back' }));
+
+    expect(api.setProjectAgent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Let Miles in' }));
+    await user.click(screen.getByRole('button', { name: 'Yes, let Miles in' }));
+
+    expect(api.setProjectAgent).toHaveBeenCalledWith('p-1', '2', true);
+    expect(await screen.findByRole('button', { name: 'Take Miles out' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('takes an agent out without asking, since that only removes access', async () => {
+    vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [] });
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('button', { name: 'Take Luna out' }));
+
+    expect(api.setProjectAgent).toHaveBeenCalledWith('p-1', '1', false);
+    expect(await screen.findByRole('button', { name: 'Let Luna in' })).toBeInTheDocument();
+  });
+
+  it('locks a path by adding it to the ones already locked', async () => {
+    vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }, ...lab.locked] });
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.type(await screen.findByLabelText('Path to lock'), ' data/frozen ');
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+
+    expect(api.setProjectLocks).toHaveBeenCalledWith('p-1', ['models', 'data/frozen']);
+    expect(await screen.findByText('data/frozen')).toBeInTheDocument();
+    expect(screen.getByLabelText('Path to lock')).toHaveValue('');
+  });
+
+  it('keeps what was typed and says why when a path cannot be locked', async () => {
+    vi.mocked(api.setProjectLocks).mockRejectedValue(new Error('nowhere is not in the project. Check the name, or make it first and then lock it.'));
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.type(await screen.findByLabelText('Path to lock'), 'nowhere');
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('nowhere is not in the project.');
+    expect(screen.getByLabelText('Path to lock')).toHaveValue('nowhere');
+  });
+
+  it('unlocks one path and leaves the others locked', async () => {
+    const both = { ...lab, locked: [{ path: 'data/frozen', missing: false }, { path: 'models', missing: false }] };
+    vi.mocked(api.getProjects).mockResolvedValue([both]);
+    vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }] });
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('button', { name: 'Unlock models' }));
+
+    expect(api.setProjectLocks).toHaveBeenCalledWith('p-1', ['data/frozen']);
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock models' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Unlock data/frozen' })).toBeInTheDocument();
+  });
+
+  it('will not let an agent into a project whose folder has gone', async () => {
+    vi.mocked(api.getProjects).mockResolvedValue([{ ...site, missing: true }]);
+    renderCode('/code/p-2');
+
+    expect(await screen.findByText('Missing')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Let Luna in' })).toBeDisabled();
+  });
+
+  it('says so when the address is of a project that is no longer open', async () => {
+    renderCode('/code/gone');
+
+    expect(await screen.findByText('That project is not open any more.')).toBeInTheDocument();
+  });
+});
