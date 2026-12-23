@@ -183,6 +183,16 @@ export async function setProjectAgent(id: string, agentId: string, inside: boole
   return response.json();
 }
 
+// One folder of a project: what is in it, and for each entry the lock that covers it, if one does
+export type ProjectEntry = { name: string; path: string; kind: 'folder' | 'file'; size: number | null; locked_by: string | null };
+export type ProjectFolder = { path: string; entries: ProjectEntry[]; more: boolean };
+
+export async function getProjectFiles(id: string, path: string): Promise<ProjectFolder> {
+  const response = await fetch(`/api/projects/${id}/files?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not open that folder');
+  return response.json();
+}
+
 // The whole list of what is locked, replacing the one before
 export async function setProjectLocks(id: string, paths: string[]): Promise<Project> {
   const response = await fetch(`/api/projects/${id}/locks`, {

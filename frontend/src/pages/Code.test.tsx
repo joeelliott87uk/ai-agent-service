@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import Code from './Code';
 import * as api from '../api';
-import type { Agent, FolderBrowse, Project } from '../api';
+import type { Agent, FolderBrowse, Project, ProjectFolder } from '../api';
 
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -14,6 +14,7 @@ vi.mock('../api', async importOriginal => ({
   closeProject: vi.fn(),
   setProjectAgent: vi.fn(),
   setProjectLocks: vi.fn(),
+  getProjectFiles: vi.fn(),
   browseFolders: vi.fn(),
 }));
 
@@ -28,6 +29,21 @@ const lab: Project = {
   locked: [{ path: 'models', missing: false }], agents: [{ id: '1', in_use: true }],
 };
 const site: Project = { id: 'p-2', name: 'site', path: 'C:\\Work\\site', missing: false, opened_at: '2026-12-22T15:00:00+00:00', locked: [], agents: [] };
+const top: ProjectFolder = {
+  path: '', more: false,
+  entries: [
+    { name: 'data', path: 'data', kind: 'folder', size: null, locked_by: null },
+    { name: 'models', path: 'models', kind: 'folder', size: null, locked_by: 'models' },
+    { name: 'src', path: 'src', kind: 'folder', size: null, locked_by: null },
+  ],
+};
+const dataFolder: ProjectFolder = {
+  path: 'data', more: false,
+  entries: [
+    { name: 'frozen', path: 'data/frozen', kind: 'folder', size: null, locked_by: null },
+    { name: 'scratch.txt', path: 'data/scratch.txt', kind: 'file', size: 1536, locked_by: null },
+  ],
+};
 const work: FolderBrowse = { path: 'C:\\Work', name: 'Work', parent: 'C:\\', folders: [{ name: 'shop', path: 'C:\\Work\\shop' }], roots: [{ name: 'C:\\', path: 'C:\\' }] };
 const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent: work.path, folders: [], roots: work.roots };
 
@@ -50,6 +66,7 @@ beforeEach(() => {
   vi.mocked(api.closeProject).mockReset();
   vi.mocked(api.setProjectAgent).mockReset();
   vi.mocked(api.setProjectLocks).mockReset();
+  vi.mocked(api.getProjectFiles).mockReset();
 });
 
 describe('Code', () => {
@@ -161,29 +178,68 @@ describe('Code', () => {
     expect(await screen.findByRole('button', { name: 'Let Luna in' })).toBeInTheDocument();
   });
 
-  it('locks a path by adding it to the ones already locked', async () => {
-    vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }, ...lab.locked] });
+  it('locks what is ticked in the picker, on top of what is already locked', async () => {
+    vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'data' ? dataFolder : top));
+    vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }, { path: 'src', missing: false }, ...lab.locked] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
 
-    await user.type(await screen.findByLabelText('Path to lock'), ' data/frozen ');
-    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
 
-    expect(api.setProjectLocks).toHaveBeenCalledWith('p-1', ['models', 'data/frozen']);
-    expect(await screen.findByText('data/frozen')).toBeInTheDocument();
-    expect(screen.getByLabelText('Path to lock')).toHaveValue('');
+    const picker = within(await screen.findByRole('dialog', { name: 'Choose what to lock' }));
+
+    expect(await picker.findByRole('checkbox', { name: 'Lock models' })).toBeChecked();
+    expect(picker.getByRole('checkbox', { name: 'Lock models' })).toBeDisabled();  // locked already
+    expect(picker.getByRole('button', { name: 'Lock' })).toBeDisabled();
+
+    await user.click(picker.getByRole('checkbox', { name: 'Lock src' }));
+    await user.click(picker.getByRole('button', { name: 'data' }));
+    await user.click(await picker.findByRole('checkbox', { name: 'Lock data/frozen' }));
+
+    expect(picker.getByText('lab / data')).toBeInTheDocument();
+    expect(picker.getByText('1.5 KB')).toBeInTheDocument();
+
+    await user.click(picker.getByRole('button', { name: 'Lock 2 items' }));
+
+    expect(api.setProjectLocks).toHaveBeenCalledWith('p-1', ['models', 'src', 'data/frozen']);
+    expect(await screen.findByRole('button', { name: 'Unlock data/frozen' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('keeps what was typed and says why when a path cannot be locked', async () => {
-    vi.mocked(api.setProjectLocks).mockRejectedValue(new Error('nowhere is not in the project. Check the name, or make it first and then lock it.'));
+  it('ticking a folder covers what was ticked inside it', async () => {
+    vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'data' ? dataFolder : top));
+    vi.mocked(api.setProjectLocks).mockResolvedValue(lab);
     const user = userEvent.setup();
     renderCode('/code/p-1');
 
-    await user.type(await screen.findByLabelText('Path to lock'), 'nowhere');
-    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
+    await user.click(await screen.findByRole('button', { name: 'data' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Lock data/frozen' }));
+    await user.click(screen.getByRole('button', { name: 'Up one folder' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Lock data' }));
+    await user.click(screen.getByRole('button', { name: 'data' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('nowhere is not in the project.');
-    expect(screen.getByLabelText('Path to lock')).toHaveValue('nowhere');
+    expect(await screen.findByRole('checkbox', { name: 'Lock data/frozen' })).toBeDisabled();
+    expect(screen.getAllByText('In data')).toHaveLength(2);
+
+    await user.click(screen.getByRole('button', { name: 'Lock 1 item' }));
+
+    expect(api.setProjectLocks).toHaveBeenCalledWith('p-1', ['models', 'data']);
+  });
+
+  it('keeps the picker open and says why when something cannot be locked', async () => {
+    vi.mocked(api.getProjectFiles).mockResolvedValue(top);
+    vi.mocked(api.setProjectLocks).mockRejectedValue(new Error('src is not in the project. Check the name, or make it first and then lock it.'));
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Lock src' }));
+    await user.click(screen.getByRole('button', { name: 'Lock 1 item' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('src is not in the project.');
+    expect(screen.getByRole('dialog', { name: 'Choose what to lock' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Lock src' })).toBeChecked();
   });
 
   it('unlocks one path and leaves the others locked', async () => {

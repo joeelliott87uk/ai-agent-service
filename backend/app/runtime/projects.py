@@ -13,6 +13,7 @@ from app.runtime.folders import Refused
 
 NAME_CHARS = 80
 MOST_LOCKS = 500
+MOST_LISTED = 1000  # the most entries shown for one folder
 
 
 def of(session, owner_id):
@@ -155,6 +156,44 @@ def lock(session, project, paths):
     locks.put(project.path, project.locked)
 
     return project.locked
+
+
+def entries(project, path=""):
+    """What is in one folder of a project, folders first, so files can be picked to lock. Names and sizes only, never
+    what is in a file. Each entry says which lock covers it, if one does."""
+    root = Path(project.path).resolve()
+    folder = (root / (path or "")).resolve()
+
+    if folder != root and not folder.is_relative_to(root):
+        raise Refused("That is not inside the project.")
+
+    if not folder.is_dir():
+        raise Refused("That folder is not in the project.")
+
+    found = []
+
+    try:
+        items = sorted(folder.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))
+    except OSError:
+        raise Refused("That folder cannot be opened.")
+
+    for item in items[:MOST_LISTED]:
+        try:
+            real = item.resolve()
+            kind = "folder" if item.is_dir() else "file"
+            size = None if kind == "folder" else item.stat().st_size
+        except OSError:
+            continue  # something this account may not look at
+
+        if not real.is_relative_to(root):
+            continue  # a link that leads out of the project is not part of it
+
+        relative = item.relative_to(root).as_posix()
+        found.append({"name": item.name, "path": relative, "kind": kind, "size": size, "locked_by": locks.covering(root, item)})
+
+    here = folder.relative_to(root).as_posix()
+
+    return {"path": "" if here == "." else here, "entries": found, "more": len(items) > MOST_LISTED}
 
 
 def find(session, project_id, owner_id):

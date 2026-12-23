@@ -5,6 +5,7 @@ import { closeProject, getAgents, getProjects, openProject, setProjectAgent, set
 import type { Agent, FolderBrowse, Project } from '../api';
 import Avatar from '../components/Avatar';
 import FolderBrowser from '../components/FolderBrowser';
+import LockPicker from '../components/LockPicker';
 
 function count(number: number, word: string) {
     return `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -124,7 +125,7 @@ type ProjectViewProps = {
 
 function ProjectView({ project, agents, error, onError, onChange, onBack, onClose }: ProjectViewProps) {
     const [asking, setAsking] = useState<Agent | null>(null);  // the agent the "let it in?" question is about
-    const [typed, setTyped] = useState('');
+    const [choosing, setChoosing] = useState(false);
     const [busy, setBusy] = useState(false);
     const inside = new Set(project.agents.map(agent => agent.id));
 
@@ -142,8 +143,8 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
         }
     }
 
-    function lock(paths: string[], done?: () => void) {
-        return act(() => setProjectLocks(project.id, paths), 'Could not change what is locked.', done);
+    function lock(paths: string[]) {
+        return act(() => setProjectLocks(project.id, paths), 'Could not change what is locked.');
     }
 
     return (
@@ -185,7 +186,13 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
             </section>
 
             <section className="codeSection" aria-label="Locked files">
-                <h2 className="codeHeading">Locked files</h2>
+                <div className="codeHeading">
+                    <h2>Locked files</h2>
+                    <button type="button" className="primaryButton" disabled={project.missing} onClick={() => setChoosing(true)}>
+                        <Lock size={16} />
+                        Choose what to lock
+                    </button>
+                </div>
                 <p className="codeHint">Agents can read what is locked. They can never change, move or delete it, with any tool or command.</p>
                 <div className="codeList">
                     {project.locked.map(item => (
@@ -199,18 +206,9 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
                     ))}
                     {project.locked.length === 0 && <div className="codeNone">Nothing is locked.</div>}
                 </div>
-                <form
-                    className="codeRow locks codeLockForm"
-                    onSubmit={e => {
-                        e.preventDefault();
-                        if (typed.trim()) lock([...project.locked.map(item => item.path), typed.trim()], () => setTyped(''));
-                    }}
-                >
-                    <Lock size={16} />
-                    <input aria-label="Path to lock" value={typed} onChange={e => setTyped(e.target.value)} placeholder="A file or folder inside the project" spellCheck={false} />
-                    <button type="submit" className="primaryButton" disabled={busy || !typed.trim()}>Lock</button>
-                </form>
             </section>
+
+            {choosing && <LockPicker project={project} onChange={onChange} onClose={() => setChoosing(false)} />}
 
             {asking && (
                 <div className="modalOverlay">

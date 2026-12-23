@@ -3419,7 +3419,14 @@
     margin-top: 1.5rem;
 }
 
+/* Both headings are the same height whether or not one has a button beside it, so the sections look alike */
 .codeHeading{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    box-sizing: border-box;
+    min-height: 3.25rem;
     padding-bottom: 0.5rem;
     border-bottom: 1px solid #e5e5e5;
     font-size: 1rem;
@@ -3507,22 +3514,87 @@
     color: #777777;
 }
 
-.codeLockForm:hover{
-    background-color: transparent;
-}
-
-.codeLockForm input{
-    min-width: 0;
-    padding: 0.5rem 0.625rem;
-    border: 1px solid #cccccc;
-    border-radius: 0.5rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.8rem;
-}
-
 .codeRowMain .folderRowPath{
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow-wrap: normal;
+}
+
+.codeHeading h2{
+    font-size: inherit;
+    font-weight: inherit;
+}
+
+/* Choosing what to lock */
+
+.lockWhere{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.lockCrumbs{
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+}
+
+.lockItem{
+    display: grid;
+    grid-template-columns: 1rem 1rem minmax(0, 1fr) 5.5rem;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid #f2f2f2;
+    font-size: 0.9rem;
+}
+
+.lockItem:hover{
+    background: #f7f7f7;
+}
+
+.lockItem input{
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: #111111;
+}
+
+.lockItem svg{
+    color: #777777;
+}
+
+.lockName{
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: inherit;
+    text-align: left;
+}
+
+button.lockName{
+    cursor: pointer;
+}
+
+button.lockName:hover{
+    text-decoration: underline;
+}
+
+.lockNote{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 0.75rem;
+    color: #777777;
+    text-align: right;
 }
