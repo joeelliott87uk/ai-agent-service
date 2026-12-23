@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 import uuid
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -57,6 +58,11 @@ FOLDER_NOTE = (
     "The folder is for the project: files that belong to it, such as the images of a website you are building, go in it. "
     "Things you make only to show or hand to the user in conversation, such as a one-off picture or a report they asked to read, do not."
 )
+LOOKING_NOTE = (
+    "Right now the user has the file {path} open in their editor, with the cursor on line {line}.{selected}{unsaved} "
+    "When they say \"this file\", \"here\" or a line number without naming a file, this is the file and these are the lines they mean. "
+    "Read it before you answer about it."
+)
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
 
 
@@ -84,6 +90,36 @@ class Document(BaseModel):
     data: str = Field(max_length=MAX_DOCUMENT_CHARS)  # the file, as base64
 
 
+class LookingAt(BaseModel):
+    """What the user has in front of them in Code as they send a message: the file, and where in it."""
+    path: str = Field(min_length=1, max_length=1000)  # inside the project, with forward slashes
+    line: int = Field(ge=1, le=10_000_000)
+    selected: tuple[int, int] | None = None  # the first and last line of what is selected, when something is
+    unsaved: bool = False  # what is in the editor has not been saved, so the file on disk is behind it
+
+
+def looking_note(workspace, looking):
+    """What the agent is told about the file the user has open. Nothing, unless that file really is in the folder the
+    agent is working in: the path is never taken on trust."""
+    if looking is None:
+        return ""
+
+    try:
+        file = (workspace / looking.path).resolve()
+        inside = file.is_relative_to(Path(workspace).resolve()) and file.is_file()
+    except (OSError, ValueError):
+        inside = False
+
+    if not inside:
+        return ""
+
+    first, last = looking.selected or (None, None)
+    selected = "" if first is None else f" They have line {first} selected." if first == last else f" They have lines {first} to {last} selected."
+    unsaved = " They have changes in it that are not saved yet, so the file on disk is behind what they see." if looking.unsaved else ""
+
+    return LOOKING_NOTE.format(path=file.relative_to(Path(workspace).resolve()).as_posix(), line=looking.line, selected=selected, unsaved=unsaved)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(max_length=MAX_MESSAGE_CHARS)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
@@ -95,6 +131,7 @@ class ChatRequest(BaseModel):
     resume_run: uuid.UUID | None = None
     workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
+    looking_at: LookingAt | None = None  # the file the user has open in Code, so "line 10" needs no explaining
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -269,6 +306,9 @@ async def chat(request: ChatRequest, session):
 
     if locks.of(workspace):
         system = f"{system}\n\n{locks.told(workspace)}"
+
+    if in_their_folder and (note := looking_note(workspace, request.looking_at)):
+        system = f"{system}\n\n{note}"
 
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 

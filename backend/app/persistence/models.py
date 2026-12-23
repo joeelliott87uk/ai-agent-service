@@ -309,5 +309,6 @@ class Project(Base):
     name: Mapped[str]
     path: Mapped[str] = mapped_column(Text)  # the real path, with any link already followed
     locked: Mapped[list[str]] = mapped_column(JSON, default=list)  # paths inside the folder, with forward slashes, that agents may read and never change
+    servers: Mapped[list | None] = mapped_column(JSON)  # servers the owner added by hand: a name, a folder in the project and the command that starts it
     created_at: Mapped[datetime] = mapped_column(default=now)
     opened_at: Mapped[datetime] = mapped_column(default=now)  # when the owner last opened it, so the newest comes first

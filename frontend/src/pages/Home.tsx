@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
+import { ArrowUp, Eye, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
 import ActivityLine, { WorkList, WorkSummary, plainTool } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
@@ -53,6 +53,7 @@ import {
     tellAgent,
     tickPanelLine,
     type Activity,
+    type LookingAt,
     type Agent,
     type Approval,
     type ChatSummary,
@@ -110,6 +111,7 @@ export type ChatPlace = {
     agentIds: string[];
     empty: ReactNode;  // shown in place of the chat while no agent is in the project
     onWorkHere: (agentId: string) => Promise<unknown>;
+    looking?: LookingAt | null;  // the file open in the editor and where the cursor is, which goes with each message
 };
 
 export default function Home({ place }: { place?: ChatPlace }) {
@@ -630,7 +632,10 @@ export default function Home({ place }: { place?: ChatPlace }) {
             const chosen = workflows.some(w => w.id === workflowId) ? workflowId : null;
             const images = pictures.map(a => a.data);
             const cap = Number(budget) > 0 ? Number(budget) : null;
-            const reply = documents.length || cap !== null
+            const looking = place?.looking && !elsewhere ? place.looking : null;
+            const reply = looking
+                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap, looking)
+                : documents.length || cap !== null
                 ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap)
                 : chosen && limit !== ''
                     ? await getChat(text, agentId, conversationId, images, chosen, Number(limit))
@@ -891,6 +896,13 @@ export default function Home({ place }: { place?: ChatPlace }) {
 
             <form className="composer" onSubmit={handleSubmit}>
                 {attachError && <div className="chatError" role="alert">{attachError}</div>}
+                {agent && place?.looking && !elsewhere && (
+                    <div className="chatLooking" title={`${agent.name} is told which file you have open and where you are in it, so you can say "this file" or "line ${place.looking.line}"`}>
+                        <Eye size={12} />
+                        <span>{place.looking.path}</span>
+                        {place.looking.selected ? `lines ${place.looking.selected[0]} to ${place.looking.selected[1]}` : `line ${place.looking.line}`}
+                    </div>
+                )}
                 {attached.length > 0 && (
                     <div className="attachStrip">
                         {attached.map(a => (

@@ -906,3 +906,34 @@ describe('inside a project', () => {
     await vi.waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
   });
 });
+
+describe('inside a project, with a file open', () => {
+  const lab = { projectId: 'p-1', projectName: 'lab', empty: null, agentIds: ['1'], onWorkHere: vi.fn() };
+
+  beforeEach(() => {
+    vi.mocked(api.getFolders).mockResolvedValue({ folders: [{ id: 'f-2', path: 'C:\\Work\\lab', name: 'lab', missing: false, project_id: 'p-1', in_use: true }], max_folders: 1 });
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Line 10 sets the steps.', image: null, conversationId: 'c-1' });
+  });
+
+  it('says which file and line the agent is told about, and sends them with the message', async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><Home place={{ ...lab, looking: { path: 'src/train.py', line: 10, selected: null, unsaved: true } }} /></MemoryRouter>);
+
+    expect(await screen.findByText('src/train.py')).toBeInTheDocument();
+    expect(screen.getByText('line 10')).toBeInTheDocument();
+
+    await send(user, 'Luna', 'what do you think of line 10?');
+
+    expect(vi.mocked(api.getChat).mock.calls[0][8]).toEqual({ path: 'src/train.py', line: 10, selected: null, unsaved: true });
+  });
+
+  it('says the lines that are selected, and nothing at all when no file is open', async () => {
+    const shown = render(<MemoryRouter><Home place={{ ...lab, looking: { path: 'src/train.py', line: 9, selected: [4, 9], unsaved: false } }} /></MemoryRouter>);
+
+    expect(await screen.findByText('lines 4 to 9')).toBeInTheDocument();
+
+    shown.rerender(<MemoryRouter><Home place={{ ...lab, looking: null }} /></MemoryRouter>);
+
+    expect(screen.queryByText('src/train.py')).not.toBeInTheDocument();
+  });
+});

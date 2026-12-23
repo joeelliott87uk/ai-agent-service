@@ -9,7 +9,7 @@ from app.auth.owners import agent_for
 from app.persistence.database import get_session
 from typing import Literal
 
-from app.runtime import code_settings, folders, projects
+from app.runtime import code_settings, folders, projects, terminals
 
 router = APIRouter()
 
@@ -120,7 +120,10 @@ def rename_project(project_id: uuid.UUID, body: RenameRequest, session: Session 
 @router.delete("/projects/{project_id}", status_code=204)
 def close_project(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
     """Closes the project. The folder itself and everything in it stay exactly as they are."""
-    projects.close(session, project_for(session, project_id, user))
+    project = project_for(session, project_id, user)
+
+    terminals.close_all(project.id)
+    projects.close(session, project)
 
 
 @router.put("/projects/{project_id}/agents/{agent_id}")

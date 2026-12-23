@@ -308,6 +308,10 @@ export async function deleteWorkflow(id: string): Promise<void> {
   if (!response.ok) throw new Error('Could not delete the workflow');
 }
 
+// What the owner has in front of them in Code: the file, the line the cursor is on, the lines selected if any, and
+// whether what they see has not been saved yet
+export type LookingAt = { path: string; line: number; selected: [number, number] | null; unsaved: boolean };
+
 export async function getChat(
   message: string,
   agentId: string,
@@ -317,6 +321,7 @@ export async function getChat(
   maxChangedLines: number | null = null,
   documents: { name: string; data: string }[] = [],
   budget: number | null = null,  // the most this job may spend, in dollars. null for the amount in the settings
+  lookingAt: LookingAt | null = null,  // the file open in Code as this is sent, and where in it
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[]; helpers?: Helper[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
@@ -330,6 +335,7 @@ export async function getChat(
       budget_dollars: budget ?? undefined,
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
+      looking_at: lookingAt ?? undefined,
     }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
@@ -780,4 +786,93 @@ export async function sharePanelDoc(docId: string, shared: boolean): Promise<Pan
 export async function deletePanelDoc(docId: string): Promise<void> {
   const response = await fetch(`/api/panel/docs/${docId}`, { method: 'DELETE' });
   if (!response.ok) throw await readError(response, 'Could not delete the document');
+}
+
+// The owner's own terminals in a project: real shells on this computer, which carry on while the page is away
+// kept is one that ran a single command, such as a server: it stays, with what it printed, after that command has ended
+export type TerminalInfo = { id: string; name: string; number: number; kept: boolean; ended: boolean };
+export type TerminalList = { terminals: TerminalInfo[]; shells: string[] };
+
+export async function getTerminals(projectId: string): Promise<TerminalList> {
+  const response = await fetch(`/api/projects/${projectId}/terminals`);
+  if (!response.ok) throw await readError(response, 'Could not load the terminals');
+  return response.json();
+}
+
+// shell is one of the names getTerminals gave, or null for the first of them
+export async function startTerminal(projectId: string, shell: string | null): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${projectId}/terminals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shell }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start a terminal');
+  return response.json();
+}
+
+export async function closeTerminal(projectId: string, id: string): Promise<void> {
+  const response = await fetch(`/api/projects/${projectId}/terminals/${id}`, { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) throw await readError(response, 'Could not close the terminal');
+}
+
+// What in a project can be run as a server. needs is what it must have before it can start, each with the command that
+// would put it right when there is one. light is the three of a traffic light
+export type ServerNeed = { name: string; met: boolean; fix: string | null };
+export type ProjectServer = {
+  key: string;
+  name: string;
+  folder: string;
+  command: string;
+  own: boolean;  // added by hand, not found by its files
+  needs: ServerNeed[];
+  ready: boolean;
+  light: 'green' | 'amber' | 'red';
+  state: 'stopped' | 'running' | 'setting up' | 'ended';
+  code: number | null;
+  terminal: string | null;
+  address: string | null;
+};
+export type OwnServer = { name: string; folder: string; command: string };
+
+async function sendServers<T>(projectId: string, what: string, method: string, body: object, fallback: string): Promise<T> {
+  const response = await fetch(`/api/projects/${projectId}/servers${what}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw await readError(response, fallback);
+  return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+export async function getServers(projectId: string): Promise<ProjectServer[]> {
+  const response = await fetch(`/api/projects/${projectId}/servers`);
+  if (!response.ok) throw await readError(response, 'Could not load the servers');
+  return response.json();
+}
+
+// Starts a server, or starts it again if it is running. Answers with the terminal it runs in
+export const startServer = (projectId: string, key: string) => sendServers<TerminalInfo>(projectId, '/start', 'POST', { key }, 'Could not start the server');
+export const stopServer = (projectId: string, key: string) => sendServers<void>(projectId, '/stop', 'POST', { key }, 'Could not stop the server');
+export const fixServer = (projectId: string, key: string, need: string) => sendServers<TerminalInfo>(projectId, '/fix', 'POST', { key, need }, 'Could not run that');
+export const setOwnServers = (projectId: string, servers: OwnServer[]) => sendServers<ProjectServer[]>(projectId, '/own', 'PUT', { servers }, 'Could not save your servers');
+
+// What a new project can be started as. missing is the programs a stack needs that are not on this computer, and steps
+// is what one of the owner's own runs. home is the folder new projects go in, when one is known
+export type Stack = { name: string; about: string; own: boolean; steps: string[]; missing: string[] };
+export type Stacks = { home: string | null; stacks: Stack[] };
+
+export async function getStacks(): Promise<Stacks> {
+  const response = await fetch('/api/stacks');
+  if (!response.ok) throw await readError(response, 'Could not load the stacks');
+  return response.json();
+}
+
+// The owner's own stacks: the whole list, replacing the one before
+export async function setOwnStacks(stacks: { name: string; steps: string[] }[]): Promise<Stacks> {
+  const response = await fetch('/api/stacks/own', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stacks }) });
+  if (!response.ok) throw await readError(response, 'Could not save your stacks');
+  return response.json();
+}
+
+// Makes the folder, opens it as a project and starts setting it up
+export async function newProject(name: string, stack: string, where: string, git: boolean): Promise<{ project: Project; terminal: TerminalInfo | null }> {
+  const response = await fetch('/api/projects/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, stack, where, git }) });
+  if (!response.ok) throw await readError(response, 'Could not make the project');
+  return response.json();
 }

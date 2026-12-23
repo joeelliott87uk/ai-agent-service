@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, X } from 'lucide-react';
 import {
     CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
@@ -7,28 +7,15 @@ import {
 import { askEditor } from './editorActions';
 import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
 import CommandPalette, { type Command } from './CommandPalette';
+import LoadGuard from './LoadGuard';
 import QuickOpen from './QuickOpen';
 
 // The editor is heavy, so it is fetched when the first file is opened and not before
 const CodeEditor = lazy(() => import('./CodeEditor'));
 
+const LOOK_MS = 3000;  // how often the tree is read again, so files made by a command or an agent show up without being asked for
 const AUTOSAVE_MS = 1000;  // how long typing must pause before a file is saved by itself, when the owner has asked for that
 const DARK = new Set(['vs-dark', 'hc-black']);  // the editor's themes that are dark, so the frame around it goes dark with them
-
-// If the editor itself cannot be fetched, the page says so in its place and everything else carries on working
-class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
-    state = { failed: false };
-
-    static getDerivedStateFromError() {
-        return { failed: true };
-    }
-
-    render() {
-        if (!this.state.failed) return this.props.children;
-
-        return <div className="editEmpty" role="alert">The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.</div>;
-    }
-}
 
 // A file that has a tab. saved is what is on disk as far as this page knows, and current is what is in the editor
 type OpenFile = {
@@ -67,13 +54,17 @@ function moved(path: string, from: string, to: string) {
     return under(path, from) ? `${to}${path.slice(from.length)}` : path;
 }
 
+// Something other than a file that has a tab beside the files, such as the page a server is showing
+export type View = { id: string; name: string; body: ReactNode; close: () => void };
+
 // Where the cursor is in the file being shown, and what kind of file the editor takes it for
-type Place = { line: number; column: number; language: string };
+type Place = { line: number; column: number; language: string; selected: [number, number] | null };
 
 // The working parts of a project, for the window to lay out: the files, the open ones in their tabs, and one line that
 // says how the file being shown stands. onProject is told when something done here changed the project itself, such as
-// a lock moving with a renamed folder. more is what else the window can do, offered in the same list of commands
-export function useProjectFiles(project: Project, onProject?: (project: Project) => void, more: Command[] = []) {
+// a lock moving with a renamed folder. more is what else the window can do, offered in the same list of commands, and
+// views are what else has a tab
+export function useProjectFiles(project: Project, onProject?: (project: Project) => void, more: Command[] = [], views: View[] = []) {
     const [folders, setFolders] = useState<Record<string, ProjectFolder>>({});
     const [expanded, setExpanded] = useState<string[]>([]);
     const [files, setFiles] = useState<OpenFile[]>([]);
@@ -88,6 +79,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [place, setPlace] = useState<Place | null>(null);
+    const [viewing, setViewing] = useState<string | null>(null);  // the view on top of the files, when one is
     const state = useRef({ files, active, expanded });
     const typed = useRef<Record<string, string>>({});  // what is in the editor for each file, the instant it is typed. A save straight after a keystroke must not miss it
     const busy = useRef(false);  // a save is on its way, so a second press of Ctrl+S does not send the same file twice
@@ -95,6 +87,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     state.current = { files, active, expanded };
 
     const shown = files.find(file => file.path === active) ?? null;
+    const view = views.find(found => found.id === viewing) ?? null;
     const unsaved = files.some(file => file.current !== file.saved);
 
     // Reads one folder of the tree. One that has gone is dropped from the tree
@@ -108,6 +101,13 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         getProjectFiles(project.id, '')
             .then(found => setFolders({ '': found }))
             .catch(problem => setError(reason(problem, 'Could not open the project')));
+    }, [project.id]);
+
+    // The folders that are showing are read again every few seconds, while the window is being looked at
+    useEffect(() => {
+        const timer = setInterval(() => { if (!document.hidden) ['', ...state.current.expanded].forEach(load); }, LOOK_MS);
+
+        return () => clearInterval(timer);
     }, [project.id]);
 
     useEffect(() => {
@@ -195,6 +195,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     async function open(path: string) {
         setError('');
         setFinding(false);
+
+        setViewing(null);
 
         if (state.current.files.some(file => file.path === path)) {
             setActive(path);
@@ -496,14 +498,20 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
 
     const editor = (
         <section className="codeEdit" aria-label="Editor">
-            {files.length > 0 && (
+            {files.length + views.length > 0 && (
                 <div className="editTabs" role="tablist" aria-label="Open files">
                     {files.map(file => (
-                        <div key={file.path} className={`editTab ${file.path === active ? 'active' : ''}`}>
-                            <button type="button" role="tab" aria-selected={file.path === active} className="editTabName" title={file.path} onClick={() => setActive(file.path)}>
+                        <div key={file.path} className={`editTab ${file.path === active && !view ? 'active' : ''}`}>
+                            <button type="button" role="tab" aria-selected={file.path === active && !view} className="editTabName" title={file.path} onClick={() => { setViewing(null); setActive(file.path); }}>
                                 {file.name}{file.current !== file.saved && <span className="editDot" aria-label="Not saved" title="Not saved" />}
                             </button>
                             <button type="button" className="editTabClose" aria-label={`Close ${file.name}`} onClick={() => close(file.path)}><X size={13} /></button>
+                        </div>
+                    ))}
+                    {views.map(found => (
+                        <div key={found.id} className={`editTab ${found === view ? 'active' : ''}`}>
+                            <button type="button" role="tab" aria-selected={found === view} className="editTabName" onClick={() => setViewing(found.id)}>{found.name}</button>
+                            <button type="button" className="editTabClose" aria-label={`Close ${found.name}`} onClick={found.close}><X size={13} /></button>
                         </div>
                     ))}
                 </div>
@@ -527,8 +535,12 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                 </div>
             )}
 
+            {view && <div className="editView">{view.body}</div>}
+
+            {/* The file stays where it is under a view, so what was typed and its undo history are there when it is gone back to */}
+            <div className="editFile" hidden={Boolean(view)}>
             {shown ? (
-                <EditorGuard>
+                <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
                             projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
@@ -536,14 +548,15 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
                     </Suspense>
-                </EditorGuard>
+                </LoadGuard>
             ) : (
                 <div className="editEmpty">Open a file from the left, or press Ctrl+P to find one by name.</div>
             )}
+            </div>
         </section>
     );
 
-    const status = shown && (
+    const status = shown && !view && (
         <>
             <span className="editPath" title={shown.path}>{shown.path}</span>
             {shown.locked_by && <span className="statusItem"><Lock size={11} />Locked for agents</span>}
@@ -575,7 +588,11 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     return {
         tree, editor, status, extras,
         unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
+        fontSize: settings.font_size,
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
+        // The file in front of the owner and where they are in it, for an agent to be told
+        looking: shown && !view ? { path: shown.path, line: place?.line ?? 1, selected: place?.selected ?? null, unsaved: shown.current !== shown.saved } : null,
+        view: setViewing,  // puts a view on top, by its id
         find: () => setFinding(true),
         command: () => setCommanding(true),
         set: () => setSetting(true),

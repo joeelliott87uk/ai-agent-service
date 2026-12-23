@@ -29,9 +29,11 @@ from app.api.projects import router as projects_router
 from app.api.runs import router as runs_router
 from app.api.panel import router as panel_router
 from app.api.secrets import router as secrets_router
+from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
 from app.api.settings import router as settings_router
 from app.api.stream import router as stream_router
+from app.api.terminals import router as terminals_router
 from app.api.tools import router as tools_router
 from app.api.workflows import router as workflows_router
 from app.media.cleanup import remove_orphan_headshots
@@ -39,7 +41,7 @@ from app.api.auto_resume import auto_resume_loop
 from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
-from app.runtime import locks
+from app.runtime import locks, terminals
 from app.runtime.approvals import lapse_waiting
 from app.runtime.checkpoints import prune, recover_interrupted, resumable_boards
 from app.runtime.team import sweep, unfinished_copies
@@ -86,6 +88,7 @@ async def lifespan(app):
 
     yield
 
+    terminals.close_all()  # the owner's shells end with the server, and so does whatever they were running
     warm.cancel()
     resumer.cancel()
     prices.cancel()
@@ -122,9 +125,11 @@ app.include_router(projects_router)
 app.include_router(runs_router)
 app.include_router(panel_router)
 app.include_router(secrets_router)
+app.include_router(servers_router)
 app.include_router(mcp_router)
 app.include_router(settings_router)
 app.include_router(stream_router)
+app.include_router(terminals_router)
 app.include_router(tools_router)
 app.include_router(workflows_router)
 # /media is served by app/api/media_files.py, which checks the sign-in
