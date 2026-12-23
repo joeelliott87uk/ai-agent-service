@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Outlet, NavLink } from 'react-router-dom';
-import { Home, Bot } from 'lucide-react';
+import { Home, Bot, SquareTerminal } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import Header from '../components/Header';
 
@@ -17,6 +17,7 @@ export default function AppLayout() {
                     <ul>
                         <li><NavLink to="/" end><Home size={18} /><span>Home</span></NavLink></li>
                         <li><NavLink to="/agents"><Bot size={18} /><span>Agents</span></NavLink></li>
+                        <li><NavLink to="/code"><SquareTerminal size={18} /><span>Code</span></NavLink></li>
                     </ul>
                 </nav>
             </aside>

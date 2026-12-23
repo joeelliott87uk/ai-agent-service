@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, Folder } from 'lucide-react';
-import { browseFolders, forgetFolder, trustFolder, putFolderInUse, type FolderBrowse, type FolderList } from '../api';
+import { Folder } from 'lucide-react';
+import { forgetFolder, trustFolder, putFolderInUse, type FolderBrowse, type FolderList } from '../api';
+import FolderBrowser from './FolderBrowser';
 
 type FolderModalProps = {
     agentId: string;
@@ -12,20 +13,10 @@ type FolderModalProps = {
 
 export default function FolderModal({ agentId, agentName, folders, onChange, onClose }: FolderModalProps) {
     const [place, setPlace] = useState<FolderBrowse | null>(null);
-    const [typed, setTyped] = useState('');
     const [asking, setAsking] = useState<string | null>(null);  // the folder the trust question is about
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const full = folders.folders.length >= folders.max_folders;
-
-    function open(path: string) {
-        setError('');
-        browseFolders(path)
-            .then(found => { setPlace(found); setTyped(found.path); })
-            .catch(problem => setError(problem instanceof Error ? problem.message : 'Could not open that folder'));
-    }
-
-    useEffect(() => { open(''); }, []);
 
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
@@ -103,29 +94,7 @@ export default function FolderModal({ agentId, agentName, folders, onChange, onC
                         {agentName} has {folders.max_folders === 1 ? 'its one trusted folder' : `its ${folders.max_folders} trusted folders`}. Remove one to add another.
                     </p>
                 ) : (
-                    <>
-                        <form className="folderGo" onSubmit={e => { e.preventDefault(); open(typed); }}>
-                            <button type="button" className="iconButton" aria-label="Up one folder" disabled={!place?.parent} onClick={() => place?.parent && open(place.parent)}>
-                                <ArrowUp size={16} />
-                            </button>
-                            <input aria-label="Folder path" value={typed} onChange={e => setTyped(e.target.value)} placeholder="Paste a folder path" spellCheck={false} />
-                            <button type="submit" className="secondaryButton">Go</button>
-                        </form>
-                        {place && place.roots.length > 1 && (
-                            <div className="folderRoots">
-                                {place.roots.map(root => <button key={root.path} type="button" className="linkButton" onClick={() => open(root.path)}>{root.name}</button>)}
-                            </div>
-                        )}
-                        <div className="folderList">
-                            {place?.folders.map(folder => (
-                                <button key={folder.path} type="button" className="folderItem" onClick={() => open(folder.path)}>
-                                    <Folder size={16} />
-                                    {folder.name}
-                                </button>
-                            ))}
-                            {place && place.folders.length === 0 && <div className="folderEmpty">No folders in here.</div>}
-                        </div>
-                    </>
+                    <FolderBrowser start={place?.path} onPlace={setPlace} onError={setError} />
                 )}
 
                 {error && <div className="agentError" role="alert">{error}</div>}

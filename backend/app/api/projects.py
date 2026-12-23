@@ -109,6 +109,17 @@ def take_agent_out(project_id: uuid.UUID, agent_id: uuid.UUID, session: Session 
     return projects.shown(session, project)
 
 
+@router.get("/projects/{project_id}/files")
+def list_project_files(project_id: uuid.UUID, path: str = "", session: Session = Depends(get_session), user=Depends(current_user)):
+    """The files and folders in one folder of the project, so the owner can pick what to lock. It shows names and sizes only."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.entries(project, path)
+    except folders.Refused as error:
+        raise refused(error)
+
+
 @router.put("/projects/{project_id}/locks")
 def set_locks(project_id: uuid.UUID, body: LockRequest, session: Session = Depends(get_session), user=Depends(current_user)):
     """Sets which files and folders in the project no agent may change, move or delete. It takes effect at once, also for a job that is running."""

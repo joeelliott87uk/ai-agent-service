@@ -249,6 +249,40 @@ def test_the_locks_are_back_after_a_restart(home, folder, session):
     assert locks.of(folder) == ("models",)
 
 
+def test_a_projects_folders_can_be_looked_through_to_pick_what_to_lock(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    projects.lock(session, project, ["models"])
+
+    top = projects.entries(project)
+
+    assert top["path"] == "" and top["more"] is False
+    assert [(e["name"], e["kind"], e["locked_by"]) for e in top["entries"]] == [("data", "folder", None), ("models", "folder", "models"), ("src", "folder", None)]
+
+    inside = projects.entries(project, "models")
+
+    assert inside["path"] == "models"
+    assert [(e["path"], e["kind"], e["size"], e["locked_by"]) for e in inside["entries"]] == [("models/v1", "folder", None, "models"), ("models/notes.md", "file", 18, "models")]
+
+
+def test_looking_through_a_project_never_leaves_it(home, folder, session, tmp_path):
+    project = projects.open_folder(session, None, str(folder))
+    (folder.parent / "private.txt").write_text("not part of the project", encoding="utf-8")
+
+    for path in ("..", "src/../..", str(folder.parent), "src/train.py", "nowhere"):
+        with pytest.raises(Refused):
+            projects.entries(project, path)
+
+    try:
+        os.symlink(folder.parent, folder / "way-out", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make links")
+
+    assert "way-out" not in [e["name"] for e in projects.entries(project)["entries"]]
+
+    with pytest.raises(Refused):
+        projects.entries(project, "way-out")
+
+
 # What a lock stops.
 
 def test_the_file_tools_read_what_is_locked_and_never_write_it(home, folder, session):
@@ -499,6 +533,11 @@ def test_a_project_is_opened_agents_let_in_and_files_locked_through_the_api(home
     assert client.delete(f"{path}/agents/{agent.id}").json()["agents"] == []
     assert client.delete(f"{path}/agents/{agent.id}").status_code == 404
 
+    listed = client.get(f"{path}/files", params={"path": "models"}).json()
+
+    assert [(e["name"], e["locked_by"]) for e in listed["entries"]] == [("v1", "models"), ("notes.md", "models")]
+    assert client.get(f"{path}/files", params={"path": "../.."}).status_code == 422
+
     before = everything(folder)
 
     assert client.delete(path).status_code == 204 and client.get(path).status_code == 404 and client.get("/projects").json() == []
@@ -529,6 +568,7 @@ def test_with_sign_in_on_a_project_is_only_its_owners(home, folder, provider, se
 
     assert client(sam).get("/projects").json() == [] and client(sam).get(path).status_code == 404
     assert client(sam).put(f"{path}/locks", json={"paths": []}).status_code == 404 and client(sam).delete(path).status_code == 404
+    assert client(sam).get(f"{path}/files").status_code == 404 and client().get(f"{path}/files").status_code == 401
     assert client(joe).put(f"{path}/agents/{sams_agent.id}").status_code == 404  # not Joe's agent to let in
     assert client(joe).get(path).json()["agents"] == []
 

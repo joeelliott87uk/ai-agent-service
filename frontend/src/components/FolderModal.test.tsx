@@ -38,6 +38,19 @@ beforeEach(() => {
 });
 
 describe('FolderModal', () => {
+  it('comes back to the same folder after a no to trusting it', async () => {
+    const user = userEvent.setup();
+    open();
+
+    await user.click(await screen.findByRole('button', { name: 'Projects' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose Projects' }));
+    await user.click(screen.getByRole('button', { name: 'No, go back' }));
+
+    expect(await screen.findByRole('button', { name: 'shop' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Folder path')).toHaveValue(projects.path);
+    expect(api.trustFolder).not.toHaveBeenCalled();
+  });
+
   it('browses to a folder and adds it only after a yes to trusting it', async () => {
     vi.mocked(api.trustFolder).mockResolvedValue({ folders: [shop], max_folders: 1 });
     const user = userEvent.setup();

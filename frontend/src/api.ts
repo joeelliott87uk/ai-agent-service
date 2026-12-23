@@ -143,6 +143,67 @@ export async function forgetFolder(agentId: string, folderId: string): Promise<F
   return response.json();
 }
 
+// A folder of the owner's that is open to work in. Any of their agents can be let into it, and what is locked in it
+// agents can read and never change. Closing one never touches the folder
+export type Project = {
+  id: string;
+  name: string;
+  path: string;
+  missing: boolean;
+  locked: { path: string; missing: boolean }[];
+  agents: { id: string; in_use: boolean }[];
+  opened_at: string;
+};
+
+export async function getProjects(): Promise<Project[]> {
+  const response = await fetch('/api/projects');
+  if (!response.ok) throw new Error('Could not load the projects');
+  return response.json();
+}
+
+export async function openProject(path: string): Promise<Project> {
+  const response = await fetch('/api/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not open that folder');
+  return response.json();
+}
+
+export async function closeProject(id: string): Promise<void> {
+  const response = await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+  if (!response.ok) throw await readError(response, 'Could not close the project');
+}
+
+// inside true lets the agent into the project and puts it to work there. false takes it out again
+export async function setProjectAgent(id: string, agentId: string, inside: boolean): Promise<Project> {
+  const response = await fetch(`/api/projects/${id}/agents/${agentId}`, { method: inside ? 'PUT' : 'DELETE' });
+  if (!response.ok) throw await readError(response, inside ? 'Could not let the agent in' : 'Could not take the agent out');
+  return response.json();
+}
+
+// One folder of a project: what is in it, and for each entry the lock that covers it, if one does
+export type ProjectEntry = { name: string; path: string; kind: 'folder' | 'file'; size: number | null; locked_by: string | null };
+export type ProjectFolder = { path: string; entries: ProjectEntry[]; more: boolean };
+
+export async function getProjectFiles(id: string, path: string): Promise<ProjectFolder> {
+  const response = await fetch(`/api/projects/${id}/files?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not open that folder');
+  return response.json();
+}
+
+// The whole list of what is locked, replacing the one before
+export async function setProjectLocks(id: string, paths: string[]): Promise<Project> {
+  const response = await fetch(`/api/projects/${id}/locks`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change what is locked');
+  return response.json();
+}
+
 // Where a run has got to in its workflow
 export type WorkflowState = { name: string; phase: number; phases: number; finished: boolean; current: string | null; names?: string[] };
 
