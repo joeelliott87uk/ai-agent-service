@@ -6,12 +6,13 @@ type QuickOpenProps = {
     projectId: string;
     onOpen: (path: string) => void;
     onClose: () => void;
+    onCommands?: () => void;  // asked for by typing > first, the way to everything else that can be done
 };
 
 const WAIT_MS = 120;  // how long typing must pause before the project is searched
 
 // Finds a file by typing part of its name, and opens it with Enter
-export default function QuickOpen({ projectId, onOpen, onClose }: QuickOpenProps) {
+export default function QuickOpen({ projectId, onOpen, onClose, onCommands }: QuickOpenProps) {
     const [typed, setTyped] = useState('');
     const [found, setFound] = useState<{ files: string[]; more: boolean } | null>(null);
     const [chosen, setChosen] = useState(0);
@@ -52,8 +53,8 @@ export default function QuickOpen({ projectId, onOpen, onClose }: QuickOpenProps
         <div className="quickOverlay" onMouseDown={e => e.target === e.currentTarget && onClose()}>
             <div className="quickOpen" role="dialog" aria-modal="true" aria-label="Open a file by name">
                 <input
-                    ref={input} aria-label="File name" value={typed} placeholder="Type part of a file's name" spellCheck={false}
-                    onChange={e => setTyped(e.target.value)} onKeyDown={handleKey}
+                    ref={input} aria-label="File name" value={typed} placeholder={onCommands ? "Type part of a file's name, or > for commands" : "Type part of a file's name"} spellCheck={false}
+                    onChange={e => (onCommands && e.target.value.startsWith('>') ? onCommands() : setTyped(e.target.value))} onKeyDown={handleKey}
                 />
                 <div className="quickList" role="listbox" aria-label="Files found">
                     {found?.files.map((path, index) => {

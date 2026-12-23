@@ -27,11 +27,17 @@ describe('AppLayout', () => {
     expect(links[2]).toHaveClass('active');
   });
 
-  it('names the page Code at the top, inside a project too', () => {
+  it('names the page Code at the top', () => {
+    renderAt('/code');
+
+    expect(document.querySelector('.breadcrumb')).toHaveTextContent('Code');
+  });
+
+  it('gives the whole window to a project: no menu and no bar across the top', () => {
     renderAt('/code/p-1');
 
     expect(screen.getByText('one project')).toBeInTheDocument();
-    expect(document.querySelector('.breadcrumb')).toHaveTextContent('Code');
-    expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'Code' })).toHaveClass('active');
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(document.querySelector('.breadcrumb')).toBeNull();
   });
 });

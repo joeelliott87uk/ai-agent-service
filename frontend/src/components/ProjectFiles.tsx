@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, Save, Settings, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, X } from 'lucide-react';
 import {
     CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
     saveCodeSettings, saveProjectFile, type CodeSettings, type Project, type ProjectEntry, type ProjectFolder,
@@ -67,13 +67,13 @@ function moved(path: string, from: string, to: string) {
     return under(path, from) ? `${to}${path.slice(from.length)}` : path;
 }
 
-type ProjectFilesProps = {
-    project: Project;
-    onProject?: (project: Project) => void;  // told when something done here changed the project itself, such as a lock moving with a renamed folder
-};
+// Where the cursor is in the file being shown, and what kind of file the editor takes it for
+type Place = { line: number; column: number; language: string };
 
-// The working part of a project: its files down the left, and the ones that are open in tabs on the right
-export default function ProjectFiles({ project, onProject }: ProjectFilesProps) {
+// The working parts of a project, for the window to lay out: the files, the open ones in their tabs, and one line that
+// says how the file being shown stands. onProject is told when something done here changed the project itself, such as
+// a lock moving with a renamed folder. more is what else the window can do, offered in the same list of commands
+export function useProjectFiles(project: Project, onProject?: (project: Project) => void, more: Command[] = []) {
     const [folders, setFolders] = useState<Record<string, ProjectFolder>>({});
     const [expanded, setExpanded] = useState<string[]>([]);
     const [files, setFiles] = useState<OpenFile[]>([]);
@@ -87,6 +87,7 @@ export default function ProjectFiles({ project, onProject }: ProjectFilesProps) 
     const [deleted, setDeleted] = useState<{ id: string; path: string } | null>(null);  // the last thing deleted, while it can still be put back from here
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
+    const [place, setPlace] = useState<Place | null>(null);
     const state = useRef({ files, active, expanded });
     const typed = useRef<Record<string, string>>({});  // what is in the editor for each file, the instant it is typed. A save straight after a keystroke must not miss it
     const busy = useRef(false);  // a save is on its way, so a second press of Ctrl+S does not send the same file twice
@@ -423,7 +424,7 @@ export default function ProjectFiles({ project, onProject }: ProjectFilesProps) 
 
         if (deleted) list.unshift({ name: `Put back ${deleted.path}`, run: () => { putBack(); } });
 
-        return list;
+        return [...list, ...more];
     }
 
     function rows(path: string, depth: number): React.ReactNode {
@@ -469,91 +470,93 @@ export default function ProjectFiles({ project, onProject }: ProjectFilesProps) 
 
     const asking = naming && { file: 'Path of the new file', folder: 'Path of the new folder', move: `New path for ${naming.source}` }[naming.what];
 
-    return (
-        <div className={`codeWork ${DARK.has(settings.theme) ? 'dark' : ''}`}>
-            <aside className="codeTree" aria-label="Files">
-                <div className="treeHead">
-                    <span>Files</span>
-                    <button type="button" className="treeButton" aria-label="New file" title="New file" onClick={() => setNaming({ what: 'file', value: beside() })}><FilePlus size={15} /></button>
-                    <button type="button" className="treeButton" aria-label="New folder" title="New folder" onClick={() => setNaming({ what: 'folder', value: beside() })}><FolderPlus size={15} /></button>
-                    <button type="button" className="treeButton" aria-label="Read the files again" title="Read the files again" onClick={refresh}><RefreshCw size={14} /></button>
+    const tree = (
+        <aside className="codeTree" aria-label="Files">
+            <div className="treeHead">
+                <span>Files</span>
+                <button type="button" className="treeButton" aria-label="New file" title="New file" onClick={() => setNaming({ what: 'file', value: beside() })}><FilePlus size={15} /></button>
+                <button type="button" className="treeButton" aria-label="New folder" title="New folder" onClick={() => setNaming({ what: 'folder', value: beside() })}><FolderPlus size={15} /></button>
+                <button type="button" className="treeButton" aria-label="Read the files again" title="Read the files again" onClick={refresh}><RefreshCw size={14} /></button>
+            </div>
+            {naming && (
+                <form className="treeNew" onSubmit={e => { e.preventDefault(); finishNaming(naming); }}>
+                    <label htmlFor="treeNaming">{asking}</label>
+                    <input
+                        id="treeNaming" autoFocus value={naming.value} placeholder="folder/name" spellCheck={false}
+                        onChange={e => setNaming({ ...naming, value: e.target.value })} onKeyDown={e => e.key === 'Escape' && setNaming(null)}
+                    />
+                </form>
+            )}
+            <div className="treeList" role="tree" aria-label={`Files in ${project.name}`}>
+                {rows('', 0)}
+                {folders['']?.entries.length === 0 && <div className="treeEmpty">This folder is empty.</div>}
+            </div>
+        </aside>
+    );
+
+    const editor = (
+        <section className="codeEdit" aria-label="Editor">
+            {files.length > 0 && (
+                <div className="editTabs" role="tablist" aria-label="Open files">
+                    {files.map(file => (
+                        <div key={file.path} className={`editTab ${file.path === active ? 'active' : ''}`}>
+                            <button type="button" role="tab" aria-selected={file.path === active} className="editTabName" title={file.path} onClick={() => setActive(file.path)}>
+                                {file.name}{file.current !== file.saved && <span className="editDot" aria-label="Not saved" title="Not saved" />}
+                            </button>
+                            <button type="button" className="editTabClose" aria-label={`Close ${file.name}`} onClick={() => close(file.path)}><X size={13} /></button>
+                        </div>
+                    ))}
                 </div>
-                {naming && (
-                    <form className="treeNew" onSubmit={e => { e.preventDefault(); finishNaming(naming); }}>
-                        <label htmlFor="treeNaming">{asking}</label>
-                        <input
-                            id="treeNaming" autoFocus value={naming.value} placeholder="folder/name" spellCheck={false}
-                            onChange={e => setNaming({ ...naming, value: e.target.value })} onKeyDown={e => e.key === 'Escape' && setNaming(null)}
+            )}
+
+            {error && <div className="agentError editNote" role="alert">{error}</div>}
+
+            {deleted && (
+                <div className="editBar" role="status">
+                    <span>Deleted {deleted.path}. It can be put back for a week.</span>
+                    <button type="button" className="secondaryButton" onClick={putBack}>Put it back</button>
+                    <button type="button" className="editTabClose" aria-label="Dismiss" onClick={() => setDeleted(null)}><X size={13} /></button>
+                </div>
+            )}
+
+            {shown?.changed && (
+                <div className="editBar warn" role="alert">
+                    <span>{shown.name} was changed on disk after you opened it, so it was not saved.</span>
+                    <button type="button" className="secondaryButton" onClick={() => reload(shown.path)}>Load the one on disk</button>
+                    <button type="button" className="secondaryButton" onClick={() => save(true)}>Save mine over it</button>
+                </div>
+            )}
+
+            {shown ? (
+                <EditorGuard>
+                    <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
+                        <CodeEditor
+                            projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
+                            onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
+                            onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
-                    </form>
-                )}
-                <div className="treeList" role="tree" aria-label={`Files in ${project.name}`}>
-                    {rows('', 0)}
-                    {folders['']?.entries.length === 0 && <div className="treeEmpty">This folder is empty.</div>}
-                </div>
-            </aside>
+                    </Suspense>
+                </EditorGuard>
+            ) : (
+                <div className="editEmpty">Open a file from the left, or press Ctrl+P to find one by name.</div>
+            )}
+        </section>
+    );
 
-            <section className="codeEdit" aria-label="Editor">
-                {files.length > 0 && (
-                    <div className="editTabs" role="tablist" aria-label="Open files">
-                        {files.map(file => (
-                            <div key={file.path} className={`editTab ${file.path === active ? 'active' : ''}`}>
-                                <button type="button" role="tab" aria-selected={file.path === active} className="editTabName" title={file.path} onClick={() => setActive(file.path)}>
-                                    {file.name}{file.current !== file.saved && <span className="editDot" aria-label="Not saved" title="Not saved" />}
-                                </button>
-                                <button type="button" className="editTabClose" aria-label={`Close ${file.name}`} onClick={() => close(file.path)}><X size={13} /></button>
-                            </div>
-                        ))}
-                    </div>
-                )}
+    const status = shown && (
+        <>
+            <span className="editPath" title={shown.path}>{shown.path}</span>
+            {shown.locked_by && <span className="statusItem"><Lock size={11} />Locked for agents</span>}
+            <span className="editState">{shown.current === shown.saved ? 'Saved' : 'Not saved'}</span>
+            <button type="button" className="statusButton" title="Save (Ctrl+S)" disabled={saving || shown.current === shown.saved} onClick={() => save()}>Save</button>
+            <span className="statusSpace" />
+            {place && <span className="statusItem">Ln {place.line}, Col {place.column}</span>}
+            {place && <span className="statusItem">{place.language}</span>}
+        </>
+    );
 
-                {error && <div className="agentError editNote" role="alert">{error}</div>}
-
-                {deleted && (
-                    <div className="editBar" role="status">
-                        <span>Deleted {deleted.path}. It can be put back for a week.</span>
-                        <button type="button" className="secondaryButton" onClick={putBack}>Put it back</button>
-                        <button type="button" className="editTabClose" aria-label="Dismiss" onClick={() => setDeleted(null)}><X size={13} /></button>
-                    </div>
-                )}
-
-                {shown?.changed && (
-                    <div className="editBar warn" role="alert">
-                        <span>{shown.name} was changed on disk after you opened it, so it was not saved.</span>
-                        <button type="button" className="secondaryButton" onClick={() => reload(shown.path)}>Load the one on disk</button>
-                        <button type="button" className="secondaryButton" onClick={() => save(true)}>Save mine over it</button>
-                    </div>
-                )}
-
-                {shown ? (
-                    <EditorGuard>
-                        <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
-                            <CodeEditor
-                                projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
-                                onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
-                                onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)}
-                            />
-                        </Suspense>
-                    </EditorGuard>
-                ) : (
-                    <div className="editEmpty">Open a file from the left, or press Ctrl+P to find one by name.</div>
-                )}
-
-                <div className="editStatus">
-                    <span className="editPath" title={shown?.path}>{shown?.path ?? ''}</span>
-                    {shown?.locked_by && <span className="folderTag">Locked for agents</span>}
-                    {shown && <span className="editState">{shown.current === shown.saved ? 'Saved' : 'Not saved'}</span>}
-                    {shown && (
-                        <button type="button" className="secondaryButton" disabled={saving || shown.current === shown.saved} onClick={() => save()}>
-                            <Save size={14} />
-                            Save
-                        </button>
-                    )}
-                    <button type="button" className="secondaryButton" title="Everything that can be done here (Ctrl+Shift+P)" onClick={() => setCommanding(true)}>Commands</button>
-                    <button type="button" className="treeButton" aria-label="Editor settings" title="Editor settings" onClick={() => setSetting(true)}><Settings size={15} /></button>
-                </div>
-            </section>
-
+    const extras = (
+        <>
             {menu && (
                 <div className="menuPopup treeMenu" role="menu" aria-label={`Actions for ${menu.entry.name}`} style={{ left: menu.x, top: menu.y }}>
                     <button type="button" role="menuitem" onClick={() => setNaming({ what: 'file', value: beside(menu.entry) })}>New file here</button>
@@ -563,9 +566,17 @@ export default function ProjectFiles({ project, onProject }: ProjectFilesProps) 
                 </div>
             )}
 
-            {finding && <QuickOpen projectId={project.id} onOpen={open} onClose={() => setFinding(false)} />}
+            {finding && <QuickOpen projectId={project.id} onOpen={open} onClose={() => setFinding(false)} onCommands={() => { setFinding(false); setCommanding(true); }} />}
             {commanding && <CommandPalette commands={commands()} onClose={() => setCommanding(false)} />}
             {setting && <CodeSettingsModal settings={settings} onChange={change} onClose={() => setSetting(false)} />}
-        </div>
+        </>
     );
+
+    return {
+        tree, editor, status, extras,
+        dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
+        find: () => setFinding(true),
+        command: () => setCommanding(true),
+        set: () => setSetting(true),
+    };
 }

@@ -50,9 +50,12 @@ const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent:
 // The editor itself is the browser's business. Here it is enough that the page reaches it
 vi.mock('../components/CodeEditor', () => ({ default: () => <div data-testid="codeEditor" /> }));
 
-// A project opens on its files. Who is let in and what is locked are on the Access tab
-async function access(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('tab', { name: 'Access' }));
+// The chat with an agent is Home's own, and is tested there. Here it is enough that the window puts it in its panel
+vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[] } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} /> }));
+
+// A project opens on its files. Who is let in and what is locked are views in the same panel, opened from the strip
+async function view(user: ReturnType<typeof userEvent.setup>, name: 'Files' | 'Locked files' | 'Agents in this project') {
+  await user.click(await screen.findByRole('button', { name }));
 }
 
 function renderCode(path = '/code') {
@@ -67,6 +70,7 @@ function renderCode(path = '/code') {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
   vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
   vi.mocked(api.browseFolders).mockReset().mockImplementation(async path => (path === shopFolder.path ? shopFolder : work));
@@ -143,14 +147,17 @@ describe('Code', () => {
   it('shows who is in a project and what is locked', async () => {
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Agents in this project');
 
-    const agents = within(await screen.findByRole('region', { name: 'Agents' }));
+    const agents = within(await screen.findByRole('region', { name: 'Agents in this project' }));
 
     expect(screen.getByRole('heading', { name: 'lab', level: 1 })).toBeInTheDocument();
     expect(agents.getByText('In this project')).toBeInTheDocument();
     expect(agents.getByRole('button', { name: 'Take Luna out' })).toBeInTheDocument();
     expect(agents.getByRole('button', { name: 'Let Miles in' })).toBeInTheDocument();
+
+    await view(user, 'Locked files');
+
     expect(within(screen.getByRole('region', { name: 'Locked files' })).getByText('models')).toBeInTheDocument();
   });
 
@@ -158,7 +165,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [...lab.agents, { id: '2', in_use: true }] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Agents in this project');
 
     await user.click(await screen.findByRole('button', { name: 'Let Miles in' }));
 
@@ -182,7 +189,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Agents in this project');
 
     await user.click(await screen.findByRole('button', { name: 'Take Luna out' }));
 
@@ -195,7 +202,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }, { path: 'src', missing: false }, ...lab.locked] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Locked files');
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
 
@@ -224,7 +231,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue(lab);
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Locked files');
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
     await user.click(await screen.findByRole('button', { name: 'data' }));
@@ -246,7 +253,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockRejectedValue(new Error('src is not in the project. Check the name, or make it first and then lock it.'));
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Locked files');
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
     await user.click(await screen.findByRole('checkbox', { name: 'Lock src' }));
@@ -263,7 +270,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
-    await access(user);
+    await view(user, 'Locked files');
 
     await user.click(await screen.findByRole('button', { name: 'Unlock models' }));
 
@@ -276,30 +283,105 @@ describe('Code', () => {
     vi.mocked(api.getProjects).mockResolvedValue([{ ...site, missing: true }]);
     const user = userEvent.setup();
     renderCode('/code/p-2');
-    await access(user);
+    await view(user, 'Agents in this project');
 
     expect(await screen.findByText('Missing')).toBeInTheDocument();
     expect(screen.getByText("This project's folder is no longer on this computer.")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Let Luna in' })).toBeDisabled();
   });
 
-  it('opens a project on its files, and keeps them there while Access is looked at', async () => {
+  it('opens a project as one window: its files, the terminal under the code, and its agents down the right', async () => {
+    renderCode('/code/p-1');
+
+    expect(await screen.findByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Terminal' })).toBeInTheDocument();
+    expect(within(screen.getByRole('complementary', { name: 'Agents' })).getByTestId('chat')).toHaveAttribute('data-agents', '1');
+    expect(screen.getByText('1 agent in this project')).toBeInTheDocument();
+  });
+
+  it('shows one view at a time down the left, and keeps the tree as it was while another is looked at', async () => {
     const user = userEvent.setup();
     renderCode('/code/p-1');
 
     expect(await screen.findByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByRole('region', { name: 'Agents' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Files' })).toHaveAttribute('aria-pressed', 'true');
 
-    await access(user);
+    await view(user, 'Agents in this project');
 
-    expect(screen.getByRole('region', { name: 'Agents' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Agents in this project' })).toBeInTheDocument();
     expect(screen.queryByRole('tree')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('tab', { name: 'Files' }));
+    await view(user, 'Files');
 
     expect(screen.getByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
     expect(api.getProjectFiles).toHaveBeenCalledTimes(1);  // the same tree, not one read all over again
+  });
+
+  it('closes and opens each panel, from its button and from the keyboard', async () => {
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+    await screen.findByRole('tree');
+
+    await user.click(screen.getByRole('button', { name: 'Agents panel' }));
+    expect(screen.queryByRole('complementary', { name: 'Agents' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Agents panel' })).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(screen.getByRole('button', { name: 'Terminal panel' }));
+    expect(screen.queryByRole('region', { name: 'Terminal' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Files' }));  // the view that is showing: pressing it again closes the panel
+    expect(screen.queryByRole('tree')).not.toBeInTheDocument();
+
+    await user.keyboard('{Control>}b{/Control}');
+    expect(screen.getByRole('tree')).toBeInTheDocument();
+
+    await user.keyboard('{Control>}j{/Control}');
+    expect(screen.getByRole('region', { name: 'Terminal' })).toBeInTheDocument();
+
+    await user.keyboard('{Control>}{Alt>}b{/Alt}{/Control}');
+    expect(screen.getByRole('complementary', { name: 'Agents' })).toBeInTheDocument();
+  });
+
+  it('opens the way it was left: which panels were open, which view, and how wide', async () => {
+    const user = userEvent.setup();
+    const first = render(
+      <MemoryRouter initialEntries={['/code/p-1']}><Routes><Route path="/code/:projectId" element={<Code />} /></Routes></MemoryRouter>,
+    );
+
+    await view(user, 'Locked files');
+    await user.click(screen.getByRole('button', { name: 'Terminal panel' }));
+    screen.getByRole('separator', { name: 'Width of the left panel' }).focus();
+    await user.keyboard('{ArrowRight}{ArrowRight}');
+    first.unmount();
+
+    renderCode('/code/p-1');
+
+    const locks = await screen.findByRole('region', { name: 'Locked files' });
+
+    expect(screen.queryByRole('region', { name: 'Terminal' })).not.toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Agents' })).toBeInTheDocument();
+    expect(locks.parentElement).toHaveStyle({ width: '288px' });
+  });
+
+  it('never makes a panel smaller or bigger than it can be used at', async () => {
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+    await screen.findByRole('tree');
+
+    screen.getByRole('separator', { name: 'Width of the left panel' }).focus();
+    await user.keyboard('{ArrowLeft}'.repeat(12));
+
+    expect(screen.getByRole('tree').closest('.ideSide')).toHaveStyle({ width: '176px' });
+  });
+
+  it('goes back to the projects, and to the other pages, from the strip', async () => {
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('button', { name: 'All projects' }));
+
+    expect(await screen.findByRole('heading', { name: 'Code' })).toBeInTheDocument();
+    expect(screen.getByText('C:\\Work\\site')).toBeInTheDocument();
   });
 
   it('says so when the address is of a project that is no longer open', async () => {
