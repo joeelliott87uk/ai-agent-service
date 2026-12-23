@@ -62,7 +62,7 @@ Most agent demos are a prompt wrapped in a framework. I wanted to build the loop
 - **Risky calls wait for a person.** The call is shown as a card with its arguments. No answer within the timeout counts as no.
 - **"Yes for the rest of this run" exists for some tools and not others.** Commands, the dev server and repository downloads can be approved once for a run. A command with network access and one without are separate approvals. Opening a pull request always asks.
 - **Trusted folders.** An agent normally works in a workspace the app made for it. The owner can instead trust a real project folder. System folders are refused, the agent can reach nothing outside the folder, and snapshots and working copies are kept in the app's storage, never in the folder.
-- **Projects.** A project is a folder the owner opens. It belongs to the owner and not to any agent, so it is there before an agent is, and any number of their agents can be let into it. An agent that is let in works there under the trusted-folder rules. Closing a project never touches the folder.
+- **Projects.** The Code page lists them, opens a folder as one, and sets who is let in and what is locked ([`pages/Code.tsx`](frontend/src/pages/Code.tsx)). A project is a folder the owner opens. It belongs to the owner and not to any agent, so it is there before an agent is, and any number of their agents can be let into it. An agent that is let in works there under the trusted-folder rules. Closing a project never touches the folder.
 - **Locked files.** In a project the owner can lock any file or folder, such as model weights or a frozen dataset. Agents can read what is locked and can never change, move or delete it: the file tools refuse, a command in the sandbox sees it mounted read-only with every folder above it pinned in place, builders' copies carry the same locks, and going back to a checkpoint leaves it alone. See [`runtime/locks.py`](backend/app/runtime/locks.py) and [`test_projects.py`](backend/tests/test_projects.py), which makes the same mounts for real and lets a command do its worst.
 
 ### Long jobs: checkpoints, snapshots and branches
@@ -384,7 +384,7 @@ What they do not establish:
 
 ## Run it locally
 
-On Windows, double-click `start.bat`. It brings the packages up to date, starts the backend and the page, and opens it in the browser. Run it again after any update. By hand:
+On Windows, double-click `start.bat`. It brings the packages up to date, starts the backend and the page, opens the service in a window of its own, and puts an icon for itself on the desktop. When the service is already running it only opens the window. After an update, run `start.bat restart`. By hand:
 
 Backend (PowerShell):
 
