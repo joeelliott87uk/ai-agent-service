@@ -65,16 +65,51 @@ def read_json(path):
 
 
 def as_prices(value):
-    """Three numbers, or a dict with input, cached and output, as a tuple. None if it is not usable."""
+    """Three numbers, or a dict with input, cached and output, as a tuple. None if it is not usable.
+
+    Some models charge more for a whole request once its input passes a size (Google and Anthropic both do past 200,000
+    tokens). Such a price is seven numbers: the three, then the size in tokens, then the three that apply above it. As a
+    dict it has "above": {"tokens": 200000, "input": .., "cached": .., "output": ..}."""
     try:
         if isinstance(value, dict):
+            over = value.get("above")
             value = (value["input"], value.get("cached", value["input"]), value["output"])
 
-        fresh, cached, output = (float(number) for number in value)
+            if isinstance(over, dict):
+                value += (over["tokens"], over["input"], over.get("cached", over["input"]), over["output"])
+
+        numbers = tuple(float(number) for number in value)
     except (KeyError, TypeError, ValueError):
         return None
 
-    return (fresh, cached, output) if min(fresh, cached, output) >= 0 else None
+    if len(numbers) not in (3, 7) or min(numbers) < 0:
+        return None
+
+    return numbers if len(numbers) == 3 or numbers[3] > 0 else numbers[:3]
+
+
+ABOVE = re.compile(r"^input_cost_per_token_above_(\d+)k_tokens$")
+
+
+def above(entry, prices):
+    """The dearer prices a model charges for a large request, from the public list: (size in tokens, input, cached,
+    output), each per million. None when it charges the same whatever the size."""
+    sizes = sorted(int(found.group(1)) for found in map(ABOVE.match, entry) if found and isinstance(entry[found.group(0)], (int, float)))
+
+    if not sizes:
+        return None
+
+    size = sizes[0]  # the first step up. A second step, which no listed model has today, would be priced at the first
+    fresh = entry[f"input_cost_per_token_above_{size}k_tokens"] * 1e6
+    cached = entry.get(f"cache_read_input_token_cost_above_{size}k_tokens")
+    output = entry.get(f"output_cost_per_token_above_{size}k_tokens")
+    ratio = fresh / prices[0] if prices[0] else 1
+
+    return [
+        size * 1000, round(fresh, 6),
+        round(cached * 1e6 if isinstance(cached, (int, float)) else prices[1] * ratio, 6),
+        round(output * 1e6 if isinstance(output, (int, float)) else prices[2], 6),
+    ]
 
 
 def trim(raw):
@@ -94,6 +129,7 @@ def trim(raw):
 
         cached = entry.get("cache_read_input_token_cost")
         prices = [round(fresh * 1e6, 6), round((cached if isinstance(cached, (int, float)) else fresh) * 1e6, 6), round(output * 1e6, 6)]
+        prices += above(entry, prices) or []
         prefix = next((p for p in PROVIDER_PREFIXES if key.startswith(p)), None)
 
         if prefix:
@@ -162,7 +198,11 @@ def fallback_price():
 
 def cost_of(prices, usage):
     """The dollars one model request cost, from the token counts the provider reported."""
-    fresh, cached, output = prices
+    fresh, cached, output = prices[:3]
+
+    if len(prices) == 7 and usage.get("input", 0) > prices[3]:  # a request this large is charged at the dearer price, all of it
+        fresh, cached, output = prices[4:]
+
     cached_tokens = min(usage.get("cached", 0), usage.get("input", 0))
     new_tokens = usage.get("input", 0) - cached_tokens
 
