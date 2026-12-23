@@ -6,6 +6,7 @@ import type { Agent, FolderBrowse, Project } from '../api';
 import Avatar from '../components/Avatar';
 import FolderBrowser from '../components/FolderBrowser';
 import LockPicker from '../components/LockPicker';
+import ProjectFiles from '../components/ProjectFiles';
 
 function count(number: number, word: string) {
     return `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -126,6 +127,7 @@ type ProjectViewProps = {
 function ProjectView({ project, agents, error, onError, onChange, onBack, onClose }: ProjectViewProps) {
     const [asking, setAsking] = useState<Agent | null>(null);  // the agent the "let it in?" question is about
     const [choosing, setChoosing] = useState(false);
+    const [view, setView] = useState<'files' | 'access'>('files');
     const [busy, setBusy] = useState(false);
     const inside = new Set(project.agents.map(agent => agent.id));
 
@@ -148,7 +150,7 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
     }
 
     return (
-        <div className="codePage">
+        <div className="codePage wide">
             <button type="button" className="codeBack" onClick={onBack}><ArrowLeft size={16} />Projects</button>
 
             <div className="codeTitle">
@@ -157,8 +159,19 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
             </div>
             <div className="folderRowPath codePath">{project.path}</div>
 
+            <div className="tabs codeViews" role="tablist" aria-label="Project">
+                <button type="button" role="tab" aria-selected={view === 'files'} className={`tab ${view === 'files' ? '' : 'off'}`} onClick={() => setView('files')}>Files</button>
+                <button type="button" role="tab" aria-selected={view === 'access'} className={`tab ${view === 'access' ? '' : 'off'}`} onClick={() => setView('access')}>Access</button>
+            </div>
+
             {error && <div className="agentError" role="alert">{error}</div>}
 
+            {/* The files stay in place while Access is looked at, so nothing that was typed is lost by going there */}
+            <div className="codeFiles" hidden={view !== 'files'}>
+                {project.missing ? <div className="agentEmpty">This project's folder is no longer on this computer.</div> : <ProjectFiles project={project} />}
+            </div>
+
+            <div className="codeAccess" hidden={view !== 'access'}>
             <section className="codeSection" aria-label="Agents">
                 <h2 className="codeHeading">Agents</h2>
                 <p className="codeHint">An agent that is let in works on the real files in this folder. It can reach nothing outside it.</p>
@@ -207,6 +220,7 @@ function ProjectView({ project, agents, error, onError, onChange, onBack, onClos
                     {project.locked.length === 0 && <div className="codeNone">Nothing is locked.</div>}
                 </div>
             </section>
+            </div>
 
             {choosing && <LockPicker project={project} onChange={onChange} onClose={() => setChoosing(false)} />}
 

@@ -193,6 +193,38 @@ export async function getProjectFiles(id: string, path: string): Promise<Project
   return response.json();
 }
 
+// A text file of a project as the editor holds it. version is what the file looked like on disk when it was read:
+// a save hands it back, and is refused if the file has changed since
+export type ProjectFile = { path: string; name: string; content: string; version: string; bom: boolean; locked_by: string | null };
+export type SavedFile = { path: string; name: string; version: string; locked_by: string | null };
+
+// The file was changed on disk after it was opened, so it was not saved over
+export class FileChanged extends Error {}
+
+export async function getProjectFile(id: string, path: string): Promise<ProjectFile> {
+  const response = await fetch(`/api/projects/${id}/file?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not open that file');
+  return response.json();
+}
+
+// version null saves over whatever is on disk. create makes a new file, and never replaces one
+export async function saveProjectFile(id: string, file: { path: string; content: string; version: string | null; bom?: boolean; create?: boolean }): Promise<SavedFile> {
+  const response = await fetch(`/api/projects/${id}/file`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(file),
+  });
+  if (response.status === 409) throw new FileChanged((await readError(response, 'The file was changed on disk after you opened it.')).message);
+  if (!response.ok) throw await readError(response, 'Could not save the file');
+  return response.json();
+}
+
+export async function findProjectFiles(id: string, query: string): Promise<{ files: string[]; more: boolean }> {
+  const response = await fetch(`/api/projects/${id}/find?query=${encodeURIComponent(query)}`);
+  if (!response.ok) throw await readError(response, 'Could not search the project');
+  return response.json();
+}
+
 // The whole list of what is locked, replacing the one before
 export async function setProjectLocks(id: string, paths: string[]): Promise<Project> {
   const response = await fetch(`/api/projects/${id}/locks`, {

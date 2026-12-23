@@ -3598,3 +3598,424 @@ button.lockName:hover{
     color: #777777;
     text-align: right;
 }
+
+/* A project: its files and the editor */
+
+.codePage.wide{
+    flex: 1 1 0;
+    max-width: none;
+    min-height: 0;
+    padding-top: 0;
+}
+
+.codePage.wide .codePath{
+    margin-bottom: 0.75rem;
+}
+
+.codeViews{
+    justify-content: flex-start;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+}
+
+button.tab{
+    border-top: none;
+    border-left: none;
+    border-right: none;
+    background: none;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+button.tab.off{
+    border-bottom-color: transparent;
+    color: #777777;
+    font-weight: 400;
+}
+
+button.tab.off:hover{
+    color: #111111;
+}
+
+.codeFiles{
+    flex: 1 1 0;
+    display: flex;
+    min-height: 0;
+}
+
+.codeFiles[hidden],
+.codeAccess[hidden]{
+    display: none;
+}
+
+.codeAccess{
+    width: 100%;
+    max-width: 56rem;
+    overflow-y: auto;
+}
+
+.codeAccess .codeSection:first-child{
+    margin-top: 0.5rem;
+}
+
+.codeWork{
+    flex: 1 1 0;
+    display: grid;
+    grid-template-columns: 16rem minmax(0, 1fr);
+    min-width: 0;
+    min-height: 24rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    overflow: hidden;
+}
+
+.codeTree{
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid #e5e5e5;
+    background: #fafafa;
+}
+
+.treeHead{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    height: 2.25rem;
+    padding: 0 0.5rem 0 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.treeHead span{
+    flex: 1;
+}
+
+.treeButton{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    color: #555555;
+    cursor: pointer;
+}
+
+.treeButton:hover{
+    background: #ececec;
+    color: #111111;
+}
+
+.treeNew{
+    padding: 0.375rem 0.5rem;
+    border-bottom: 1px solid #e5e5e5;
+}
+
+.treeNew input,
+.quickOpen input{
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #cccccc;
+    border-radius: 0.375rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+}
+
+.treeList{
+    flex: 1;
+    min-height: 0;
+    padding: 0.25rem 0;
+    overflow: auto;
+}
+
+.treeRow{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    width: 100%;
+    height: 1.625rem;
+    padding: 0 0.5rem;
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 0.8125rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.treeRow:hover{
+    background: #f0f0f0;
+}
+
+.treeRow.active{
+    background: #e8e8e8;
+    font-weight: 500;
+}
+
+.treeRow svg{
+    flex-shrink: 0;
+    color: #777777;
+}
+
+.treeTwist{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 0.875rem;
+}
+
+.treeName{
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.treeLock{
+    display: flex;
+    flex-shrink: 0;
+}
+
+.treeEmpty{
+    padding: 0.25rem 0.75rem;
+    font-size: 0.75rem;
+    color: #999999;
+}
+
+.codeEdit{
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #ffffff;
+}
+
+.editTabs{
+    display: flex;
+    flex-shrink: 0;
+    height: 2.25rem;
+    border-bottom: 1px solid #e5e5e5;
+    background: #fafafa;
+    overflow-x: auto;
+}
+
+.editTab{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    border-right: 1px solid #e5e5e5;
+    color: #777777;
+}
+
+.editTab.active{
+    background: #ffffff;
+    color: #111111;
+    box-shadow: inset 0 -2px 0 #111111;
+}
+
+.editTabName{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 100%;
+    padding: 0 0.25rem 0 0.75rem;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.editDot{
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: #111111;
+}
+
+.editTabClose{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-right: 0.375rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.25rem;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+}
+
+.editTabClose:hover{
+    background: #e5e5e5;
+    color: #111111;
+}
+
+.editNote{
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+}
+
+.editChanged{
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+    background: #fff8e6;
+    font-size: 0.85rem;
+}
+
+.editChanged span{
+    flex: 1;
+    min-width: 12rem;
+}
+
+.editChanged .secondaryButton,
+.editStatus .secondaryButton{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.editStatus .secondaryButton:disabled{
+    opacity: 0.5;
+    cursor: default;
+}
+
+.codeEditorHost{
+    flex: 1 1 0;
+    min-height: 0;
+}
+
+.editEmpty{
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    font-size: 0.9rem;
+    color: #777777;
+    text-align: center;
+}
+
+.editStatus{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 0.75rem;
+    height: 2.25rem;
+    padding: 0 0.5rem 0 0.75rem;
+    border-top: 1px solid #e5e5e5;
+    background: #fafafa;
+    font-size: 0.8rem;
+}
+
+.editPath{
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: #555555;
+}
+
+.editState{
+    color: #777777;
+}
+
+/* Opening a file by name */
+
+.quickOverlay{
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 12vh;
+    background: rgba(0, 0, 0, 0.2);
+}
+
+.quickOpen{
+    display: flex;
+    flex-direction: column;
+    width: min(36rem, calc(100vw - 2rem));
+    max-height: 60vh;
+    padding: 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    background: #ffffff;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.15);
+}
+
+.quickList{
+    margin-top: 0.375rem;
+    overflow-y: auto;
+}
+
+.quickItem{
+    display: grid;
+    grid-template-columns: 1rem auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    font: inherit;
+    font-size: 0.85rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.quickItem.chosen{
+    background: #f0f0f0;
+}
+
+.quickItem svg{
+    color: #777777;
+}
+
+.quickName{
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.quickFolder{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    color: #777777;
+}
+
+.quickMore{
+    padding: 0.375rem 0.5rem;
+    font-size: 0.75rem;
+    color: #777777;
+}
+
+button.tab{
+    color: #111111;
+}
