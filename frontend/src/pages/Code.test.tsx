@@ -47,6 +47,14 @@ const dataFolder: ProjectFolder = {
 const work: FolderBrowse = { path: 'C:\\Work', name: 'Work', parent: 'C:\\', folders: [{ name: 'shop', path: 'C:\\Work\\shop' }], roots: [{ name: 'C:\\', path: 'C:\\' }] };
 const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent: work.path, folders: [], roots: work.roots };
 
+// The editor itself is the browser's business. Here it is enough that the page reaches it
+vi.mock('../components/CodeEditor', () => ({ default: () => <div data-testid="codeEditor" /> }));
+
+// A project opens on its files. Who is let in and what is locked are on the Access tab
+async function access(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('tab', { name: 'Access' }));
+}
+
 function renderCode(path = '/code') {
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -66,7 +74,7 @@ beforeEach(() => {
   vi.mocked(api.closeProject).mockReset();
   vi.mocked(api.setProjectAgent).mockReset();
   vi.mocked(api.setProjectLocks).mockReset();
-  vi.mocked(api.getProjectFiles).mockReset();
+  vi.mocked(api.getProjectFiles).mockReset().mockResolvedValue(top);
 });
 
 describe('Code', () => {
@@ -133,7 +141,9 @@ describe('Code', () => {
   });
 
   it('shows who is in a project and what is locked', async () => {
+    const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     const agents = within(await screen.findByRole('region', { name: 'Agents' }));
 
@@ -148,6 +158,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [...lab.agents, { id: '2', in_use: true }] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Let Miles in' }));
 
@@ -171,6 +182,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectAgent).mockResolvedValue({ ...lab, agents: [] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Take Luna out' }));
 
@@ -183,6 +195,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }, { path: 'src', missing: false }, ...lab.locked] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
 
@@ -211,6 +224,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue(lab);
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
     await user.click(await screen.findByRole('button', { name: 'data' }));
@@ -232,6 +246,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockRejectedValue(new Error('src is not in the project. Check the name, or make it first and then lock it.'));
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Choose what to lock' }));
     await user.click(await screen.findByRole('checkbox', { name: 'Lock src' }));
@@ -248,6 +263,7 @@ describe('Code', () => {
     vi.mocked(api.setProjectLocks).mockResolvedValue({ ...lab, locked: [{ path: 'data/frozen', missing: false }] });
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    await access(user);
 
     await user.click(await screen.findByRole('button', { name: 'Unlock models' }));
 
@@ -258,10 +274,32 @@ describe('Code', () => {
 
   it('will not let an agent into a project whose folder has gone', async () => {
     vi.mocked(api.getProjects).mockResolvedValue([{ ...site, missing: true }]);
+    const user = userEvent.setup();
     renderCode('/code/p-2');
+    await access(user);
 
     expect(await screen.findByText('Missing')).toBeInTheDocument();
+    expect(screen.getByText("This project's folder is no longer on this computer.")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Let Luna in' })).toBeDisabled();
+  });
+
+  it('opens a project on its files, and keeps them there while Access is looked at', async () => {
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    expect(await screen.findByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('region', { name: 'Agents' })).not.toBeInTheDocument();
+
+    await access(user);
+
+    expect(screen.getByRole('region', { name: 'Agents' })).toBeInTheDocument();
+    expect(screen.queryByRole('tree')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Files' }));
+
+    expect(screen.getByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
+    expect(api.getProjectFiles).toHaveBeenCalledTimes(1);  // the same tree, not one read all over again
   });
 
   it('says so when the address is of a project that is no longer open', async () => {

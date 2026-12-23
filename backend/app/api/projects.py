@@ -25,6 +25,16 @@ class RenameRequest(BaseModel):
     name: str = Field(min_length=1, max_length=projects.NAME_CHARS)
 
 
+class SaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)
+    content: str = Field(max_length=projects.MOST_EDITED_BYTES)
+    version: str | None = None  # what the file looked like when it was opened. None saves over whatever is there
+    bom: bool = False
+    create: bool = False  # a new file, which must not be there yet
+
+
 class LockRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,6 +128,36 @@ def list_project_files(project_id: uuid.UUID, path: str = "", session: Session =
         return projects.entries(project, path)
     except folders.Refused as error:
         raise refused(error)
+
+
+@router.get("/projects/{project_id}/file")
+def read_project_file(project_id: uuid.UUID, path: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """One text file of the project, for the owner's editor."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.read_file(project, path)
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.put("/projects/{project_id}/file")
+def save_project_file(project_id: uuid.UUID, body: SaveRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Saves a file from the owner's editor. A file that changed on disk since it was opened is not saved over: the answer is 409."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.write_file(project, body.path, body.content, body.version, body.bom, body.create)
+    except projects.Changed as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.get("/projects/{project_id}/find")
+def find_project_files(project_id: uuid.UUID, query: str = "", session: Session = Depends(get_session), user=Depends(current_user)):
+    """The files whose path matches what was typed, best first, so one can be opened by name."""
+    return projects.find_files(project_for(session, project_id, user), query[:200])
 
 
 @router.put("/projects/{project_id}/locks")
