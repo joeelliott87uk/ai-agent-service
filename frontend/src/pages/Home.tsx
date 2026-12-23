@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUp, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
@@ -102,9 +102,20 @@ function filesOf(m: { text: string; files?: string[] }) {
     return m.files?.length ? m.files : withoutDocuments(m.text).files;
 }
 
-export default function Home() {
+// When the chat sits inside a project in Code: only the agents let into that project are offered, and it says so when
+// the one chosen is working somewhere else
+export type ChatPlace = {
+    projectId: string;
+    projectName: string;
+    agentIds: string[];
+    empty: ReactNode;  // shown in place of the chat while no agent is in the project
+    onWorkHere: (agentId: string) => Promise<unknown>;
+};
+
+export default function Home({ place }: { place?: ChatPlace }) {
     const [searchParams, setSearchParams] = useSearchParams();
-    const [agents, setAgents] = useState<Agent[]>([]);
+    const [everyAgent, setAgents] = useState<Agent[]>([]);
+    const [chosen, setChosen] = useState<string | null>(null);  // the agent picked inside a project, where the address is the project's
     const [models, setModels] = useState<Model[]>([]);
     const [loadError, setLoadError] = useState('');
     const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -140,6 +151,7 @@ export default function Home() {
     const [showAdd, setShowAdd] = useState(false);  // the menu behind the plus button
     const [showFolders, setShowFolders] = useState(false);
     const [folders, setFolders] = useState<FolderList>({ folders: [], max_folders: 1 });
+    const [foldersOf, setFoldersOf] = useState<string | null>(null);  // the agent the folders above were read for
     const answered = useRef(new Set<string>());
     const activeId = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -166,8 +178,13 @@ export default function Home() {
 
     const picked = workflows.find(w => w.id === workflowId) ?? null;
     const inUse = folders.folders.find(folder => folder.in_use && !folder.missing) ?? null;
-    const wanted = searchParams.get('agent');
+    const agents = place ? everyAgent.filter(a => place.agentIds.includes(a.id)) : everyAgent;
+    const wanted = place ? chosen : searchParams.get('agent');
     const agent = agents.find(a => a.id === wanted) ?? agents[0] ?? null;
+
+    function readFolders(agentId: string) {
+        return getFolders(agentId).then(found => { if (activeId.current === agentId) { setFolders(found); setFoldersOf(agentId); } }).catch(() => {});
+    }
 
     function refreshChats(agentId: string) {
         getConversations(agentId)
@@ -187,7 +204,7 @@ export default function Home() {
         setAttached([]);
         setFolders({ folders: [], max_folders: 1 });
         setShowAdd(false);
-        if (agent) getFolders(agent.id).then(found => { if (activeId.current === agent.id) setFolders(found); }).catch(() => {});
+        if (agent) readFolders(agent.id);
         setAttachError('');
         setLoading(false);
         setEstimate(null);
@@ -716,9 +733,13 @@ export default function Home() {
         }
     }
 
+    const elsewhere = place && agent && foldersOf === agent.id && !folders.folders.some(folder => folder.project_id === place.projectId && folder.in_use);
+
+    if (place && agents.length === 0 && (everyAgent.length > 0 || place.agentIds.length === 0)) return <>{place.empty}</>;
+
     return (
         <div
-            className="chat"
+            className={place ? 'chat placed' : 'chat'}
             data-testid="chat"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -728,7 +749,7 @@ export default function Home() {
                 <AgentPicker
                     agents={agents}
                     selected={agent}
-                    onSelect={a => setSearchParams({ agent: a.id })}
+                    onSelect={a => (place ? setChosen(a.id) : setSearchParams({ agent: a.id }))}
                 />
                 <span className="headerSpacer" />
                 {agent && (
@@ -755,6 +776,13 @@ export default function Home() {
                 )}
                 {loadError && <span className="chatError">{loadError}</span>}
             </div>
+
+            {elsewhere && (
+                <div className="chatElsewhere" role="status">
+                    <span>{agent.name} is working in {inUse ? inUse.name : 'its own workspace'} right now, not in {place.projectName}.</span>
+                    <button type="button" className="secondaryButton" disabled={loading} onClick={() => place.onWorkHere(agent.id).then(() => readFolders(agent.id))}>Work here</button>
+                </div>
+            )}
 
             <div className="chatMessages" ref={messagesRef} onScroll={handleScroll}>
                 {agent && messages.length === 0 && !loading && (
@@ -971,7 +999,7 @@ export default function Home() {
                         </select>
                     )}
                     <button type="button" className="modelPicker" aria-label="Secrets and servers" title="Keys, your server and tool servers. Open at any time, even mid-run." onClick={() => setShowSecrets(true)}>
-                        <KeyRound size={14} /> Secrets
+                        <KeyRound size={14} /><span>Secrets</span>
                     </button>
                     {agent && picked && (
                         <select
@@ -987,7 +1015,7 @@ export default function Home() {
                             <option value="0">Limit: none for this job</option>
                         </select>
                     )}
-                    {agent && inUse && (
+                    {agent && inUse && !(place && !elsewhere) && (
                         <button type="button" className="folderChip" title={`${agent.name} works in ${inUse.path}`} onClick={() => setShowFolders(true)}>
                             <Folder size={14} />
                             {inUse.name}

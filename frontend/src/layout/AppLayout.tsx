@@ -1,11 +1,15 @@
 import { useState } from 'react';
-import { Outlet, NavLink } from 'react-router-dom';
+import { Outlet, NavLink, useMatch } from 'react-router-dom';
 import { Home, Bot, SquareTerminal } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import Header from '../components/Header';
 
 export default function AppLayout() {
     const [collapsed, setCollapsed] = useState(false);
+    const inProject = useMatch('/code/:projectId');
+
+    // A project in Code takes the whole window, and has its own ways back to the pages
+    if (inProject) return <div className="wrapperMain"><Outlet /></div>;
 
     return(
         <div className="wrapperMain">

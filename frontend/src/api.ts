@@ -100,7 +100,7 @@ export async function saveSwarmSettings(settings: SwarmSettings): Promise<SwarmS
 }
 
 // A real folder on this computer that an agent is trusted to work in. Removing one only ends the trust
-export type TrustedFolder = { id: string; path: string; name: string; in_use: boolean; missing: boolean };
+export type TrustedFolder = { id: string; path: string; name: string; in_use: boolean; missing: boolean; project_id?: string | null };
 export type FolderList = { folders: TrustedFolder[]; max_folders: number };
 export type FolderBrowse = { path: string; name: string; parent: string | null; folders: { name: string; path: string }[]; roots: { name: string; path: string }[] };
 

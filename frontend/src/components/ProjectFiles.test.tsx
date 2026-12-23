@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import ProjectFiles from './ProjectFiles';
+import { useProjectFiles } from './ProjectFiles';
 import * as api from '../api';
 import type { Project, ProjectFile, ProjectFolder } from '../api';
 
@@ -18,6 +18,23 @@ vi.mock('../api', async importOriginal => ({
   getCodeSettings: vi.fn(),
   saveCodeSettings: vi.fn(),
 }));
+
+// The parts are laid out by the Code window. Here they are put one after another, with the two buttons the window
+// has for what it can do and for the editor's settings
+function ProjectFiles({ project, onProject }: { project: Project; onProject?: (project: Project) => void }) {
+  const files = useProjectFiles(project, onProject);
+
+  return (
+    <div data-testid="frame" className={files.dark ? 'dark' : ''}>
+      {files.tree}
+      {files.editor}
+      {files.status}
+      <button type="button" onClick={files.command}>Commands</button>
+      <button type="button" onClick={files.set}>Editor settings</button>
+      {files.extras}
+    </div>
+  );
+}
 
 // The real editor needs a real browser. This stands in for it: a box to type in, with the same things said to the page
 vi.mock('./CodeEditor', () => ({
@@ -401,7 +418,7 @@ describe('ProjectFiles', () => {
     expect(api.saveCodeSettings).toHaveBeenCalledWith({ ...api.CODE_DEFAULTS, theme: 'vs-dark' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-theme', 'vs-dark');
-    expect(document.querySelector('.codeWork')).toHaveClass('dark');  // the frame goes dark with the editor
+    expect(screen.getByTestId('frame')).toHaveClass('dark');  // the frame goes dark with the editor
   });
 
   it('offers only what makes sense with no file open', async () => {

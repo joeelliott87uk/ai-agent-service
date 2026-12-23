@@ -858,3 +858,51 @@ describe('secrets', () => {
     expect(await screen.findByRole('dialog', { name: 'Secrets' })).toBeInTheDocument();
   });
 });
+
+// The same chat sits in the agents panel of a project in Code
+describe('inside a project', () => {
+  const lab = { projectId: 'p-1', projectName: 'lab', empty: <div>Nobody is in here</div> };
+  const inLab = { id: 'f-2', path: 'C:\\Work\\lab', name: 'lab', missing: false, project_id: 'p-1' };
+
+  function renderIn(agentIds: string[], onWorkHere = vi.fn().mockResolvedValue(undefined)) {
+    render(<MemoryRouter initialEntries={['/code/p-1']}><Home place={{ ...lab, agentIds, onWorkHere }} /></MemoryRouter>);
+    return onWorkHere;
+  }
+
+  it('offers only the agents that are let into the project', async () => {
+    vi.mocked(api.getFolders).mockResolvedValue({ folders: [{ ...inLab, in_use: true }], max_folders: 1 });
+    const user = userEvent.setup();
+    renderIn(['2']);
+
+    await screen.findByPlaceholderText('Message Miles...');
+    await user.click(screen.getByRole('button', { name: /Miles/ }));
+
+    expect(screen.queryByText('Luna')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();  // Miles is working in this project, so there is nothing to warn of
+  });
+
+  it('shows what it was given in place of the chat when no agent is in the project', async () => {
+    renderIn([]);
+
+    expect(await screen.findByText('Nobody is in here')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat')).not.toBeInTheDocument();
+  });
+
+  it('says when the agent is working somewhere else, and brings it here when asked', async () => {
+    const shop = { id: 'f-1', path: '/home/joe/shop', name: 'shop', missing: false };
+    vi.mocked(api.getFolders)
+      .mockResolvedValueOnce({ folders: [{ ...shop, in_use: true }, { ...inLab, in_use: false }], max_folders: 1 })
+      .mockResolvedValue({ folders: [{ ...shop, in_use: false }, { ...inLab, in_use: true }], max_folders: 1 });
+    const user = userEvent.setup();
+    const onWorkHere = renderIn(['1', '2']);
+
+    const note = await screen.findByRole('status');
+
+    expect(note).toHaveTextContent('Luna is working in shop right now, not in lab.');
+
+    await user.click(within(note).getByRole('button', { name: 'Work here' }));
+
+    expect(onWorkHere).toHaveBeenCalledWith('1');
+    await vi.waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+  });
+});

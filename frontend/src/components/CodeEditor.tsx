@@ -45,6 +45,7 @@ type CodeEditorProps = {
     onSave: () => void;
     onQuickOpen: () => void;
     onCommands: () => void;
+    onPlace?: (place: { line: number; column: number; language: string } | null) => void;  // told where the cursor is, and what kind of file this is
 };
 
 function look(settings: CodeSettings): monaco.editor.IEditorOptions {
@@ -55,13 +56,25 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, onChange, onSave, onQuickOpen, onCommands }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, onChange, onSave, onQuickOpen, onCommands, onPlace }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
-    const calls = useRef({ onChange, onSave, onQuickOpen, onCommands });
+    const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace });
 
-    calls.current = { onChange, onSave, onQuickOpen, onCommands };
+    calls.current = { onChange, onSave, onQuickOpen, onCommands, onPlace };
+
+    // Says where the cursor is, with the kind of file by the name people know it by
+    function tell() {
+        const at = editor.current?.getPosition();
+        const id = editor.current?.getModel()?.getLanguageId();
+
+        if (!at || !id) return;
+
+        const known = monaco.languages.getLanguages().find(language => language.id === id);
+
+        calls.current.onPlace?.({ line: at.lineNumber, column: at.column, language: known?.aliases?.[0] ?? id });
+    }
 
     useEffect(() => {
         const made = monaco.editor.create(host.current!, {
@@ -73,6 +86,7 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => calls.current.onQuickOpen());
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, () => calls.current.onCommands());
         editor.current = made;
+        made.onDidChangeCursorPosition(tell);
 
         const act = (event: Event) => {
             made.focus();
@@ -83,6 +97,7 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
 
         return () => {
             window.removeEventListener(EDITOR_ACTION, act);
+            calls.current.onPlace?.(null);
             made.dispose();
             monaco.editor.getModels().filter(model => model.uri.scheme === 'project').forEach(model => model.dispose());
         };
@@ -111,6 +126,7 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         revisions.current.set(file.path, file.revision);
         editor.current?.setModel(model);
         editor.current?.focus();
+        tell();
     }, [projectId, file.path, file.revision]);
 
     // A file whose tab was closed is let go of

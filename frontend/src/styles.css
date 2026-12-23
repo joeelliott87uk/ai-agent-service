@@ -3395,44 +3395,6 @@
     color: #111111;
 }
 
-.codeTitle{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-}
-
-.codeTitle .pageTitle{
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    min-width: 0;
-    margin-bottom: 0;
-    overflow-wrap: anywhere;
-}
-
-.codePath{
-    margin: 0.25rem 0 0.5rem;
-}
-
-.codeSection{
-    margin-top: 1.5rem;
-}
-
-/* Both headings are the same height whether or not one has a button beside it, so the sections look alike */
-.codeHeading{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    box-sizing: border-box;
-    min-height: 3.25rem;
-    padding-bottom: 0.5rem;
-    border-bottom: 1px solid #e5e5e5;
-    font-size: 1rem;
-    font-weight: 600;
-}
-
 .codeHint{
     margin: 0.625rem 0 0.5rem;
     font-size: 0.85rem;
@@ -3453,11 +3415,6 @@
     margin: 0 -0.5rem;  /* the highlight reaches past the row, so what is in it lines up with the headings above */
     padding: 0.625rem 0.5rem;
     border-radius: 0.75rem;
-}
-
-.codeRow.agents,
-.codeRow.locks{
-    grid-template-columns: 2.5rem minmax(0, 1fr) 6rem;
 }
 
 .codeRow:hover{
@@ -3501,13 +3458,6 @@
     text-align: right;
 }
 
-.codeLockPath{
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.85rem;
-    font-weight: 500;
-    overflow-wrap: anywhere;
-}
-
 .codeNone{
     padding: 0.625rem 0 0.625rem 3.5rem;
     font-size: 0.85rem;
@@ -3519,11 +3469,6 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow-wrap: normal;
-}
-
-.codeHeading h2{
-    font-size: inherit;
-    font-weight: inherit;
 }
 
 /* Choosing what to lock */
@@ -3599,76 +3544,6 @@ button.lockName:hover{
     text-align: right;
 }
 
-/* A project: its files and the editor */
-
-.codePage.wide{
-    flex: 1 1 0;
-    max-width: none;
-    min-height: 0;
-    padding-top: 0;
-}
-
-.codePage.wide .codePath{
-    margin-bottom: 0.75rem;
-}
-
-.codeViews{
-    justify-content: flex-start;
-    gap: 0.25rem;
-    margin-bottom: 0.75rem;
-}
-
-button.tab{
-    border-top: none;
-    border-left: none;
-    border-right: none;
-    background: none;
-    font-family: inherit;
-    cursor: pointer;
-}
-
-button.tab.off{
-    border-bottom-color: transparent;
-    color: #777777;
-    font-weight: 400;
-}
-
-button.tab.off:hover{
-    color: #111111;
-}
-
-.codeFiles{
-    flex: 1 1 0;
-    display: flex;
-    min-height: 0;
-}
-
-.codeFiles[hidden],
-.codeAccess[hidden]{
-    display: none;
-}
-
-.codeAccess{
-    width: 100%;
-    max-width: 56rem;
-    overflow-y: auto;
-}
-
-.codeAccess .codeSection:first-child{
-    margin-top: 0.5rem;
-}
-
-.codeWork{
-    flex: 1 1 0;
-    display: grid;
-    grid-template-columns: 16rem minmax(0, 1fr);
-    min-width: 0;
-    min-height: 24rem;
-    border: 1px solid #e5e5e5;
-    border-radius: 0.75rem;
-    overflow: hidden;
-}
-
 .codeTree{
     display: flex;
     flex-direction: column;
@@ -3688,8 +3563,14 @@ button.tab.off:hover{
     font-weight: 600;
 }
 
-.treeHead span{
+.treeHead span,
+.treeHead h1{
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: inherit;
 }
 
 .treeButton{
@@ -3839,19 +3720,13 @@ button.tab.off:hover{
     border-bottom: 1px solid #e5e5e5;
 }
 
-.editBar .secondaryButton,
-.editStatus .secondaryButton{
+.editBar .secondaryButton{
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
     padding: 0.25rem 0.625rem;
     border-radius: 0.5rem;
     font-size: 0.8rem;
-}
-
-.editStatus .secondaryButton:disabled{
-    opacity: 0.5;
-    cursor: default;
 }
 
 .codeEditorHost{
@@ -3868,18 +3743,6 @@ button.tab.off:hover{
     font-size: 0.9rem;
     color: #777777;
     text-align: center;
-}
-
-.editStatus{
-    display: flex;
-    align-items: center;
-    flex-shrink: 0;
-    gap: 0.75rem;
-    height: 2.25rem;
-    padding: 0 0.5rem 0 0.75rem;
-    border-top: 1px solid #e5e5e5;
-    background: #fafafa;
-    font-size: 0.8rem;
 }
 
 .editPath{
@@ -3968,10 +3831,6 @@ button.tab.off:hover{
     padding: 0.375rem 0.5rem;
     font-size: 0.75rem;
     color: #777777;
-}
-
-button.tab{
-    color: #111111;
 }
 
 /* A row of the tree: the name, which opens it, and a button for what else can be done with it */
@@ -4079,11 +3938,6 @@ button.tab{
     min-width: 12rem;
 }
 
-.editStatus .treeButton{
-    width: 1.75rem;
-    height: 1.75rem;
-}
-
 /* The list of commands, which shares its frame with opening a file by name */
 
 .quickItem.command{
@@ -4135,96 +3989,699 @@ button.tab{
     margin-top: 1rem;
 }
 
-/* With a dark theme in the editor, the frame around it is dark too */
-
-.codeWork.dark{
-    border-color: #333333;
+.codeSettings .headshotHint{
+    margin-bottom: 0.75rem;
 }
 
-.codeWork.dark .codeTree,
-.codeWork.dark .codeEdit{
-    color: #d4d4d4;  /* only the frame: the boxes that open over it stay as they are everywhere else */
+/* A project in Code is one window: a bar across the top, the views strip, the panel beside it, the code with the
+   terminal under it, the agents down the right, and one line across the bottom. Every bar that sits level with another
+   is the same height, so the lines between them run straight across the window */
+
+.wrapperMain > .codePage{
+    padding: 1.5rem 2rem;
 }
 
-.codeWork.dark .codeTree,
-.codeWork.dark .editTabs,
-.codeWork.dark .editStatus{
-    border-color: #333333;
-    background: #252526;
+.ide{
+    --ide-bg: #ffffff;
+    --ide-panel: #fafafa;
+    --ide-line: #e5e5e5;
+    --ide-text: #111111;
+    --ide-dim: #777777;
+    --ide-icon: #555555;
+    --ide-hover: #ececec;
+    --ide-on: #e4e4e4;
+    --ide-bar: 2.25rem;
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-rows: 2.5rem minmax(0, 1fr) 1.5rem;
+    height: 100vh;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font-size: 0.8125rem;
 }
 
-.codeWork.dark .codeEdit{
-    background: #1e1e1e;
+.ideTop{
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(8rem, 28rem) minmax(max-content, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0 0.5rem 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
 }
 
-.codeWork.dark .treeHead,
-.codeWork.dark .treeNew,
-.codeWork.dark .editTab,
-.codeWork.dark .editBar,
-.codeWork.dark .editNote{
-    border-color: #333333;
+.ideLeft{
+    display: flex;
+    align-items: center;
+    gap: 1rem;
 }
 
-.codeWork.dark .treeRow:hover{
-    background: #2f2f30;
+.ideLogo{
+    display: flex;
+    flex-shrink: 0;
 }
 
-.codeWork.dark .treeRow.active{
-    background: #37373d;
+.ideLogo img{
+    display: block;
+    height: 1.625rem;
 }
 
-.codeWork.dark .treeOpen svg,
-.codeWork.dark .treeButton,
-.codeWork.dark .treeMore,
-.codeWork.dark .editTab,
-.codeWork.dark .editPath,
-.codeWork.dark .editState,
-.codeWork.dark .treeNew label,
-.codeWork.dark .editEmpty{
-    color: #a0a0a0;
+.ide.dark .ideLogo img{
+    filter: invert(1);
 }
 
-.codeWork.dark .treeButton:hover,
-.codeWork.dark .treeMore:hover,
-.codeWork.dark .editTabClose:hover{
-    background: #3c3c3c;
+/* The pages of the app, named, the same three as in the menu of every other page */
+
+.ideNav{
+    display: flex;
+    gap: 0.125rem;
+}
+
+.ideNav a{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 1.75rem;
+    padding: 0 0.625rem;
+    border-radius: 0.375rem;
+    color: var(--ide-icon);
+    text-decoration: none;
+}
+
+.ideNav a:hover{
+    background: var(--ide-hover);
+    color: var(--ide-text);
+}
+
+.ideNav a.active{
+    background: var(--ide-on);
+    color: var(--ide-text);
+    font-weight: 500;
+}
+
+.ideSearch{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    width: 100%;
+    height: 1.625rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.5rem;
+    background: var(--ide-bg);
+    color: var(--ide-dim);
+    font: inherit;
+    cursor: pointer;
+}
+
+.ideSearch span{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.ideSearch:hover{
+    border-color: var(--ide-dim);
+    color: var(--ide-text);
+}
+
+.ideToggles{
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.125rem;
+}
+
+.ideButton{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    color: var(--ide-icon);
+    cursor: pointer;
+}
+
+.ideButton:hover{
+    background: var(--ide-hover);
+    color: var(--ide-text);
+}
+
+.ideButton[aria-pressed="true"]{
+    background: var(--ide-on);
+    color: var(--ide-text);
+}
+
+.ideBody{
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ideRail{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 0.25rem;
+    width: 2.75rem;
+    padding: 0.125rem 0 0.375rem;  /* the first button sits level with the bars beside it */
+    border-right: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+}
+
+.ideRail .ideButton{
+    width: 2rem;
+    height: 2rem;
+}
+
+.ideRailSpace{
+    flex: 1;
+}
+
+.ideSide,
+.ideRight{
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ideSide{
+    background: var(--ide-panel);
+}
+
+.ideSide > .codeNone{
+    padding: 0.75rem;
+}
+
+.ideSide .codeTree{
+    flex: 1;
+    border-right: none;
+    background: none;
+}
+
+.ideMain{
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ideMain .codeEdit{
+    flex: 1;
+}
+
+.ideHead,
+.ide .treeHead,
+.ide .editTabs{
+    height: var(--ide-bar);
+}
+
+.ideHead{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 0.5rem;
+    padding: 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.ideBottom{
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+}
+
+.ideSoon{
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.75rem;
+    color: var(--ide-dim);
+    text-align: center;
+}
+
+/* The edge between two panels. It is one line to look at, and wider than that to take hold of */
+
+.ideEdge{
+    position: relative;
+    z-index: 5;
+    flex-shrink: 0;
+    background: var(--ide-line);
+    outline: none;
+}
+
+.ideEdge.across{
+    width: 1px;
+    cursor: col-resize;
+}
+
+.ideEdge.down{
+    height: 1px;
+    cursor: row-resize;
+}
+
+.ideEdge::after{
+    content: '';
+    position: absolute;
+}
+
+.ideEdge.across::after{
+    inset: 0 -0.1875rem;
+}
+
+.ideEdge.down::after{
+    inset: -0.1875rem 0;
+}
+
+.ideEdge:hover,
+.ideEdge:focus-visible,
+body.resizing .ideEdge:active{
+    background: var(--ide-dim);
+}
+
+body.resizing{
+    user-select: none;
+}
+
+.ideStatus{
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-width: 0;
+    padding: 0 0.75rem;
+    border-top: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+    color: var(--ide-icon);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.ideStatus .editPath{
+    flex: 0 1 auto;
+    color: inherit;
+}
+
+.ideStatus .editState{
+    color: inherit;
+}
+
+.statusItem{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.statusSpace{
+    flex: 1;
+}
+
+.statusButton{
+    padding: 0 0.5rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.25rem;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font: inherit;
+    line-height: 1.0625rem;
+    cursor: pointer;
+}
+
+.statusButton:disabled{
+    display: none;
+}
+
+/* Who is let in, and what is locked, shown in the panel down the left */
+
+.accessView{
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    min-height: 0;
+    padding: 0.75rem;
+    overflow-y: auto;
+}
+
+.accessView .codeHint{
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.5;
+}
+
+.accessView .primaryButton{
+    align-self: flex-start;
+    padding: 0.375rem 0.75rem;
+    font-size: 0.8rem;
+}
+
+.accessList{
+    display: flex;
+    flex-direction: column;
+}
+
+.accessRow{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    border-top: 1px solid var(--ide-line);
+}
+
+.accessRow > svg{
+    flex-shrink: 0;
+    width: 1.75rem;
+    color: var(--ide-dim);
+}
+
+.accessText{
+    flex: 1;
+    min-width: 0;
+}
+
+.accessName,
+.accessNote{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.accessName{
+    font-weight: 500;
+}
+
+.accessName.path{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 400;
+}
+
+.accessNote{
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.accessRow .secondaryButton{
+    flex-shrink: 0;
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.accessView .codeNone{
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--ide-line);
+}
+
+.ideNone{
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.ideNoneTitle{
+    padding: 0.75rem 0.75rem 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+/* The chat with an agent, fitted into the panel down the right. It is the same chat as on Home */
+
+.ideRight{
+    background: #ffffff;
+    color: #111111;
+}
+
+.chat.placed{
+    max-width: none;
+    margin: 0;
+    gap: 0;
+    font-size: 0.875rem;
+}
+
+.chat.placed .chatHeader{
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 0.125rem;
+    height: var(--ide-bar);
+    padding: 0 0.375rem;
+    border-bottom: 1px solid #e5e5e5;
+    background: #fafafa;
+}
+
+.chat.placed .chatHeader .pickerButton{
+    gap: 0.375rem;
+    height: 2rem;
+    padding: 0 0.5rem 0 0.125rem;
+    border-color: transparent;
+    border-radius: 0.375rem;
+    background: none;
+    font-size: 0.8rem;
+}
+
+.chat.placed .chatHeader .pickerButton:hover{
+    background: #ececec;
+}
+
+.chat.placed .chatHeader .agentPicker{
+    min-width: 0;
+}
+
+.chat.placed .chatHeader .agentPicker .pickerName{
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chat.placed .chatMessages{
+    gap: 1.25rem;
+    margin-right: 0;
+    padding: 1rem 0.25rem 1.25rem 0.75rem;
+}
+
+.chat.placed .chatRow{
+    gap: 0.625rem;
+}
+
+.chat.placed .chatMessage.user{
+    max-width: 88%;
+    padding: 0.5rem 0.875rem;
+    border-radius: 1rem;
+}
+
+.chat.placed .chatEmpty h2{
+    font-size: 1rem;
+}
+
+.chat.placed .runStatus{
+    margin-left: 0.75rem;
+    margin-right: 0.75rem;
+}
+
+/* What is typed to the agent is part of the panel, not a card inside it: one line across, the box to type in, and
+   under it the settings for the next job as plain words, in two rows that always break in the same place */
+
+.chat.placed .composer{
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0.5rem 0.5rem 0.375rem;
+    border: none;
+    border-top: 1px solid #e5e5e5;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.chat.placed .composer textarea{
+    min-height: 1.75rem;
+    padding: 0.1875rem 0;
+    font-size: 0.875rem;
+}
+
+.chat.placed .attachButton,
+.chat.placed .sendButton{
+    width: 1.75rem;
+    height: 1.75rem;
+}
+
+.chat.placed .sendButton{
+    border-radius: 0.5rem;
+}
+
+.chat.placed .composerDock{
+    gap: 0 0.125rem;
+    margin-top: 0;
+}
+
+.chat.placed .composerDock .modelPicker,
+.chat.placed .composerDock .folderChip,
+.chat.placed .composerDock .estimatePill,
+.chat.placed .composerDock .budgetInput{
+    height: 1.5rem;
+    margin: 0;
+    padding: 0 0.375rem;
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: none;
+    font-size: 0.75rem;
+    color: #666666;
+}
+
+.chat.placed .composerDock button.modelPicker{
+    display: flex;
+    align-items: center;
+}
+
+.chat.placed .composerDock button.modelPicker span{
+    display: none;  /* the key says it, and its name is in its tip */
+}
+
+.chat.placed .composerDock .folderChip:hover,
+.chat.placed .composerDock .estimatePill:hover{
+    background: #f2f2f2;
+    color: #333333;
+}
+
+.chat.placed .composerDock .headerSpacer{
+    flex: 1 0 100%;  /* ends the first row: who does the job and how. The second row is what it may cost */
+    height: 0;
+}
+
+.chat.placed .composerDock .estimatePill{
+    order: 1;
+    padding-left: 0.625rem;  /* its words start under the words of the row above */
+}
+
+.chat.placed .composerDock .budgetInput{
+    order: 2;
+    width: 6rem;
+    margin-left: auto;
+    border-color: #e5e5e5;
+    text-align: right;
+}
+
+.chatElsewhere{
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+    background: #fff8e6;
+    font-size: 0.8rem;
+}
+
+.chatElsewhere span{
+    flex: 1;
+    min-width: 10rem;
+}
+
+.chatElsewhere .secondaryButton{
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+/* With a dark theme in the editor, everything around the code is dark too. The agents panel is not yet: it stays as it
+   is on Home, and the boxes that open over the window stay as they are everywhere else */
+
+.ide.dark{
+    --ide-bg: #1e1e1e;
+    --ide-panel: #252526;
+    --ide-line: #3c3c3c;
+    --ide-text: #d4d4d4;
+    --ide-dim: #9d9d9d;
+    --ide-icon: #b4b4b4;
+    --ide-hover: #333337;
+    --ide-on: #44444c;
+}
+
+.ide.dark .codeEdit{
+    background: var(--ide-bg);
+}
+
+.ide.dark .editTabs{
+    background: var(--ide-panel);
+}
+
+.ide.dark .treeHead,
+.ide.dark .treeNew,
+.ide.dark .editTabs,
+.ide.dark .editTab,
+.ide.dark .editBar,
+.ide.dark .editNote{
+    border-color: var(--ide-line);
+}
+
+.ide.dark .treeRow:hover{
+    background: var(--ide-hover);
+}
+
+.ide.dark .treeRow.active{
+    background: var(--ide-on);
+}
+
+.ide.dark .treeOpen svg,
+.ide.dark .treeButton,
+.ide.dark .treeMore,
+.ide.dark .editTab,
+.ide.dark .treeNew label,
+.ide.dark .treeEmpty,
+.ide.dark .editEmpty,
+.ide.dark .ideSide .codeHint,
+.ide.dark .ideSide .codeNone{
+    color: var(--ide-dim);
+}
+
+.ide.dark .treeButton:hover,
+.ide.dark .treeMore:hover,
+.ide.dark .editTabClose:hover{
+    background: var(--ide-line);
     color: #ffffff;
 }
 
-.codeWork.dark .editTab.active{
-    background: #1e1e1e;
+.ide.dark .editTab.active{
+    background: var(--ide-bg);
     color: #ffffff;
     box-shadow: inset 0 -2px 0 #ffffff;
 }
 
-.codeWork.dark .editDot{
+.ide.dark .editDot{
     background: #ffffff;
 }
 
-.codeWork.dark .editBar{
+.ide.dark .editBar{
     background: #2d2d2d;
 }
 
-.codeWork.dark .editBar.warn{
+.ide.dark .editBar.warn{
     background: #4a3f1a;
 }
 
-.codeWork.dark .editStatus .secondaryButton,
-.codeWork.dark .editBar .secondaryButton,
-.codeWork.dark .treeNew input{
+.ide.dark .editBar .secondaryButton,
+.ide.dark .ideSide .secondaryButton,
+.ide.dark .treeNew input{
     border-color: #4a4a4a;
     background: #2d2d2d;
     color: #e0e0e0;
 }
 
-.codeWork.dark .editStatus .folderTag{
-    border-color: #5a5a5a;
+.ide.dark .ideSide .primaryButton{
+    background: #e0e0e0;
+    color: #111111;
 }
 
-.codeWork.dark .agentError{
+.ide.dark .ideMain .agentError,
+.ide.dark .ideSide .agentError{
     color: #f48771;
-}
-
-.codeSettings .headshotHint{
-    margin-bottom: 0.75rem;
 }
