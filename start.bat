@@ -77,9 +77,9 @@ set /a TRIES=0
 
 :wait
 set /a TRIES+=1
-if %TRIES% GTR 90 (
+if %TRIES% GTR 300 (
     echo.
-    echo  They did not come up in 90 seconds. Look in the two windows that opened for the reason.
+    echo  They did not come up in five minutes. Look in the two windows that opened for the reason.
     goto :failed
 )
 timeout /t 1 /nobreak >nul
