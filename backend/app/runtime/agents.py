@@ -2,8 +2,9 @@ from functools import lru_cache
 
 from app.providers.openai_provider import OpenAIProvider
 from app.runtime import pricing
-from app.runtime.loop import run_loop
+from app.runtime.loop import TOLD_MARK, notify, run_loop, take
 from app.runtime.permissions import Permissions
+from app.runtime.swarm import REPORTS_TOOL
 from app.runtime.swarm import TOOL_NAME as SWARM_TOOL
 from app.runtime.team import ASSIGN_TOOL, BOARD_TOOL, NOTE_TOOL
 from app.runtime.workflows import MAX_NUDGES
@@ -67,6 +68,7 @@ AUTONOMOUS = (
     "Older tool output is shortened to save space, so note anything you will need later in PLAN.md, and read the file or run the command again if you need the full text. "
     "{handover} "
     "If you built pages or screens, look at every one of them yourself before you call the work done, at desktop width, at phone width and on a wide screen (width 2560), with screenshot_app if you have it: a script that passes is not the same as looking. "
+    "If what you built has anything a person does on it (a form, a login, a button that changes something), do it yourself with use_app if you have it and read what it reports: a page that loads is not a flow that works, and an error in the page's console is a fault to fix. "
     "If you could not look, say so in your final message instead of saying the layout was checked. "
     "Tools you installed, caches, test scripts and scratch files are not part of the result. Keep them out of what you deliver, delete the ones you made when you finish, and name in your final message anything you left behind. "
     "Your files are saved automatically before every step that changes them. If an edit or a command makes things worse, use list_checkpoints and revert_to_checkpoint rather than trying to undo it by hand. "
@@ -74,6 +76,7 @@ AUTONOMOUS = (
 )
 
 
+PANEL_TOOLS = ("write_doc", "read_doc")  # the panel beside the chat. Only an agent given them for a chat has them to use
 SHARE = "When you make something for the user (a document, a report, an app), call share_file so they get a download link, and put the link in your final message: they cannot see your workspace."
 IN_THEIR_FOLDER = (
     "You are working in a folder on the user's own computer, so what you make is already theirs to open. Do not zip it and do not use share_file for it: "
@@ -108,7 +111,7 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
-    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None, adopt=None,
+    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None, adopt=None, interject=None,
 ):
     provider = provider or default_provider()
 
@@ -120,6 +123,9 @@ async def run_agent(
         messages.append({"role": "user", "content": opening, **({"images": images} if images else {})})
 
     helper_tools = allowed_tools  # a helper gets the tools its recruiter was given, and never the workflow's own
+
+    if allowed_tools is not None:
+        allowed_tools = [*allowed_tools, *PANEL_TOOLS]  # writing a document for the user never depends on which tools an agent has
 
     proposing = adopt is not None and workflow is None  # a job given no workflow may propose its own, for the user to approve
 
@@ -136,7 +142,7 @@ async def run_agent(
 
     if recruiting:
         swarm.allowed_tools = helper_tools
-        allowed_tools = None if allowed_tools is None else [*allowed_tools, SWARM_TOOL]
+        allowed_tools = None if allowed_tools is None else [*allowed_tools, SWARM_TOOL, REPORTS_TOOL]
 
     permissions = Permissions(None if allowed_tools is None else frozenset(allowed_tools))
 
@@ -149,18 +155,32 @@ async def run_agent(
     tools = [tool for tool in tools if tool.name not in {added.name for added in extra}] + extra  # a tool given for this job replaces the general one of the same name
 
     if recruiting:
-        tools = tools + [swarm.tool()]
+        tools = tools + swarm.tools()
 
     if leading:
         tools = tools + team.tools()
 
     flow = [workflow]  # the workflow in force. A job that proposes its own starts with none and gains one part way through
+
+    if workflow is not None and approve is not None:
+        workflow.approve = approve
+
+    reported = progress
+
+    def progress(event):  # noqa: F811
+        """What the run reports as it goes. A look at a page also counts towards a phase that has to be looked at."""
+        if event.get("kind") == "look" and flow[0] is not None:
+            flow[0].note_look()
+
+        if reported is not None:
+            reported(event)
     plain_tools, plain_system = tools, system
     made = {}
 
     def adopted(definition):
         """Puts a workflow the user has just approved in force for the rest of the run."""
         flow[0] = adopt(definition)
+        flow[0].approve = approve
         forget_thinking(messages)  # the rules the model works under have changed, which its signed reasoning would not survive
 
         for crew in (swarm, team):
@@ -192,8 +212,27 @@ async def run_agent(
         return await run_loop(
             provider, messages, tools_now, system=system_now, permissions=permissions, approve=approve,
             deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
-            before_tool=snapshots.before if snapshots is not None else None, budget=budget, **limits,
+            before_tool=snapshots.before if snapshots is not None else None, budget=budget, interject=interject, **limits,
         )
+
+    try:
+        result = await finished(go, messages, flow, swarm if recruiting else None, interject, progress)
+    finally:
+        if recruiting:
+            await swarm.close()  # no helper is left working for a lead that has gone
+
+    return result
+
+
+async def finished(go, messages, flow, swarm, interject=None, progress=None):
+    """Runs the job to its end. An answer given while the workflow is part done, or while helpers are still working,
+    is not the end: the agent is told what is outstanding and carries on."""
+    def joined(result, more):
+        more.steps = result.steps + more.steps
+        more.trace = result.trace + more.trace
+        more.image = more.image or result.image
+
+        return more
 
     result = await go()
     nudges = 0
@@ -203,10 +242,28 @@ async def run_agent(
     while flow[0] is not None and not flow[0].finished and not result.stopped_early and nudges < MAX_NUDGES:
         nudges += 1
         messages.append({"role": "user", "content": flow[0].nudge()})
-        more = await go()
-        more.steps = result.steps + more.steps
-        more.trace = result.trace + more.trace
-        more.image = more.image or result.image
-        result = more
+        result = joined(result, await go())
+
+    late = 0
+
+    # Something the user said just as the agent was giving its answer was not heard. It is not dropped: the agent is
+    # given it and carries on, so a message sent to a working agent always reaches it
+    while not result.stopped_early and late < MAX_NUDGES and (said := take(interject)):
+        late += 1
+
+        for told in said:
+            messages.append({"role": "user", "content": f"{TOLD_MARK}\n{told}"})
+            notify(progress, {"kind": "told", "text": told})
+
+        result = joined(result, await go())
+
+    collected = 0
+
+    # A lead that answers while helpers it did not wait for are still working has not seen their work. It is given
+    # their reports and answers again, so nothing a helper did goes unread
+    while swarm is not None and swarm.running and not result.stopped_early and collected < MAX_NUDGES:
+        collected += 1
+        messages.append({"role": "user", "content": f"[Helpers] You answered before reading these helpers' reports. Read them, deal with anything they leave to do, then give your final answer.\n\n{await swarm.reports(wait=True)}"})
+        result = joined(result, await go())
 
     return result

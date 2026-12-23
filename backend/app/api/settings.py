@@ -24,6 +24,7 @@ class SwarmSettings(BaseModel):
     max_parts: int = Field(default=swarm.DEFAULTS["max_parts"], ge=1, le=30)
     check_rounds: int = Field(default=swarm.DEFAULTS["check_rounds"], ge=1, le=5)
     builders_at_once: int = Field(default=swarm.DEFAULTS["builders_at_once"], ge=1, le=10)
+    job_budget_dollars: float = Field(default=swarm.DEFAULTS["job_budget_dollars"], gt=0, le=10000)
     spend_check_dollars: float = Field(default=swarm.DEFAULTS["spend_check_dollars"], ge=0, le=10000)
     images_without_asking: int = Field(default=swarm.DEFAULTS["images_without_asking"], ge=0, le=500)
     image_model: str = Field(default=swarm.DEFAULTS["image_model"], max_length=100)

@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.api.chat import JOB_BUDGET_DOLLARS
 from app.evaluation.bench import store
 from app.persistence.database import get_session
 from app.persistence.models import Agent, JobCost, User
@@ -231,7 +230,7 @@ def test_the_route_gives_the_estimate_and_the_cap_for_an_autonomous_agent(provid
 
     assert client.get(f"/agents/{worker.id}/estimate").json() == {
         "dollars": 2.5, "high": 3.75, "basis": "1 earlier autonomous job by this agent on this model", "runs": 1,
-        "cap": JOB_BUDGET_DOLLARS, "price_is_a_guess": False,
+        "cap": 20.0, "price_is_a_guess": False,
     }
 
     other = client.get(f"/agents/{chatter.id}/estimate").json()
@@ -333,3 +332,17 @@ def test_books_that_cannot_be_written_never_break_a_run(session, monkeypatch):
     budget.add(USAGE)
 
     assert budget.requests == 1 and budget.spent > 0
+
+
+def test_a_cost_line_left_open_by_a_shutdown_is_marked_and_keeps_what_was_spent(session):
+    from app.persistence.models import JobCost
+    from app.runtime.checkpoints import recover_interrupted
+
+    session.add_all([
+        JobCost(agent_id=uuid.uuid4(), run_id=uuid.uuid4(), model_id="fake-chat", status="running", dollars=1.25, requests=4),
+        JobCost(agent_id=uuid.uuid4(), run_id=uuid.uuid4(), model_id="fake-chat", status="finished", dollars=0.5, requests=1),
+    ])
+    session.commit()
+    recover_interrupted(session)
+
+    assert sorted((line.status, line.dollars) for line in session.query(JobCost).all()) == [("finished", 0.5), ("interrupted", 1.25)]

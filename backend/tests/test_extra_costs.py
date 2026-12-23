@@ -60,24 +60,24 @@ def test_token_counts_are_read_from_either_providers_shape():
 
 
 def test_an_image_with_no_token_price_is_charged_the_registrys_flat_price_and_marked_as_a_guess(budget, own_prices):
-    assert pricing.TOOL_PRICES == {"image": 0.04, "search": 0.01}
-    assert charge("image", "an-image-model-nobody-has-priced", openai_shape(50, 4000)) == 0.04
-    assert budget.spent == 0.04 and budget.extras == {"image": 0.04} and budget.estimated and budget.extra_calls == 1
+    assert pricing.TOOL_PRICES == {"image": 0.07, "search": 0.01}
+    assert charge("image", "an-image-model-nobody-has-priced", openai_shape(50, 4000)) == 0.07
+    assert budget.spent == 0.07 and budget.extras == {"image": 0.07} and budget.estimated and budget.extra_calls == 1
 
     own_prices({"image": 0.2})
     charge("image", "an-image-model-nobody-has-priced")
 
-    assert budget.extras == {"image": pytest.approx(0.24)}
+    assert budget.extras == {"image": pytest.approx(0.27)}
 
 
 def test_a_tool_price_that_makes_no_sense_is_ignored(own_prices):
     own_prices({"image": "lots", "search": -1})
 
-    assert pricing.tool_price("image") == 0.04 and pricing.tool_price("search") == 0.01 and pricing.tool_price("teleport") == 0.0
+    assert pricing.tool_price("image") == 0.07 and pricing.tool_price("search") == 0.01 and pricing.tool_price("teleport") == 0.0
 
     own_prices({"search": 0, "image": True})
 
-    assert pricing.tool_price("search") == 0.0 and pricing.tool_price("image") == 0.04
+    assert pricing.tool_price("search") == 0.0 and pricing.tool_price("image") == 0.07
 
 
 def test_an_image_from_a_priced_model_is_charged_by_its_tokens(budget):
@@ -157,7 +157,7 @@ def test_a_tool_run_on_another_thread_still_charges_the_right_run():
 
     result = asyncio.run(work())
 
-    assert result.steps[0]["result"] == "0.04" and budget.extras == {"image": 0.04}
+    assert result.steps[0]["result"] == "0.07" and budget.extras == {"image": 0.07}
 
 
 def test_the_reply_shows_side_costs_and_counts_them_even_when_the_model_reports_no_tokens(session):
@@ -201,3 +201,22 @@ def test_describing_a_headshot_is_charged_to_the_run():
 
     assert asyncio.run(work()) == "A woman with red hair."
     assert budget.requests == 1 and budget.spent == pricing.cost_of(pricing.price_for(MODEL), {"input": 900, "cached": 0, "output": 40})
+
+
+def test_an_image_from_a_model_that_charges_by_the_image_is_charged_its_own_price(tmp_path, monkeypatch):
+    monkeypatch.setattr(pricing, "OVERRIDE_FILE", tmp_path / "prices.json")
+    budget = Budget("gpt-6.2-astra")
+    held = pricing.current_budget.set(budget)
+
+    try:
+        assert charge("image", "seedream-5-0-pro-uncensored") == 0.0675 and not budget.estimated  # a known price is not a guess
+        assert charge("image", "gemini-nano-banana-2.1", count=2) == 0.12
+
+        (tmp_path / "prices.json").write_text('{"images": {"seedream-5-0-pro-uncensored": 0.05, "my-own-image-model": 0.01}}')
+        pricing._files.clear()
+
+        assert charge("image", "seedream-5-0-pro-uncensored") == 0.05 and charge("image", "my-own-image-model") == 0.01
+        assert pricing.image_price("an-image-model-nobody-has-priced") is None
+    finally:
+        pricing.current_budget.reset(held)
+        pricing._files.clear()

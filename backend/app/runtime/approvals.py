@@ -1,14 +1,27 @@
 import asyncio
+import inspect
 import json
+import logging
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from app.runtime.loop import env_int
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-APPROVAL_TIMEOUT_SECONDS = env_int("APPROVAL_TIMEOUT_SECONDS", 600)
+from app.runtime import mcp
+from app.persistence.models import Approval, now
+from app.runtime.loop import SPEND_CHECK, env_int
+
+LOG = logging.getLogger("uvicorn.error")
+
+# How long a question waits for an answer. 0 waits for as long as it takes, which is what a long build needs: the run
+# simply stays where it is until the user comes back
+APPROVAL_TIMEOUT_SECONDS = env_int("APPROVAL_TIMEOUT_SECONDS", 0)
 PREVIEW_CHARS = 5_000
-# Only these can be approved once for a whole run. Writing to GitHub never can: opening a pull request always asks.
-REMEMBERABLE = {"run_command", "start_server", "download_repo"}
+# These are decisions, not kinds of action, so each one is always asked: opening a pull request, spending past an
+# amount, closing a phase, and agreeing a plan or a number of images. Everything else can be allowed for a whole job
+ALWAYS_ASKED = {"close_with_findings", "open_pull_request", "pull_request_from_workspace", SPEND_CHECK, "complete_phase", "propose_workflow", "propose_images"}
 
 
 @dataclass
@@ -19,6 +32,9 @@ class Pending:
     arguments: dict
     answer: asyncio.Future
     remember: bool = False
+    run_id: uuid.UUID | None = None
+    worker: str | None = None
+    asked: float = field(default_factory=time.monotonic)
 
 
 def describe(item):
@@ -29,11 +45,26 @@ def describe(item):
 
 
 def grant_key(tool, arguments):
-    """What an approval for the rest of the run covers. A command with internet access and one without are separate."""
+    """What an approval for the rest of the job covers. A command with internet access and one without are separate."""
     if tool == "run_command":
         return "run_command:net" if (arguments or {}).get("network") else "run_command:off"
 
     return tool
+
+
+DIRECT_PUSH = "pushes_directly_to"  # set on a command's card when it pushes straight to a main branch, with the branch's name
+
+
+def can_remember(tool, arguments=None):
+    """Whether a yes can stand for the rest of the chat. Never for the tools that are always asked, and never for a
+    command that pushes straight to a main branch: that changes what is live with no review, so each one is the user's call."""
+    if tool == "run_command" and (arguments or {}).get(DIRECT_PUSH):
+        return False
+
+    if mcp.careful(tool, arguments) == "destroy":  # a connected server's tool, or the operation it is told to run, that can destroy something
+        return False
+
+    return tool not in ALWAYS_ASKED
 
 
 def preview(value):
@@ -51,52 +82,138 @@ def preview(value):
     return f"{text[:PREVIEW_CHARS]}… ({len(text) - PREVIEW_CHARS} more characters)"
 
 
+def asked_by(approve, worker):
+    """The same question, put in the name of the helper or builder who is asking, so the user knows whose card it is."""
+    if approve is None:
+        return None
+
+    takes = inspect.signature(approve).parameters
+    named = "worker" in takes or any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in takes.values())
+
+    async def ask(tool, arguments, worker=worker):
+        return await (approve(tool, arguments, worker=worker) if named else approve(tool, arguments))
+
+    return ask
+
+
 class Approvals:
-    """Tool calls waiting for the user to say yes or no. Kept in memory, so it covers one server process."""
+    """Tool calls waiting for the user to say yes or no. The wait itself lives in this server process. Each question and
+    its answer is also written to the database when an engine is given, and what was allowed for a whole job is read
+    back from there, so it still holds after a restart."""
 
     def __init__(self, timeout=APPROVAL_TIMEOUT_SECONDS):
         self.timeout = timeout
         self.items = {}
-        self.grants = {}
+        self.grants = {}  # what has been allowed for the rest of a job, by run (or by agent, for a chat with no run)
+        self.loaded = set()  # runs whose earlier grants have been read back from the database
 
-    def granted(self, agent_id, tool, arguments):
-        held = self.grants.get(agent_id, ())
+    def held(self, agent_id, run_id=None, engine=None):
+        scope = run_id or agent_id
+
+        if run_id is not None and engine is not None and run_id not in self.loaded:
+            self.loaded.add(run_id)
+
+            try:
+                with Session(engine) as session:
+                    kept = session.scalars(select(Approval.covers).where(Approval.run_id == run_id, Approval.status == "approved", Approval.remember.is_(True))).all()
+
+                self.grants.setdefault(scope, set()).update(kept)
+            except Exception:
+                LOG.exception("Could not read back what was allowed for a job")
+
+        return self.grants.get(scope, ())
+
+    def granted(self, agent_id, tool, arguments, run_id=None, engine=None):
+        held = self.held(agent_id, run_id, engine)
         key = grant_key(tool, arguments)
 
         # Permission to use the internet already covers a command that does not
         return key in held or (key == "run_command:off" and "run_command:net" in held)
 
-    def forget(self, agent_id):
-        """Takes back every approval given for the rest of a run, when the run ends."""
-        self.grants.pop(agent_id, None)
+    def forget(self, scope):
+        """Takes back, in this process, every approval given for the rest of a job, when it ends. A job that is only
+        paused keeps them in the database and has them again when it is carried on."""
+        self.grants.pop(scope, None)
+        self.loaded.discard(scope)
 
-    async def ask(self, agent_id, tool, arguments):
-        if self.granted(agent_id, tool, arguments):
-            return True
+    def carry(self, old, new, engine=None):
+        """Moves what was allowed from one scope to another: a chat's first message has no chat to belong to until it is
+        saved, and what was allowed during it should hold for the rest of that chat."""
+        if old in self.grants:
+            self.grants.setdefault(new, set()).update(self.grants.pop(old))
 
-        item = Pending(str(uuid.uuid4()), agent_id, tool, arguments, asyncio.get_running_loop().create_future())
-        self.items[item.id] = item
+        self.loaded.discard(old)
+
+        if engine is None:
+            return
 
         try:
-            approved = await asyncio.wait_for(item.answer, self.timeout)
+            with Session(engine) as session:
+                for row in session.scalars(select(Approval).where(Approval.run_id == old, Approval.remember.is_(True))).all():
+                    row.run_id = new
 
-            if approved and item.remember and tool in REMEMBERABLE:
-                self.grants.setdefault(agent_id, set()).add(grant_key(tool, arguments))
+                session.commit()
+        except Exception:
+            LOG.exception("Could not keep what was allowed for a chat")
+
+    async def ask(self, agent_id, tool, arguments, run_id=None, worker=None, engine=None):
+        if can_remember(tool, arguments) and self.granted(agent_id, tool, arguments, run_id, engine):
+            return True
+
+        item = Pending(str(uuid.uuid4()), agent_id, tool, arguments, asyncio.get_running_loop().create_future(), run_id=run_id, worker=worker)
+        self.items[item.id] = item
+        self.write(engine, item, "waiting")
+        approved = None
+
+        try:
+            approved = await (asyncio.wait_for(item.answer, self.timeout) if self.timeout else item.answer)
+
+            if approved and item.remember and can_remember(tool, arguments):
+                self.grants.setdefault(run_id or agent_id, set()).add(grant_key(tool, arguments))
 
             return approved
         except asyncio.TimeoutError:
+            approved = False
+
             return False
         finally:
             self.items.pop(item.id, None)
+            self.write(engine, item, "lapsed" if approved is None else "approved" if approved else "denied")
+
+    def write(self, engine, item, status):
+        """Keeps the question and its answer. A failure here never stops the run: the answer in memory is what counts."""
+        if engine is None:
+            return
+
+        try:
+            with Session(engine) as session:
+                row = session.get(Approval, item.id)
+
+                if row is None:
+                    row = Approval(
+                        id=item.id, agent_id=item.agent_id, run_id=item.run_id, worker=item.worker, tool=item.tool, covers=grant_key(item.tool, item.arguments),
+                        arguments={key: preview(value) for key, value in (item.arguments or {}).items()},
+                    )
+                    session.add(row)
+
+                row.status = status
+                row.remember = bool(item.remember and status == "approved" and can_remember(item.tool, item.arguments))
+                row.decided_at = None if status == "waiting" else now()
+                session.commit()
+        except Exception:
+            LOG.exception("Could not save an approval")
 
     def pending(self, agent_id):
+        """What this agent and its helpers are waiting on, oldest first, so the page can show one at a time."""
+        waiting = sorted((item for item in self.items.values() if item.agent_id == agent_id and not item.answer.done()), key=lambda item: item.asked)
+
         return [
             {
-                "id": item.id, "tool": item.tool, "can_remember": item.tool in REMEMBERABLE,
+                "id": item.id, "tool": item.tool, "can_remember": can_remember(item.tool, item.arguments), "worker": item.worker,
+                "waiting_seconds": int(time.monotonic() - item.asked),
                 "arguments": {key: preview(value) for key, value in item.arguments.items()},
             }
-            for item in self.items.values()
-            if item.agent_id == agent_id and not item.answer.done()
+            for item in waiting
         ]
 
     def deny_agent(self, agent_id):
@@ -115,6 +232,19 @@ class Approvals:
         item.answer.set_result(approved)
 
         return True
+
+
+def lapse_waiting(session):
+    """Questions still marked as waiting when the server starts were cut off with their runs. The run is paused and asks
+    again when it is carried on, so the old card is closed instead of left to be answered into nothing."""
+    cut_off = session.scalars(select(Approval).where(Approval.status == "waiting")).all()
+
+    for row in cut_off:
+        row.status, row.decided_at = "lapsed", now()
+
+    session.commit()
+
+    return len(cut_off)
 
 
 approvals = Approvals()

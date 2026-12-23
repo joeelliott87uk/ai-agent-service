@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { getModels, getSwarmSettings, saveSwarmSettings } from '../api';
 import type { Model, SwarmSettings } from '../api';
 
-type NumberKey = 'spend_check_dollars' | 'images_without_asking' | 'max_helpers' | 'max_depth' | 'helper_budget_dollars' | 'helper_steps' | 'max_parts' | 'check_rounds' | 'builders_at_once';
+type NumberKey = 'job_budget_dollars' | 'spend_check_dollars' | 'images_without_asking' | 'max_helpers' | 'max_depth' | 'helper_budget_dollars' | 'helper_steps' | 'max_parts' | 'check_rounds' | 'builders_at_once';
 
 const NUMBERS: { key: NumberKey; label: string; min: number; max: number; step: number }[] = [
+    { key: 'job_budget_dollars', label: 'Budget for one job (US dollars). The job stops there until you resume it', min: 0.01, max: 10000, step: 0.01 },
     { key: 'spend_check_dollars', label: 'Ask me each time a job has spent another (US dollars, 0 for never)', min: 0, max: 10000, step: 0.01 },
     { key: 'images_without_asking', label: 'Images a job may make before it must ask for a number', min: 0, max: 500, step: 1 },
     { key: 'max_helpers', label: 'Helpers one job may use', min: 0, max: 20, step: 1 },

@@ -70,13 +70,16 @@ export type Workflow = {
 export type NewWorkflow = Omit<Workflow, 'id' | 'updated_at'>;
 
 // One part of a job a team is doing, as it stands on the task board
+// One helper on the board: who it is, what it was asked to do, how it stands, and its report once it has one
+export type Helper = { name: string; role: string; task: string; model: string; reasoning: string | null; state: 'working' | 'finished' | 'stopped' | 'failed'; steps: number; doing: string | null; detail: string | null; report: string | null; dollars: number; files: string[]; background: boolean; seconds: number };
+
 export type TeamPart = { name: string; status: 'building' | 'checking' | 'merged' | 'failed' | 'conflict' | 'interrupted' | 'blocked'; files: string[]; model: string; note: string; dollars: number };
 
 // The limits on agents delegating to helpers and leading teams. Every one is a setting, changed here and never in code
 export type SwarmSettings = {
   enabled: boolean; confirm: boolean; max_helpers: number; max_depth: number; helper_budget_dollars: number; helper_steps: number;
   team_enabled: boolean; max_parts: number; check_rounds: number; builders_at_once: number;
-  spend_check_dollars: number; helper_own_workspace: boolean; checker_model: string;
+  job_budget_dollars: number; spend_check_dollars: number; helper_own_workspace: boolean; checker_model: string;
   images_without_asking: number; image_model: string;
 };
 
@@ -172,7 +175,8 @@ export async function getChat(
   workflowId: string | null = null,
   maxChangedLines: number | null = null,
   documents: { name: string; data: string }[] = [],
-): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[] }> {
+  budget: number | null = null,  // the most this job may spend, in dollars. null for the amount in the settings
+): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[]; helpers?: Helper[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -182,6 +186,7 @@ export async function getChat(
       conversation_id: conversationId ?? undefined,
       images: images.length ? images : undefined,
       documents: documents.length ? documents : undefined,
+      budget_dollars: budget ?? undefined,
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
     }),
@@ -217,7 +222,8 @@ export async function deleteConversation(id: string): Promise<void> {
   if (!response.ok) throw new Error('Could not delete that chat');
 }
 
-export type Approval = { id: string; tool: string; can_remember?: boolean; arguments: Record<string, string | number | boolean | string[] | Record<string, string>[] | null> };
+// worker is who is asking: the agent itself, or a helper or builder working for it
+export type Approval = { id: string; tool: string; can_remember?: boolean; worker?: string | null; waiting_seconds?: number; arguments: Record<string, string | number | boolean | string[] | Record<string, string | number | boolean | string[] | null>[] | null> };
 
 export async function getApprovals(agentId: string): Promise<Approval[]> {
   const response = await fetch(`/api/agents/${agentId}/approvals`);
@@ -235,14 +241,17 @@ export async function decideApproval(id: string, approved: boolean, remember = f
 }
 
 export type WorkEvent =
-  | { kind: 'say'; text: string }
+  | { kind: 'told'; text: string }  // something the user said to the agent while it worked, once it has been given it
+  | { kind: 'say'; text: string; worker?: string }  // worker: the helper that said or did it, when it was not the agent itself
   | {
       kind: 'tool';
       tool: string;
       detail: string | null;
-      status: 'running' | 'ok' | 'failed';
+      status: 'running' | 'ok' | 'failed' | 'exited';  // exited: the command ran and ended with an exit code other than 0
       note: string | null;
       seconds: number | null;
+      worker?: string;
+      files?: { made?: string; changed?: string; removed?: string };  // what a command left behind
     };
 
 // What a run cost, with what it was expected to cost before it started. dollars is null when the model reported no token counts
@@ -324,7 +333,7 @@ export function roundMoney(dollars: number): string {
 // waiting is set while a failed model request waits to be tried again; asked is how many seconds the model has had the current request
 export type Waiting = { reason: string; attempt: number; of: number; retry_in: number };
 
-export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; waiting?: Waiting; asked?: number; events?: WorkEvent[]; running?: boolean; workflow?: WorkflowState; team?: TeamPart[] };
+export type Activity = { steps: number; tool: string | null; detail: string | null; seconds: number; step_seconds?: number; waiting?: Waiting; asked?: number; events?: WorkEvent[]; running?: boolean; workflow?: WorkflowState; team?: TeamPart[]; helpers?: Helper[] };
 
 export async function getActivity(agentId: string): Promise<Activity> {
   const response = await fetch(`/api/agents/${agentId}/activity`);
@@ -332,18 +341,28 @@ export async function getActivity(agentId: string): Promise<Activity> {
   return response.json();
 }
 
+// Tell a working agent something without stopping it. It reads it at its next step
+export async function tellAgent(agentId: string, message: string): Promise<void> {
+  const response = await fetch(`/api/agents/${agentId}/say`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail ?? 'Could not reach the agent');
+}
+
 export async function stopRun(agentId: string): Promise<void> {
   const response = await fetch(`/api/agents/${agentId}/stop`, { method: 'POST' });
   if (!response.ok) throw new Error('Nothing is running');
 }
 
-export type PausedRun = { id: string; goal: string; status: string; reason: string | null; conversationId: string | null };
+export type PausedRun = { id: string; goal: string; status: string; reason: string | null; conversationId: string | null; spent?: number | null };
 
 export async function getPausedRuns(agentId: string): Promise<PausedRun[]> {
   const response = await fetch(`/api/agents/${agentId}/paused`);
   if (!response.ok) throw new Error('Could not load paused runs');
-  const runs: { id: string; goal: string; status: string; reason: string | null; conversation_id: string | null }[] = await response.json();
-  return runs.map(run => ({ id: run.id, goal: run.goal, status: run.status, reason: run.reason, conversationId: run.conversation_id }));
+  const runs: { id: string; goal: string; status: string; reason: string | null; conversation_id: string | null; spent?: number | null }[] = await response.json();
+  return runs.map(run => ({ id: run.id, goal: run.goal, status: run.status, reason: run.reason, conversationId: run.conversation_id, spent: run.spent ?? null }));
 }
 
 export type RunSummary = { id: string; goal: string; status: string; updated_at: string };
@@ -501,4 +520,123 @@ export async function generateHeadshot(request: HeadshotRequest): Promise<{ url:
   });
   if (!response.ok) throw await readError(response, 'Could not generate headshot');
   return response.json();
+}
+
+// A tool server the user has connected, such as their hosting company's. Its tools are offered to every agent
+export type ToolServer = { name: string; command: string; secrets: string[] };
+export type ServerTool = { name: string; kind: 'read' | 'change' | 'destroy' };
+
+export async function getToolServers(): Promise<ToolServer[]> {
+  const response = await fetch('/api/mcp');
+  if (!response.ok) throw new Error('Could not load the tool servers');
+  return response.json();
+}
+
+export async function saveToolServer(name: string, command: string, secrets: string[]): Promise<ToolServer[]> {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command, secrets }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the tool server');
+  return response.json();
+}
+
+export async function checkToolServer(name: string): Promise<ServerTool[]> {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(name)}/check`, { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'The tool server is not working');
+  return (await response.json()).tools;
+}
+
+export async function deleteToolServer(name: string): Promise<ToolServer[]> {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!response.ok) throw await readError(response, 'Could not remove the tool server');
+  return response.json();
+}
+
+// A secret the user entered for the apps their agents build. Only its name ever comes back: a value cannot be read again
+export type SecretName = { name: string; updated_at: string };
+
+export async function getSecrets(): Promise<SecretName[]> {
+  const response = await fetch('/api/secrets');
+  if (!response.ok) throw new Error('Could not load the secrets');
+  return response.json();
+}
+
+export async function saveSecret(name: string, value: string): Promise<SecretName[]> {
+  const response = await fetch(`/api/secrets/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the secret');
+  return response.json();
+}
+
+export async function deleteSecret(name: string): Promise<SecretName[]> {
+  const response = await fetch(`/api/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!response.ok) throw await readError(response, 'Could not delete the secret');
+  return response.json();
+}
+
+// The panel beside the chat: what the agent's browser saw lately, and the documents and checklists it wrote
+export type PanelView = { tool: string; path: string; text: string; image: string; at: number };
+export type PanelDoc = { id: string; title: string; kind: 'doc' | 'checklist'; content: string; items: { text: string; done: boolean }[]; updated_at: string; held?: boolean; yours?: boolean; shared?: boolean; from?: string };  // from: the agent a shared document was started by, when that is not this one
+
+// What the user typed into a document: its title, its text and its lines
+export type DocDraft = { title: string; content: string; items: { text: string; done: boolean }[] };
+export type Panel = { views: PanelView[]; docs: PanelDoc[] };
+
+// The user's own photographs and logo, given on the card that asks how many images a job may make
+export async function givePictures(approvalId: string, files: { name: string; data: string }[]): Promise<string[]> {
+  const response = await fetch(`/api/approvals/${approvalId}/pictures`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files }),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail ?? 'Could not add those pictures');
+  return (await response.json()).saved;
+}
+
+export async function getPanel(agentId: string): Promise<Panel> {
+  const response = await fetch(`/api/agents/${agentId}/panel`);
+  if (!response.ok) throw new Error('Could not load the panel');
+  return response.json();
+}
+
+export async function tickPanelLine(docId: string, index: number, done: boolean): Promise<PanelDoc> {
+  const response = await fetch(`/api/panel/docs/${docId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index, done }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save that tick');
+  return response.json();
+}
+
+// Saves what the user typed into a document, or starts a new one of theirs when there is no id
+export async function savePanelDoc(agentId: string, docId: string | null, draft: DocDraft): Promise<PanelDoc> {
+  const response = await fetch(docId ? `/api/panel/docs/${docId}` : `/api/agents/${agentId}/panel/docs`, {
+    method: docId ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(draft),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the document');
+  return response.json();
+}
+
+// Opens a document to all of the user's agents, or closes it again
+export async function sharePanelDoc(docId: string, shared: boolean): Promise<PanelDoc> {
+  const response = await fetch(`/api/panel/docs/${docId}/share`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shared }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change who can see the document');
+  return response.json();
+}
+
+export async function deletePanelDoc(docId: string): Promise<void> {
+  const response = await fetch(`/api/panel/docs/${docId}`, { method: 'DELETE' });
+  if (!response.ok) throw await readError(response, 'Could not delete the document');
 }

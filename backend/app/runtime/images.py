@@ -8,6 +8,7 @@ saved with the run, so a resumed job carries on with what is left."""
 import asyncio
 import base64
 import io
+import re
 from pathlib import Path
 
 from app.providers import registry
@@ -116,6 +117,47 @@ def for_looking(file):
     return base64.b64encode(out.getvalue()).decode()
 
 
+GIVEN = {}  # the pictures a user dropped onto an agent's image card, by agent, until the job is told of them
+GIVEN_FOLDER = "assets/yours"
+GIVEN_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+MOST_GIVEN = 12
+MOST_GIVEN_BYTES = 15 * 1024 * 1024
+
+
+def give(agent_id, workspace, files):
+    """Saves pictures of the user's own, such as photographs and a logo, into the project for the job to use in place
+    of made ones. files is a list of (name, bytes). Returns the paths they were saved under."""
+    if not files or len(files) > MOST_GIVEN:
+        raise ValueError(f"Give between 1 and {MOST_GIVEN} pictures at a time.")
+
+    folder = Path(workspace) / GIVEN_FOLDER
+    saved = []
+
+    for name, data in files:
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(name or "picture").stem).strip("-.") or "picture"
+        kind = Path(name or "").suffix.lower()
+
+        if kind not in GIVEN_TYPES:
+            raise ValueError(f"{name} is not a picture. Give .png, .jpg, .webp, .gif or .svg files.")
+
+        if not data or len(data) > MOST_GIVEN_BYTES:
+            raise ValueError(f"{name} is empty or larger than {MOST_GIVEN_BYTES // (1024 * 1024)} MB.")
+
+        folder.mkdir(parents=True, exist_ok=True)
+        target, number = folder / f"{stem}{kind}", 1
+
+        while target.exists():  # an earlier picture of the same name is kept
+            number += 1
+            target = folder / f"{stem}-{number}{kind}"
+
+        target.write_bytes(data)
+        saved.append(f"{GIVEN_FOLDER}/{target.name}")
+
+    GIVEN.setdefault(agent_id, []).extend(saved)
+
+    return saved
+
+
 class ImageJob:
     """One job's pictures: who makes them, and how many it may still make."""
 
@@ -125,6 +167,7 @@ class ImageJob:
         self.state = {"allowed": 0, "used": 0, **(state or {})}
         self.save = save
         self.portrait = portrait
+        self.given = None  # returns the user's own pictures that have arrived since it was last asked
 
     @property
     def left(self):
@@ -144,9 +187,17 @@ class ImageJob:
         self.state["allowed"] += count
         self.keep()
 
+        own = self.given() if self.given is not None else []
+        yours = (
+            f" The user also gave you {len(own)} picture{'s' if len(own) != 1 else ''} of their own to use: {', '.join(own)}. Look at them with check_images, "
+            "use them wherever they fit in place of a made picture (a logo is used as it is, never redrawn), and name them as references for any picture you do make. "
+            "They cost none of your number."
+            if own else ""
+        )
+
         return (
             f"Approved. You may now generate up to {self.left} image{'s' if self.left != 1 else ''} without asking again. "
-            "You do not have to use them all, and you cannot go past that number."
+            f"You do not have to use them all, and you cannot go past that number.{yours}"
         )
 
     def references(self, workspace, paths):

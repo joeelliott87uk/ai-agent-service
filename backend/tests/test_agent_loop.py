@@ -293,6 +293,6 @@ def test_the_server_and_screenshot_tools_really_run_when_the_loop_calls_them(tmp
     monkeypatch.setattr(dev_server, "start", start)
     monkeypatch.setattr(dev_server, "look", look)
 
-    assert asyncio.run(execute(dev_server.start_server_tool(tmp_path), {"command": "python3 -m http.server 8000", "port": 8000})) == "The server is up."
-    assert asyncio.run(execute(dev_server.screenshot_app_tool(tmp_path), {"path": "/index.html", "full_page": True, "width": 390})) == "A picture."
+    assert asyncio.run(execute(dev_server.start_server_tool(tmp_path), {"name": "web", "command": "python3 -m http.server 8000", "port": 8000, "image": "", "env": []})) == "The server is up."
+    assert asyncio.run(execute(dev_server.screenshot_app_tool(tmp_path), {"server": "", "path": "/index.html", "full_page": True, "width": 390})) == "A picture."
     assert called == [("start", "python3 -m http.server 8000", 8000), ("look", "/index.html", True, 390)]

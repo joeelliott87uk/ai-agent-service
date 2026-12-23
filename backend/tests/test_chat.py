@@ -120,7 +120,7 @@ def test_chat_with_an_agent_uses_its_model_and_system_prompt(fake_agent_provider
     assert response.json()["response"] == "Hello from Atlas"
     assert len(fake_agent_provider.systems) == 1
     assert fake_agent_provider.systems[0].startswith("Your name is Atlas. Your persona is a woman (she/her)")
-    assert fake_agent_provider.systems[0].endswith("Be precise.")
+    assert "Be precise.\n\nA panel beside this chat shows the user documents and checklists you write with write_doc." in fake_agent_provider.systems[0]  # said in every chat, so a doc asked for lands where the user can see it
 
 
 def test_chat_with_an_unknown_agent_is_404(fake_agent_provider):
@@ -142,7 +142,7 @@ def test_an_agent_is_only_shown_the_tools_it_is_allowed(fake_agent_provider, ses
 
     TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
 
-    assert fake_agent_provider.tool_names == [[]]
+    assert fake_agent_provider.tool_names == [["write_doc", "read_doc"]]  # nothing but the panel beside the chat, which every agent can write to
 
 
 def test_an_agent_with_the_default_tools_is_shown_all_of_them_whatever_its_model_can_do(fake_agent_provider, session):
@@ -150,7 +150,7 @@ def test_an_agent_with_the_default_tools_is_shown_all_of_them_whatever_its_model
 
     TestClient(app).post("/chat", json={"message": "hi", "agent_id": str(agent.id)})
 
-    assert fake_agent_provider.tool_names == [["web_fetch", "web_search", "remember", "recall", "github_read", "github_issues", "open_pull_request", "screenshot", "read_file", "write_file", "edit_file", "list_files", "search_files", "run_command", "pull_request_from_workspace", "download_repo", "start_server", "server_logs", "stop_server", "screenshot_app", "list_checkpoints", "revert_to_checkpoint", "recall_output", "share_file", "check_images", "crop_image", "generate_image", "propose_images", "recruit_helper"]]
+    assert fake_agent_provider.tool_names == [["web_fetch", "web_search", "remember", "recall", "github_read", "github_issues", "open_pull_request", "screenshot", "read_file", "write_file", "edit_file", "list_files", "search_files", "run_command", "use_python", "docker_look", "pull_request_from_workspace", "download_repo", "start_server", "server_logs", "stop_server", "screenshot_app", "use_app", "list_checkpoints", "revert_to_checkpoint", "write_doc", "read_doc", "recall_output", "share_file", "check_images", "crop_image", "generate_image", "propose_images", "recruit_helper", "helper_reports"]]
 
 
 def test_a_tool_call_the_agent_is_not_allowed_to_make_is_denied(fake_agent_provider, session):

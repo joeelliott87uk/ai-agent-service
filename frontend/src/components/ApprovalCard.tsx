@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { Check, X } from 'lucide-react';
+import { givePictures } from '../api';
 import type { Approval } from '../api';
 import Avatar from './Avatar';
 import { plainTool } from './ActivityLine';
@@ -9,12 +11,14 @@ const ACTIONS: Record<string, string> = {
     write_file: 'write a file',
     open_pull_request: 'open a pull request',
     run_command: 'run a command',
+    server_command: 'run a command on your live server',
     recruit_helper: 'delegate a task',
     assign_part: 'assign a part to a builder',
     keep_spending: 'keep spending on this job',
     propose_images: 'generate images for this job',
     propose_workflow: 'follow this workflow for the job',
     complete_phase: 'finish a phase',
+    close_with_findings: 'close a phase with findings still open',
 };
 
 // What each detail of a call is called on the card, where the plain name would not say enough
@@ -33,6 +37,7 @@ type ApprovalCardProps = {
     headshot?: string;
     approval: Approval;
     onAnswer: (approval: Approval, approved: boolean, remember?: boolean) => void;
+    waiting?: number;  // how many cards are waiting in all, this one included. The page shows them one at a time
 };
 
 function label(tool: string, key: string) {
@@ -45,7 +50,7 @@ const GATES: Record<string, string> = {
     command: 'Then this must succeed:',
 };
 
-type ProposedPhase = { name?: string; instructions?: string; gate?: string; command?: string };
+type ProposedPhase = { name?: string; instructions?: string; gate?: string; command?: string; checks?: string[]; look?: boolean; review?: boolean; handover_command?: string | null; handover_port?: number | null };
 
 // The phases of a proposed workflow. The server may send them as a list, or as text: one block of JSON per phase.
 // Returns null when they cannot be read, and then the card shows the text as it came, so nothing is ever hidden
@@ -59,6 +64,32 @@ function phasesOf(value: Value): ProposedPhase[] | null {
     } catch {
         return null;
     }
+}
+
+// What a proposed job's look is built from. The server sends it as an object or as that object in text
+function designOf(value: Value): { basis: string; references: string[] } | null {
+    let design: unknown = value;
+
+    if (typeof value === 'string') {
+        try { design = JSON.parse(value); } catch { return value.trim() ? { basis: value.trim(), references: [] } : null; }
+    }
+
+    if (!design || typeof design !== 'object' || Array.isArray(design)) return null;
+
+    const { basis, references } = design as { basis?: unknown; references?: unknown };
+    const found = { basis: typeof basis === 'string' ? basis.trim() : '', references: Array.isArray(references) ? references.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [] };
+
+    return found.basis || found.references.length ? found : null;
+}
+
+// A picture file as the text the server takes
+function asData(file: File): Promise<{ name: string; data: string }> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: file.name, data: String(reader.result) });
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+        reader.readAsDataURL(file);
+    });
 }
 
 // A list the server sent as a real list, or as text with a blank line between items
@@ -84,8 +115,15 @@ function isLong(text: string) {
     return text.length > 80 || text.includes('\n');
 }
 
-export default function ApprovalCard({ agentName, agentId = '', headshot = '', approval, onAnswer }: ApprovalCardProps) {
-    const action = ACTIONS[approval.tool] ?? `use ${plainTool(approval.tool)}`;
+export default function ApprovalCard({ agentName, agentId = '', headshot = '', approval, onAnswer, waiting = 1 }: ApprovalCardProps) {
+    const who = approval.worker || agentName;  // a helper's or builder's card carries its own name
+    const [given, setGiven] = useState<string[]>([]);  // the user's own pictures added on this card
+    const [giving, setGiving] = useState(false);
+    const [giveError, setGiveError] = useState('');
+    const [over, setOver] = useState(false);
+    const pushesTo = approval.tool === 'run_command' && typeof approval.arguments.pushes_directly_to === 'string' ? approval.arguments.pushes_directly_to : '';
+    const onServer = approval.tool === 'server_command';
+    const action = pushesTo ? `push directly to ${pushesTo}` : ACTIONS[approval.tool] ?? `use ${plainTool(approval.tool)}`;
     const replaces = approval.tool === 'write_file' && approval.arguments.overwrite === true;
     const proposed = approval.tool === 'propose_workflow';
     const phases = (proposed && phasesOf(approval.arguments.phases)) || [];
@@ -94,20 +132,55 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
     const pictures = made.filter(path => PICTURE.test(path));
     const files = made.filter(path => !PICTURE.test(path));
     const hidden = proposed
-        ? [...(phases.length > 0 ? ['phases'] : []), ...(Number(approval.arguments.max_changed_lines) > 0 ? [] : ['max_changed_lines']), 'assumptions']
-        : ['made'];
+        ? [...(phases.length > 0 ? ['phases'] : []), ...(Number(approval.arguments.max_changed_lines) > 0 ? [] : ['max_changed_lines']), 'assumptions', 'design']
+        : ['made', 'pushes_directly_to'];
     const details = Object.entries(approval.arguments)
         .filter(([key]) => !hidden.includes(key))
         .map(([key, value]) => ({ key, text: shown(value) }))
         .filter(detail => detail.text !== '');
 
+    const design = proposed ? designOf(approval.arguments.design) : null;
+
+    async function give(list: FileList | File[] | null) {
+        const chosen = Array.from(list ?? []).filter(file => file.type.startsWith('image/'));
+
+        if (chosen.length === 0) return;
+
+        setGiving(true);
+        setGiveError('');
+
+        try {
+            const saved = await givePictures(approval.id, await Promise.all(chosen.map(asData)));
+            setGiven(before => [...before, ...saved]);
+        } catch (error) {
+            setGiveError(error instanceof Error ? error.message : 'Could not add those pictures');
+        } finally {
+            setGiving(false);
+        }
+    }
+
     return (
         <div className="approvalCard" role="group" aria-label="Approval needed">
             <div className="approvalHeader">
                 <Avatar name={agentName} headshot={headshot} size={2} />
-                <div className="approvalTitle">{agentName} wants to {action}</div>
-                <span className="approvalBadge">Needs approval</span>
+                <div className="approvalTitle">{who} wants to {action}</div>
+                {waiting > 1 && <span className="approvalQueue">1 of {waiting} waiting</span>}
+                <span className={`approvalBadge ${pushesTo || onServer ? 'danger' : ''}`}>{pushesTo ? 'Direct push' : onServer ? 'Live server' : 'Needs approval'}</span>
             </div>
+
+            {approval.tool === 'close_with_findings' && (
+                <div className="approvalNote">
+                    The checks on this phase still have these open. Approve to close the phase anyway: they are kept in the findings document as a job of their own.
+                    Deny to have them fixed first.
+                </div>
+            )}
+
+            {pushesTo && (
+                <div className="approvalWarning" role="alert">
+                    This pushes straight to <strong>{pushesTo}</strong> on GitHub, with no pull request and no review. Whatever is served from it changes as soon as you approve.
+                    Deny, and ask for a pull request, if that is not what you want.
+                </div>
+            )}
 
             {details.length > 0 && (
                 <div className="approvalDetails">
@@ -119,6 +192,23 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                                 : <div className="approvalValue">{text}</div>}
                         </div>
                     ))}
+                </div>
+            )}
+
+            {design && (
+                <div className="approvalDetails" aria-label="Design">
+                    {design.basis && (
+                        <div className="approvalDetail long">
+                            <div className="approvalKey">Design starts from</div>
+                            <div className="approvalValue">{design.basis}</div>
+                        </div>
+                    )}
+                    {design.references.length > 0 && (
+                        <div className="approvalDetail long">
+                            <div className="approvalKey">References it follows</div>
+                            <div className="approvalValue">{design.references.join(', ')}</div>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -168,6 +258,12 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                                     {GATES[phase.gate]}{phase.gate === 'command' && <code> {phase.command}</code>}
                                 </div>
                             )}
+                            {(phase.checks ?? []).map((check, at) => (
+                                <div className="approvalPhaseGate" key={at}>Must pass:<code> {check}</code></div>
+                            ))}
+                            {phase.look && <div className="approvalPhaseGate">The pages must be looked at in the browser, and pass a design critic</div>}
+                            {phase.review && <div className="approvalPhaseGate">An independent security review must leave nothing open</div>}
+                            {phase.handover_command && <div className="approvalPhaseGate">Must start from a clean folder with:<code> {phase.handover_command}</code></div>}
                         </li>
                     ))}
                 </ol>
@@ -182,6 +278,7 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                     ? <div className="approvalWarning">This command can reach the internet. It still runs in a sandbox that only sees the workspace folder.</div>
                     : <div className="approvalNote">Runs in a Docker sandbox with no internet. It only sees the workspace folder.</div>
             )}
+            {onServer && <div className="approvalWarning">This runs on your own server over SSH, not in the sandbox. Whatever it changes is changed for real.</div>}
             {approval.tool === 'open_pull_request' && (
                 <div className="approvalNote">This creates a new branch and a pull request. Nothing is merged: you decide that on GitHub.</div>
             )}
@@ -189,7 +286,20 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                 <div className="approvalNote">A helper agent does this task and reports back. It works under the same limits as this job.</div>
             )}
             {approval.tool === 'propose_images' && (
-                <div className="approvalNote">Once approved, images are made without asking again, up to that number and never past it. Each one is charged to this job.</div>
+                <>
+                    <label
+                        className={`approvalDrop ${over ? 'over' : ''}`}
+                        onDragOver={event => { event.preventDefault(); setOver(true); }}
+                        onDragLeave={() => setOver(false)}
+                        onDrop={event => { event.preventDefault(); setOver(false); give(event.dataTransfer.files); }}
+                    >
+                        <input type="file" accept="image/*" multiple hidden aria-label="Add your own photographs and logo" onChange={event => { give(event.target.files); event.target.value = ''; }} />
+                        {giving ? 'Adding…' : 'Drop your own photographs and logo here, or click to choose. They are used in place of made ones and cost nothing.'}
+                    </label>
+                    {given.length > 0 && <div className="approvalGiven" aria-label="Your pictures">Added: {given.map(path => path.split('/').pop()).join(', ')}</div>}
+                    {giveError && <div className="approvalGiveError" role="alert">{giveError}</div>}
+                    <div className="approvalNote">Once approved, images are made without asking again, up to that number and never past it. Each one is charged to this job.</div>
+                </>
             )}
             {approval.tool === 'keep_spending' && (
                 <div className="approvalNote">Deny stops the job here. Its work is saved, so it can be resumed later.</div>
@@ -204,9 +314,9 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                     Deny
                 </button>
                 {approval.can_remember && (
-                    <button type="button" className="secondaryButton" title="Stops asking for this kind of action until this run ends" onClick={() => onAnswer(approval, true, true)}>
+                    <button type="button" className="secondaryButton" title="Stops asking for this kind of action for the rest of this chat, including later messages and a job that is paused and carried on" onClick={() => onAnswer(approval, true, true)}>
                         <Check size={16} />
-                        Approve for this run
+                        Approve for this chat
                     </button>
                 )}
                 <button type="button" className="primaryButton" onClick={() => onAnswer(approval, true)}>

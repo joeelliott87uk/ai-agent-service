@@ -1,15 +1,28 @@
+import base64
+import binascii
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth.deps import current_user
 from app.auth.owners import guard
 from app.persistence.database import get_session
+from app.runtime import folders
+from app.runtime import images as job_images
 from app.runtime.approvals import approvals
 
 router = APIRouter()
+
+
+class Given(BaseModel):
+    name: str = Field(max_length=200)
+    data: str  # the file, base64
+
+
+class Pictures(BaseModel):
+    files: list[Given] = Field(min_length=1, max_length=job_images.MOST_GIVEN)
 
 
 class Decision(BaseModel):
@@ -34,3 +47,23 @@ async def decide(approval_id: str, decision: Decision, session: Session = Depend
 
     if not approvals.decide(approval_id, decision.approved, decision.remember):
         raise HTTPException(status_code=404, detail="That approval is no longer waiting")
+
+
+@router.post("/approvals/{approval_id}/pictures")
+async def give_pictures(approval_id: str, body: Pictures, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The user's own photographs and logo, dropped onto the card that asks how many images a job may make. They are
+    saved into the project, and the job is told of them when the card is approved."""
+    waiting = approvals.items.get(approval_id)
+
+    if waiting is None or waiting.tool != "propose_images":
+        raise HTTPException(status_code=404, detail="That card is no longer waiting")
+
+    guard(session, waiting.agent_id, user)
+
+    try:
+        files = [(item.name, base64.b64decode(item.data.split(",", 1)[-1], validate=False)) for item in body.files]
+        saved = job_images.give(waiting.agent_id, folders.working_folder(session, waiting.agent_id), files)
+    except (ValueError, binascii.Error) as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    return {"saved": saved}

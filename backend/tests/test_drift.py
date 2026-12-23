@@ -180,7 +180,7 @@ def test_a_helper_brought_in_late_is_told_the_scope_the_limit_and_the_phase_in_h
         return helper
 
     budget = Budget(MODEL)
-    replies = [done("Plan", 1), *reads(), call(RECRUIT, "h", role="test writer", task="Write tests for app/cart.py.", model=""), done("Build", 2), done("Report", 3), ModelReply(message="Shipped.")]
+    replies = [done("Plan", 1), *reads(), call(RECRUIT, "h", role="test writer", task="Write tests for app/cart.py.", model="", reasoning="", background=False), done("Build", 2), done("Report", 3), ModelReply(message="Shipped.")]
     checks = []
 
     async def run_command(command, workspace=None, timeout=None, dev=False):

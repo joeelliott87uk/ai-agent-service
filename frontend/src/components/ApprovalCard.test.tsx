@@ -120,9 +120,9 @@ describe('ApprovalCard', () => {
       arguments: {
         name: 'Build the site', scope: 'Only files in this project.', max_changed_lines: 0,
         phases: [
-          { name: 'Plan', instructions: 'Write the site plan.', gate: 'approval', command: '' },
-          { name: 'Build', instructions: 'Build the pages.', gate: 'command', command: 'npm test' },
-          { name: 'Report', instructions: 'Say what was built.', gate: 'none', command: '' },
+          { name: 'Plan', instructions: 'Write the site plan.', gate: 'approval', command: '', checks: [], look: false },
+          { name: 'Build', instructions: 'Build the pages.', gate: 'command', command: 'npm test', checks: ['npm run build', 'npm run lint'], look: true },
+          { name: 'Report', instructions: 'Say what was built.', gate: 'none', command: '', checks: [], look: false },
         ],
       },
     };
@@ -135,10 +135,76 @@ describe('ApprovalCard', () => {
     expect(phases[0]).toHaveTextContent('Plan');
     expect(phases[0]).toHaveTextContent('Then waits for your approval');
     expect(phases[1]).toHaveTextContent('Then this must succeed: npm test');
+    expect(phases[1]).toHaveTextContent('Must pass: npm run build');
+    expect(phases[1]).toHaveTextContent('Must pass: npm run lint');
+    expect(phases[1]).toHaveTextContent('The pages must be looked at in the browser');
+    expect(phases[0]).not.toHaveTextContent('Must pass');
     expect(phases[2]).not.toHaveTextContent('Then');
     expect(screen.queryByText('Most lines it may change')).not.toBeInTheDocument();  // no limit was proposed
     expect(screen.queryByText(/object Object/)).not.toBeInTheDocument();
     expect(screen.getByText(/It cannot skip a phase, a check or an approval/)).toBeInTheDocument();
+  });
+
+  it('makes a push straight to main unmistakable, and offers no yes for the rest of the chat', () => {
+    const direct = { id: 'a-30', tool: 'run_command', can_remember: false, arguments: { command: 'git push origin main', network: true, pushes_directly_to: 'main' } };
+    const { unmount } = render(<ApprovalCard agentName="Adrian" approval={direct} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Adrian wants to push directly to main')).toBeInTheDocument();
+    expect(screen.getByText('Direct push')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('This pushes straight to main on GitHub, with no pull request and no review.');
+    expect(screen.queryByRole('button', { name: /Approve for this chat/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('pushes_directly_to')).not.toBeInTheDocument();
+    unmount();
+
+    const review = { id: 'a-31', tool: 'run_command', can_remember: true, arguments: { command: 'git push -u origin fix-nav', network: true } };
+    render(<ApprovalCard agentName="Adrian" approval={review} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Adrian wants to run a command')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Approve for this chat/ })).toBeInTheDocument();
+  });
+
+  it('shows what the design starts from and the gates each phase must pass', () => {
+    const request = {
+      id: 'a-20', tool: 'propose_workflow',
+      arguments: {
+        name: 'Build the shop', scope: '', max_changed_lines: 0,
+        design: JSON.stringify({ basis: 'Pico, oak and cream, Fraunces over Karla', references: ['https://rowanmews.example', 'assets/yours/bench.jpg'] }),
+        phases: [
+          { name: 'Pages', instructions: 'Build the pages.', gate: 'none', command: '', checks: [], look: true, review: false, handover_command: '', handover_port: 0 },
+          { name: 'Accounts', instructions: 'Add sign-in.', gate: 'none', command: '', checks: [], look: false, review: true, handover_command: '', handover_port: 0 },
+          { name: 'Hand over', instructions: 'Make it ready.', gate: 'none', command: '', checks: [], look: false, review: false, handover_command: 'npm install && npm start', handover_port: 3000 },
+        ],
+      },
+    };
+    render(<ApprovalCard agentName="MacKenzie" approval={request} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText('Pico, oak and cream, Fraunces over Karla')).toBeInTheDocument();
+    expect(screen.getByText('https://rowanmews.example, assets/yours/bench.jpg')).toBeInTheDocument();
+    const phases = within(screen.getByRole('list', { name: 'Phases' })).getAllByRole('listitem');
+    expect(phases[0]).toHaveTextContent('and pass a design critic');
+    expect(phases[1]).toHaveTextContent('An independent security review must leave nothing open');
+    expect(phases[2]).toHaveTextContent('Must start from a clean folder with: npm install && npm start');
+    expect(screen.queryByText(/"basis"/)).not.toBeInTheDocument();
+  });
+
+  it('takes the user\'s own photographs and logo on the image card', async () => {
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+      sent.push([url, JSON.parse(String(options.body))]);
+      return new Response(JSON.stringify({ saved: ['assets/yours/logo.svg'] }), { status: 200 });
+    }));
+    const request = { id: 'a-21', tool: 'propose_images', arguments: { count: 3, purpose: 'A hero and two portraits.' } };
+    render(<ApprovalCard agentName="MacKenzie" approval={request} onAnswer={vi.fn()} />);
+
+    await userEvent.upload(screen.getByLabelText('Add your own photographs and logo'), new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' }));
+
+    expect(await screen.findByLabelText('Your pictures')).toHaveTextContent('Added: logo.svg');
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as [string, { files: { name: string; data: string }[] }])[0]).toBe('/api/approvals/a-21/pictures');
+    expect((sent[0] as [string, { files: { name: string; data: string }[] }])[1].files[0].name).toBe('logo.svg');
+    expect((sent[0] as [string, { files: { name: string; data: string }[] }])[1].files[0].data).toMatch(/^data:image\/svg\+xml;base64,/);
+    vi.unstubAllGlobals();
   });
 
   it('draws the phases when the server sends them as text, which is how they really arrive', () => {
@@ -223,4 +289,38 @@ describe('ApprovalCard for a phase', () => {
     expect(within(note).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Greg is a real client.', 'The site is a draft for review.']);
     expect(screen.queryByText('Assumptions')).not.toBeInTheDocument();
   });
+});
+
+describe('who is asking and how many are waiting', () => {
+  const card = { id: 'a-9', tool: 'run_command', can_remember: true, arguments: { command: 'npm test', network: false } };
+
+  it('carries the name of the helper that asked, not the lead', () => {
+    render(<ApprovalCard agentName="MacKenzie" approval={{ ...card, worker: "MacKenzie's tester" }} onAnswer={vi.fn()} />);
+
+    expect(screen.getByText("MacKenzie's tester wants to run a command")).toBeInTheDocument();
+  });
+
+  it('says how many are waiting when there is more than one', () => {
+    const { rerender } = render(<ApprovalCard agentName="MacKenzie" approval={card} onAnswer={vi.fn()} waiting={3} />);
+
+    expect(screen.getByText('1 of 3 waiting')).toBeInTheDocument();
+
+    rerender(<ApprovalCard agentName="MacKenzie" approval={card} onAnswer={vi.fn()} />);
+
+    expect(screen.queryByText(/waiting$/)).not.toBeInTheDocument();
+  });
+
+  it('offers to allow that kind of action for the whole chat', () => {
+    render(<ApprovalCard agentName="MacKenzie" approval={card} onAnswer={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: 'Approve for this chat' })).toBeInTheDocument();
+  });
+});
+
+it('says plainly on the card when a command is for the live server', () => {
+  render(<ApprovalCard agentName="MacKenzie" approval={{ id: 's1', tool: 'server_command', arguments: { command: 'docker compose up -d', timeout_seconds: 0 } } as never} onAnswer={() => undefined} />);
+
+  expect(screen.getByText('Live server')).toBeInTheDocument();
+  expect(screen.getByText(/runs on your own server over SSH, not in the sandbox/)).toBeInTheDocument();
+  expect(screen.getByText(/run a command on your live server/)).toBeInTheDocument();
 });

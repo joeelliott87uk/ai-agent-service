@@ -93,7 +93,7 @@ class Sandbox:
 
         if args[0] == "run":
             name = args[args.index("--name") + 1]
-            command = args[-1]
+            command = args[-1].removeprefix(sandbox_tools.PREPARE_ENV)  # what the agent asked for, after the project's environment is made ready
             self.commands.append(command)
 
             if "-d" not in args:
@@ -292,8 +292,8 @@ def say(text):
 
 
 PHASES = [
-    {"name": "Plan", "instructions": "Decide what to build.", "gate": "approval", "command": ""},
-    {"name": "Build", "instructions": "Build it and prove it.", "gate": "command", "command": "python3 -m pytest"},
+    {"name": "Plan", "instructions": "Decide what to build.", "gate": "approval", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
+    {"name": "Build", "instructions": "Build it and prove it.", "gate": "command", "command": "python3 -m pytest", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
 ]
 
 # What the model does, in order, and a few words each result must hold. A helper, a builder and a checker each take
@@ -306,6 +306,8 @@ JOB = [
     (call("list_files", path="", depth=2), "index.html"),
     (call("search_files", pattern="gamma", path=""), "notes.txt"),
     (call("run_command", command="python3 build.py", network=False, timeout_seconds=0), "ran: python3 build.py"),
+    (call("use_python", version="3.12"), "This project's environment now runs"),
+    (call("docker_look", what="containers"), ""),
     (call("write_file", path="scrap.txt", content="a mistake", overwrite=False), "scrap.txt"),
     (call("list_checkpoints", limit=0), "before write_file scrap.txt"),
     (call("revert_to_checkpoint", number=5), "at checkpoint 5: 0 restored, 1 removed"),
@@ -318,10 +320,13 @@ JOB = [
     (call("open_pull_request", repo="o/r", title="Fix", body="Why", branch="fix", files=[{"path": "a.md", "content": "hello", "edits": []}]), "pull/7"),
     (call("pull_request_from_workspace", repo="o/r", title="Site", body="Why", branch="site", folder="", paths=["index.html"], deleted=[], add_to_existing=False), "Opened pull request #7"),
     (call("download_repo", repo="o/r", ref="", folder="vendor"), "Downloaded o/r"),
-    (call("start_server", command="python3 -m http.server 8000 --bind 0.0.0.0", port=8000), "The server is up on port 8000"),
-    (call("server_logs", lines=80), "The server is running"),
-    (call("screenshot_app", path="/index.html", full_page=False, width=390), "Title: Rowan Mews"),
-    (call("stop_server"), "The server is stopped."),
+    (call("start_server", name="web", command="python3 -m http.server 8000 --bind 0.0.0.0", port=8000, image="", env=[]), "The server web is up on port 8000"),
+    (call("server_logs", name="", lines=80), "The server web is running"),
+    (call("screenshot_app", server="", path="/index.html", full_page=False, width=390), "Title: Rowan Mews"),
+    (call("use_app", server="", path="/index.html", steps=[{"action": "tab", "target": "", "text": "1"}], width=0, full_page=False, print=False, fresh=True), "Title: Rowan Mews"),
+    (call("stop_server", name=""), "Stopped: web."),
+    (call("write_doc", title="Launch list", content="", checklist=[{"text": "Write the pages", "done": True}, {"text": "Check them on a phone", "done": False}], add=False), '"Launch list" is in the panel beside the chat as a checklist of 2 lines'),
+    (call("read_doc", title="launch list"), "[x] Write the pages"),
     (call("generate_image", prompt="A studio at dawn", save_as="images/hero.png", references=[], shape="wide"), "It is saved as images/hero.png"),
     (call("propose_images", count=2, purpose="A hero and a portrait."), "You may now generate up to 2 images"),
     (call("crop_image", path="images/hero.png", save_as="images/hero-phone.png", width=390, height=500), "exactly 390 by 500 pixels"),
@@ -334,10 +339,11 @@ JOB = [
     (say("Wrote styles.css."), None),
     (say("It does its task.\nVERDICT: PASS"), None),  # the checker
     (call("team_board"), "styles: merged"),
-    (call("recruit_helper", role="copywriter", task="Write about.txt.", model=""), "It changed about.txt, now in your workspace."),
+    (call("recruit_helper", role="copywriter", task="Write about.txt.", model="", reasoning="high", background=False), "It changed about.txt, now in your workspace."),
     (call("write_file", path="about.txt", content="About the studio.", overwrite=False), None),  # the helper, in its own copy
     (say("Wrote about.txt."), None),
-    (call("propose_workflow", name="Finish", scope="", phases=PHASES, max_changed_lines=0, assumptions=["The site is for new lifters."]), "Approved."),
+    (call("helper_reports", wait=True), "No helper has finished since you last looked."),
+    (call("propose_workflow", name="Finish", scope="", phases=PHASES, max_changed_lines=0, assumptions=["The site is for new lifters."], design={"basis": "", "references": []}), "Approved."),
     (call("complete_phase", phase="Plan", summary="Planned."), 'Phase "Plan" is complete.'),
     (call("reopen_phase", phase="Plan", reason="The plan missed the planner."), 'Phase "Plan" is open again'),
     (call("complete_phase", phase="Plan", summary="Planned again."), 'Phase "Plan" is complete.'),
@@ -345,7 +351,7 @@ JOB = [
     (say("All done."), None),
 ]
 
-NESTED = {31, 32, 33, 36, 37}  # the turns above taken by a builder, a checker or a helper, which are not the lead's own steps
+NESTED = {36, 37, 38, 41, 42}  # the turns above taken by a builder, a checker or a helper, which are not the lead's own steps
 
 
 @pytest.fixture
@@ -360,7 +366,7 @@ def stage(session, monkeypatch):
         options.setdefault("transport", httpx.MockTransport(outside.handle))
         real_start(self, *args, **options)
 
-    async def always_yes(agent_id, tool, arguments):
+    async def always_yes(agent_id, tool, arguments, **asking):
         asked.append(tool)
 
         return True
@@ -442,7 +448,7 @@ def test_the_work_is_really_there_afterwards(job):
     assert read["vendor/README.md"] == "# A repository\n"  # the downloaded repository, unpacked
     assert Image.open(workspace / "images/hero.png").size == (1200, 800) and Image.open(workspace / "images/hero-phone.png").size == (390, 500)
     assert world["does_the_rest"].drawn == ["A studio at dawn"] and world["does_the_rest"].searched == ["strength training"]
-    assert world["sandbox"].commands == ["python3 build.py", world["sandbox"].commands[1], "python3 -m pytest"] and "http.server 8000" in world["sandbox"].commands[1]
+    assert world["sandbox"].commands == ["python3 build.py", world["sandbox"].commands[1], world["sandbox"].commands[2], "python3 -m pytest"] and "uv python install 3.12" in world["sandbox"].commands[1] and "http.server 8000" in world["sandbox"].commands[2]
     assert world["sandbox"].servers == {}  # the server it started is stopped
     assert reply["workflow"]["name"] == "Finish" and [part["status"] for part in reply["team"]] == ["merged"]
 
@@ -467,11 +473,11 @@ def test_a_model_that_cannot_see_is_told_what_the_pictures_show(job):
     shown = [message for message in model.sent[-1] if message.get("images")]
 
     if not world["bare"]:
-        assert len(shown) == 2 and told == []  # a model that sees is given the pictures themselves: the page, then the two it compared
+        assert len(shown) == 3 and told == []  # a model that sees is given the pictures themselves: the page, the page as it was used, then the two it compared
         return
 
-    assert shown == [] and lender.looked == [1, 2]  # never a picture to a model that cannot take one
-    assert len(told) == 2 and all("A page headed Studio" in text for text in told)
+    assert shown == [] and lender.looked == [1, 1, 2]  # never a picture to a model that cannot take one
+    assert len(told) == 3 and all("A page headed Studio" in text for text in told)
     assert job[1]["log"]["cost"]["extras"]["looking"] > 0  # the other model's work is on the job's bill
 
 
@@ -479,7 +485,7 @@ def test_the_user_is_asked_before_every_tool_that_must_ask(job):
     world, _, _ = job
 
     assert set(world["asked"]) == {
-        "open_pull_request", "pull_request_from_workspace", "start_server", "propose_images", "assign_part", "recruit_helper", "propose_workflow", "complete_phase",
+        "open_pull_request", "pull_request_from_workspace", "start_server", "use_python", "propose_images", "assign_part", "recruit_helper", "propose_workflow", "complete_phase",
     }
     assert world["asked"].count("complete_phase") == 2  # the approval gate, the first time and again after the phase was reopened
 
@@ -510,6 +516,12 @@ class Browser:
 
     async def route_web_socket(self, pattern, handler):
         pass
+
+    def on(self, event, handler):
+        pass
+
+    async def storage_state(self):
+        return {}
 
     async def new_page(self):
         return self

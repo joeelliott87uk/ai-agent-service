@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
-from app.runtime import abilities, failures
+from app.runtime import abilities, failures, vault
 from app.runtime.capabilities import VISION
 from app.runtime.permissions import Permissions
 from app.runtime.types import ToolResult, forget_thinking
@@ -328,6 +328,20 @@ async def hook(before_tool, call, messages):
         LOG.exception("A step before a tool call failed")
 
 
+TOLD_MARK = "[The user says this while you are working. Take it into account from here on, and carry on unless it tells you to stop.]"
+
+
+def take(interject):
+    """What the user has said to a run since it last looked. Asking must never be able to break the run."""
+    if interject is None:
+        return []
+
+    try:
+        return [text for text in interject() if text]
+    except Exception:
+        return []
+
+
 def notify(progress, event):
     """Progress reporting must never be able to break a run."""
     if progress is None:
@@ -406,6 +420,7 @@ async def run_loop(
     checkpoint=None,
     before_tool=None,
     budget=None,
+    interject=None,
 ):
     permissions = permissions or Permissions()
     # The tools and the system prompt are normally fixed for a run. Either can be given as a function instead, for a run
@@ -445,13 +460,17 @@ async def run_loop(
                 stopped_early=True, stop_reason="time_limit", trace=trace,
             )
 
+        for told in take(interject):  # what the user has said since the last step, heard before the model is asked again
+            messages.append({"role": "user", "content": f"{TOLD_MARK}\n{told}"})
+            notify(progress, {"kind": "told", "text": told})
+
         if budget is not None and budget.exceeded():
             return AgentResult(text=budget.stop_text(), image=image, steps=steps, stopped_early=True, stop_reason="budget", trace=trace)
 
         if budget is not None and budget.check_due() and approve is not None:
             # The owner asked to be consulted as a job's spend grows. Nothing more is bought until they answer
             try:
-                carry_on = await interruptible(approve(SPEND_CHECK, {"spent_so_far": f"${budget.spent:.2f}", "asked_every": f"${budget.ask_every:.2f}"}), stop)
+                carry_on = await interruptible(approve(SPEND_CHECK, {"spent_so_far": f"${budget.total:.2f}", "asked_every": f"${budget.ask_every:.2f}"}), stop)
             except Stopped:
                 return halted()
             except Exception:
@@ -608,8 +627,11 @@ async def run_loop(
                     except Exception as e:
                         result = f"Error: {e}"
 
-            result = fitted(result)
+            result = fitted(vault.hide(result))  # a secret that got into the output never reaches the model, the feed or the log
             notify(progress, {"kind": "result", "name": call.name, "arguments": call.arguments, "result": result})
+
+            if picture and look:  # a look at a page, passed on so the user can be shown what the agent saw
+                notify(progress, {"kind": "look", "name": call.name, "arguments": call.arguments, "text": result, "image": picture})
 
             return result, ok, time.perf_counter() - began, picture, look
 

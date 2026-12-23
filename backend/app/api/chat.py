@@ -17,18 +17,23 @@ from app.media.images import MAX_IMAGE_CHARS, MAX_IMAGES, prepare_image
 from app.persistence.database import get_session
 from app.persistence.models import Agent, Attachment, Conversation, Message, now
 from app.persistence.notebook import Notebook
-from app.providers.registry import find_model, get_provider
+from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, content, folders, job_costs, swarm, workflows
+from app.runtime import abilities, content, folders, job_costs, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
+from app.auth.sessions import auth_required
+from app.runtime import mcp, pushes
+from app.runtime.approvals import DIRECT_PUSH
 from app.runtime.pricing import Budget
+from app.runtime.quality import Gates
+from app.tools import dev_server
 from app.runtime.recall import recall_output_tool
 from app.runtime import reasoning
-from app.runtime.runs import detail_for, runs
+from app.runtime.runs import detail_for, heard, runs
 from app.runtime.swarm import Swarm
 from app.runtime.team import Team
 from app.tools.share_tools import share_file_tool
@@ -44,7 +49,6 @@ IMAGE_ONLY_MESSAGE = "Please take a look at the attached image."
 DOCUMENT_ONLY_MESSAGE = "Please take a look at the attached document."
 AUTONOMOUS_STEPS = env_int("AUTONOMOUS_STEPS", 200)
 AUTONOMOUS_SECONDS = env_int("AUTONOMOUS_SECONDS", 60 * 60)
-JOB_BUDGET_DOLLARS = env_int("JOB_BUDGET_DOLLARS", 20)  # an autonomous run stops when it has spent this much
 CHECKIN_EVERY = 5
 RECAP_STEPS = 15
 FOLDER_NOTE = (
@@ -87,6 +91,7 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     images: list[Annotated[str, Field(max_length=MAX_IMAGE_CHARS)]] = Field(default_factory=list, max_length=MAX_IMAGES)
     documents: list[Document] = Field(default_factory=list, max_length=MAX_DOCUMENTS)  # PDFs, Word and text files. Their text is read here and given to the model
+    budget_dollars: float | None = Field(default=None, gt=0, le=10_000)  # the most this job may spend, set by the user as they send it. None for the amount in the settings
     resume_run: uuid.UUID | None = None
     workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
@@ -173,7 +178,10 @@ async def image_job(session, agent, provider, run_id, limits):
     made_by, model_id = await job_images.maker(provider, limits["image_model"]) or (job_images.NoMaker(), None)
     state, save = image_count(session, run_id, limits["images_without_asking"])
 
-    return job_images.ImageJob(made_by.make_image, model_id, state, save, load_portrait(agent.headshot))
+    job = job_images.ImageJob(made_by.make_image, model_id, state, save, load_portrait(agent.headshot))
+    job.given = lambda: job_images.GIVEN.pop(agent.id, [])  # the user's own pictures, dropped onto the card that asked
+
+    return job
 
 
 async def chat(request: ChatRequest, session):
@@ -228,7 +236,8 @@ async def chat(request: ChatRequest, session):
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
 
-    budget = Budget(agent.model_id, JOB_BUDGET_DOLLARS if agent.autonomous else None)
+    limits_on_helpers = swarm.load(session, agent.owner_id)
+    budget = Budget(agent.model_id, (request.budget_dollars or limits_on_helpers["job_budget_dollars"]) if agent.autonomous else None)
     pricing.current_budget.set(budget)  # so an image, a web search or a look at the headshot during the run is charged to it
     said, shown = text, images
 
@@ -236,6 +245,8 @@ async def chat(request: ChatRequest, session):
         said, shown = f"{text}\n\n{await abilities.in_words(images, 'The user attached these to their message.')}", []
 
     appearance = await appearance_of(agent, provider, session)
+    owners = [agent.owner_id] if auth_required() or agent.owner_id is None else [None, agent.owner_id]  # with sign-in off, what is saved belongs to nobody and serves every agent
+    vault.current.set({name: value for owner in owners for name, value in vault.load(session, owner).items()})  # for the sandbox only: no model is sent one
     content.adult.set(adult)  # a provider with a filter of its own leaves it on unless this is set
     notebook = Notebook(session, agent.id, adult=adult)  # on any other model the adult notes and chats are not there at all
     identity = with_identity(agent.system_prompt, agent.name, agent.gender, appearance)
@@ -245,22 +256,37 @@ async def chat(request: ChatRequest, session):
         if agent.autonomous else {}
     )
     run_id, resume, checkpoint, saved_turn, workspace = start_run(session, request, agent, conversation, text)
+
+    if resume is not None:
+        budget.carry(job_costs.spent_before(session, run_id))  # its spend is kept: a stop or a crash does not hand it a fresh budget
+
     snapshots = folders.snapshots_for(agent.id, workspace, run_id)
     in_their_folder = not folders.own(agent.id, workspace)
-    system = with_notes(with_autonomy(identity, agent.autonomous, in_their_folder), notebook.prompt_block())
+    system = with_notes(f"{with_autonomy(identity, agent.autonomous, in_their_folder)}\n\n{panel.STANDING}{panel.listed_note(session, agent.id)}", notebook.prompt_block())
 
     if in_their_folder:
         system = f"{system}\n\n{FOLDER_NOTE.format(name=workspace.name)}"
 
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 
-    async def approve(tool, arguments):
-        """Asks the user. A phase waiting for approval is shown with the files made since the last one, so the user sees the work and not only a summary of it."""
+    engine = session.get_bind()
+    # What the user allows "for this job" holds for the whole chat it is in, so they are not asked again with every message.
+    # A first message has no chat yet, so it is kept under the run and moved to the chat once that exists
+    allowed_for = conversation.id if conversation is not None else run_id
+
+    async def approve(tool, arguments, worker=None):
+        """Asks the user, in the name of whoever is asking: the agent, or a helper or builder of its. A phase waiting for
+        approval is shown with the files made since the last one, so the user sees the work and not only a summary of it."""
+        asking = {"run_id": allowed_for, "worker": worker or agent.name, "engine": engine}
+
+        if tool == "run_command" and (target := pushes.direct_push(arguments.get("command"), workspace)):
+            arguments = {**arguments, DIRECT_PUSH: target}  # the card says so, and no earlier yes covers it
+
         if tool != workflows.TOOL_NAME:
-            return await approvals.ask(agent.id, tool, arguments)
+            return await approvals.ask(agent.id, tool, arguments, **asking)
 
         made = await asyncio.to_thread(snapshots.changed_files, shown_up_to["tree"])
-        answer = await approvals.ask(agent.id, tool, {**arguments, **({"made": made} if made else {})})
+        answer = await approvals.ask(agent.id, tool, {**arguments, **({"made": made} if made else {})}, **asking)
 
         if answer:
             shown_up_to["tree"] = await asyncio.to_thread(snapshots.tree)
@@ -268,45 +294,87 @@ async def chat(request: ChatRequest, session):
         return answer
 
     flow = workflow_run(session, request, run_id, workspace, snapshots.changed_lines)
+
+    gates = Gates(
+        run_agent, get_provider, agent.model_id, limits_on_helpers, workspace, budget, snapshots, lead=agent.name, goal=text,
+        keep=lambda title, content, items: panel.keep_findings(engine, agent.id, title, content, items),
+        start=dev_server.start, stop_server=dev_server.forget, copies_folder=folders.copies(agent.id, workspace),
+    )
+
+    def keeping(plan):
+        """Keeps a job's plan in the panel beside the chat, now and each time it moves, so it is the tool that holds it.
+        The plan's quality gates are set here too, and told each time a new phase begins."""
+        if plan is not None:
+            def moved():
+                gates.phase_began()
+                panel.keep_plan(engine, agent.id, plan.plan())
+
+            plan.on_change = moved
+            plan.judge = gates.judge if agent.autonomous else None
+            moved()
+
+        return plan
+
+    keeping(flow)
+
+    def progress(event):
+        """What the run reports as it goes. A look at a page is kept for the panel beside the chat as well."""
+        if event.get("kind") == "look":
+            panel.saw(agent.id, event)
+            gates.saw(event)  # the critic is shown what the agent looked at: its references and its own pages
+
+        run.record(event)
+
+
     guess = job_costs.estimate_for(session, agent)
     bill = job_costs.begin(session, agent, run_id, budget, guess)  # saved as it grows, so a run cut off part way is still billed
     started = time.monotonic()
     reasoning.chosen.set(agent.reasoning)
     run = runs.start(agent.id)
     run.workflow = flow  # so the page can show which phase the run is in while it works
+    gates.progress, gates.stop, gates.approve = progress, run.stop, approve
+    gates.had_open = lambda title: panel.has_open(engine, agent.id, title)
     trusted = agent.autonomous and TRUST_AUTONOMOUS
-    limits_on_helpers = swarm.load(session, agent.owner_id)
     budget.ask_every = limits_on_helpers["spend_check_dollars"] or None  # the owner is asked before the job spends past each such amount
     pictures = await image_job(session, agent, provider, run_id, limits_on_helpers)
     board, save_board = team_board(session, run_id)
     notes, save_notes = team_notes(session, run_id)
     team = Team(
         limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, workspace if agent.autonomous else None, trusted,
-        budget, workflow=flow, approve=approve, progress=run.record, stop=run.stop,
+        budget, workflow=flow, approve=approve, progress=progress, stop=run.stop,
         board=board, save=save_board, copies=folders.copies(agent.id, workspace), notes=notes, save_notes=save_notes, pictures=pictures,
     )  # only an autonomous agent, which is trusted with long jobs, leads a team
     run.team = team
     helpers = Swarm(
         limits_on_helpers, run_agent, agent.name, agent.model_id, agent.tools, workspace, trusted, budget,
         workflow=flow, snapshots=snapshots, approve=approve,
-        progress=run.record, stop=run.stop, copies=folders.copies(agent.id, workspace), pictures=pictures,
+        progress=progress, stop=run.stop, copies=folders.copies(agent.id, workspace), pictures=pictures,
+        models=list_models, on_report=lambda line: panel.keep_report(engine, agent.id, line),
     )
+    run.helpers = helpers  # so the page can show each helper's role, task and state while they work
 
     def adopt(definition):
         """A workflow the agent proposed and the user approved comes into force for this run."""
-        run.workflow = adopt_workflow(session, run_id, definition, workspace, snapshots.changed_lines)
+        run.workflow = keeping(adopt_workflow(session, run_id, definition, workspace, snapshots.changed_lines))
 
         return run.workflow
 
     try:
+        # Said once, with the message it arrived with, and not in the standing instructions: there it would still be
+        # telling the agent to read a document long after it had, and the agent would read it over and over
+        said = f"{said}{panel.changed_note(session, agent.id)}" if resume is None else said
+
+        connected = [tool for owner in owners for tool in await asyncio.to_thread(mcp.tools, session, owner)]  # the tool servers the owner has connected, started if need be
+
         result = await run_agent(
             said, history, provider, system, agent.tools, notebook, shown, load_portrait(agent.headshot),
             approve=approve,
-            progress=run.record, stop=run.stop, **limits,
+            progress=progress, stop=run.stop, **limits,
             workspace=workspace, trusted=trusted,
             checkpoint=checkpoint.save, resume=resume, snapshots=snapshots,
-            budget=budget,
+            budget=budget, interject=lambda: heard(run),
             extra_tools=[
+                *panel.tools(engine, agent.id), *connected,
                 recall_output_tool(session.get_bind(), run_id),
                 *([] if in_their_folder else [share_file_tool(workspace, agent.id)]),  # in the user's own folder there is nothing to hand over: they have the files
                 *(pictures.tools(workspace) if pictures else []),
@@ -317,7 +385,7 @@ async def chat(request: ChatRequest, session):
         give_up(session, run_id)
         raise
     finally:
-        runs.finish(agent.id, run); approvals.forget(agent.id)
+        runs.finish(agent.id, run); approvals.forget(allowed_for)
 
     run.report(agent.name, result)
     budget.report(agent.name)
@@ -328,6 +396,8 @@ async def chat(request: ChatRequest, session):
     if conversation is None:
         conversation = Conversation(agent_id=agent.id, title=title_for(asked))
         session.add(conversation)
+        session.flush()
+        approvals.carry(run_id, conversation.id, engine)
 
     conversation.adult = bool(conversation.adult or adult)  # once any of it was written with adult content allowed, the whole chat is kept from other models
 
@@ -347,4 +417,5 @@ async def chat(request: ChatRequest, session):
         "run": finish_run(session, run_id, conversation.id, result),
         "workflow": run.workflow.state() if run.workflow else None,
         "team": team.state(),
+        "helpers": helpers.state(),
     }

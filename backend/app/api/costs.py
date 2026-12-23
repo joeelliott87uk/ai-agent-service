@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.api.chat import JOB_BUDGET_DOLLARS
+from app.runtime import swarm
 from app.auth.deps import current_user
 from app.auth.owners import agent_for
 from app.persistence.database import get_session
@@ -20,7 +20,7 @@ def next_job_estimate(agent_id: uuid.UUID, session: Session = Depends(get_sessio
 
     return {
         **found,
-        "cap": JOB_BUDGET_DOLLARS if agent.autonomous else None,
+        "cap": swarm.load(session, agent.owner_id)["job_budget_dollars"] if agent.autonomous else None,
         "price_is_a_guess": pricing.lookup(agent.model_id) is None,
     }
 

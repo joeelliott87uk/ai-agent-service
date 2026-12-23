@@ -175,9 +175,28 @@ def cost_of(prices, usage):
 # token counts when the image model has a token price, and at this flat price when it does not. A web search costs this
 # fee on top of the tokens it used. To change one, put {"tools": {"image": 0.04}} in prices.json
 TOOL_PRICES = {
-    "image": 0.04,
+    "image": 0.07,  # an image from a model nobody has a price for. High on purpose, like the model fallback, and marked as a guess
     "search": 0.01,
 }
+
+# What one image costs from a model that charges by the image, in dollars. The first is Sogni's published price, the
+# second what the Google account was charged per image on 11 Dec 2026. To change or add one, put
+# {"images": {"the-model-id": 0.05}} in prices.json
+IMAGE_PRICES = {
+    "seedream-5-0-pro-uncensored": 0.0675,
+    "gemini-nano-banana-2.1": 0.06,
+}
+
+
+def image_price(model_id):
+    """What one image from this model costs, when it is known. None when it is not."""
+    mine = read_json(OVERRIDE_FILE).get("images")
+    value = mine.get(model_id) if isinstance(mine, dict) else None
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+
+    return IMAGE_PRICES.get(model_id)
 
 
 def tool_price(kind):
@@ -230,10 +249,14 @@ def charge(kind, model_id, response=None, count=1):
     guessed = False
 
     if kind == "image":
+        known = image_price(model_id)
+
         if usage and prices:
             dollars = cost_of(prices, usage)
+        elif known is not None:
+            dollars = known * count
         else:
-            dollars, guessed = tool_price("image"), True
+            dollars, guessed = tool_price("image") * count, True
     else:
         tokens = cost_of(prices or fallback_price(), usage) if usage else 0.0
         dollars, guessed = tokens + tool_price("search") * count, prices is None
@@ -256,6 +279,8 @@ class Budget:
         self.ask_every = None  # the owner is asked before the job carries on each time it has spent this much more. None or 0 means never
         self.asked_at = 0.0  # what the job had spent when the owner last said carry on
         self.spent = 0.0
+        self.carried = 0.0  # what the job had already spent before it was carried on. It counts towards the limit, and is billed on its own earlier lines
+        self.amount = limit  # the budget as the owner set it. The limit moves on by this much each time a job that reached it is carried on
         self.requests = 0
         self.extras = {}  # what images, web searches and other side requests cost, by kind. It is part of spent
         self.extra_calls = 0
@@ -283,8 +308,21 @@ class Budget:
             except Exception:
                 LOG.exception("Could not save what a run has spent so far")
 
+    @property
+    def total(self):
+        """Everything the job has spent, before and since it was last carried on."""
+        return self.carried + self.spent
+
+    def carry(self, earlier):
+        """A job that is carried on keeps what it has spent. One that was stopped or cut off has only what was left of its
+        budget. One that had reached its budget is given the same amount again, on top of what it has spent."""
+        self.carried = max(float(earlier or 0), 0.0)
+
+        if self.amount:
+            self.limit = self.amount * (int(self.carried // self.amount) + 1)
+
     def exceeded(self):
-        return self.limit is not None and self.spent >= self.limit
+        return self.limit is not None and self.total >= self.limit
 
     def check_due(self):
         """True when the job has spent another whole amount the owner asked to be consulted about."""
@@ -295,8 +333,8 @@ class Budget:
 
     def stop_text(self):
         return (
-            f"Stopped: the run reached its spending limit of ${self.limit:g} (about ${self.spent:.2f} spent). "
-            "Resume it to carry on with a fresh limit, or raise JOB_BUDGET_DOLLARS in .env."
+            f"Stopped: the job reached its budget of ${self.limit:g} (about ${self.total:.2f} spent{f', ${self.spent:.2f} of it since it was carried on' if self.carried else ''}). "
+            "Nothing more is spent until you say so. Resume it to carry on with the same amount again. The amount is the job budget in the settings."
         )
 
     def report(self, name):

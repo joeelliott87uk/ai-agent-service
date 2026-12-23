@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { WorkList, WorkSummary, costText, phraseFor, plainTool } from './ActivityLine';
+import ActivityLine, { WorkList, WorkSummary, costText, phraseFor, plainTool } from './ActivityLine';
 import type { RunCost, WorkLog } from '../api';
 
 function cost(changes: Partial<RunCost> = {}): RunCost {
@@ -86,8 +86,35 @@ describe('WorkList', () => {
 describe('what the run line says', () => {
     const base = { steps: 0, tool: null, detail: null, seconds: 52 };
 
-    it('says thinking while the model has only just been asked', () => {
-        expect(phraseFor({ ...base, asked: 4 })).toBe('Thinking');
+    it('says what is being decided, never just that it is thinking', () => {
+        const ran = { kind: 'tool' as const, tool: 'run_command', detail: 'npm test', status: 'ok' as const, note: null, seconds: 3 };
+        const workflow = { name: 'Ship', phase: 1, phases: 3, finished: false, current: 'Build', names: ['Plan', 'Build', 'Report'], max_changed_lines: null };
+
+        expect(phraseFor({ ...base, asked: 4 })).toBe('Reading the request and deciding where to start');
+        expect(phraseFor({ ...base, steps: 1, asked: 4, events: [ran] })).toBe('Deciding what to do next (just ran npm test)');
+        expect(phraseFor({ ...base, steps: 1, asked: 4, events: [{ ...ran, status: 'failed' }] })).toBe('Working out why that failed (ran npm test)');
+        expect(phraseFor({ ...base, steps: 1, asked: 4, events: [ran], workflow })).toBe('Build: deciding what to do next (just ran npm test)');
+    });
+
+    it('times the step in hand apart from the whole job, and shows what the command is', () => {
+        render(<ActivityLine activity={{ ...base, steps: 3, tool: 'run_command', detail: 'npm test', seconds: 252, step_seconds: 9 }} onStop={vi.fn()} />);
+
+        expect(screen.getByText('Running a command…')).toBeInTheDocument();
+        expect(screen.getByText('npm test')).toBeInTheDocument();
+        expect(screen.getByTitle('This step, then the whole job')).toHaveTextContent('9s · 4m 12s in all');
+    });
+
+    it('draws what the agent said without raw marks, and names the files a command made', () => {
+        const events = [
+            { kind: 'say' as const, text: '## Plan\n**Next:** run `npm test` and fix *anything* that fa' },
+            { kind: 'tool' as const, tool: 'run_command', detail: 'npm run build', status: 'ok' as const, note: null, seconds: 4, files: { made: 'dist/index.html', changed: 'package.json' } },
+        ];
+        const { container } = render(<WorkList events={events} />);
+
+        expect(container.querySelector('.workSay')?.textContent).toBe('Plan Next: run npm test and fix anything that fa');
+        expect(container.querySelector('.workSay strong')?.textContent).toBe('Next:');
+        expect(container.querySelector('.workSay code')?.textContent).toBe('npm test');
+        expect(screen.getByText('Made dist/index.html · changed package.json')).toBeInTheDocument();
     });
 
     it('says it is the model being waited for once it has been slow to answer', () => {
@@ -103,4 +130,16 @@ describe('what the run line says', () => {
     it('names the tool in use', () => {
         expect(phraseFor({ ...base, tool: 'my_new_tool' })).toBe('Using my new tool');
     });
+});
+
+describe('a command that ran but did not end with 0', () => {
+  it('is shown plainly with its exit code, not as a failure', () => {
+    const events = [{ kind: 'tool' as const, tool: 'run_command', detail: 'grep -c fastapi requirements.txt', status: 'exited' as const, note: 'exit 1', seconds: 0.5 }];
+    const { container } = render(<WorkList events={events} />);
+
+    expect(screen.getByText('exit 1')).toBeInTheDocument();
+    expect(container.querySelector('.workItem')).toHaveClass('exited');
+    expect(container.querySelector('.workItem')).not.toHaveClass('failed');
+    expect(screen.getByTitle('Ran, and ended with an exit code other than 0')).toBeInTheDocument();
+  });
 });

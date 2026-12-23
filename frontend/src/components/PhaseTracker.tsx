@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Check } from 'lucide-react';
 import type { WorkflowState } from '../api';
 
@@ -11,13 +12,20 @@ export function phaseSummary(state: WorkflowState) {
 export default function PhaseTracker({ state, pinned = false }: { state: WorkflowState; pinned?: boolean }) {
     const names = state.names ?? Array.from({ length: state.phases }, (_, i) => (i === state.phase && state.current ? state.current : `Phase ${i + 1}`));
 
+    const current = useRef<HTMLLIElement>(null);
+
+    // The phases stay on one line however many there are, and the one in hand is kept in view
+    useEffect(() => {
+        current.current?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    }, [state.phase]);
+
     return (
         <ol className={`phaseTracker ${pinned ? 'pinned' : ''}`} data-testid="workflowState" aria-label={phaseSummary(state)}>
             {names.map((name, index) => {
                 const status = index < state.phase ? 'done' : index === state.phase ? 'current' : 'todo';
 
                 return (
-                    <li key={index} className={`phaseStep ${status}`} aria-current={status === 'current' ? 'step' : undefined}>
+                    <li key={index} ref={status === 'current' ? current : undefined} className={`phaseStep ${status}`} title={name} aria-current={status === 'current' ? 'step' : undefined}>
                         <span className="phaseMark">{status === 'done' && <Check size={11} strokeWidth={3} />}</span>
                         <span className="phaseName">Phase {index + 1}: {name}</span>
                     </li>

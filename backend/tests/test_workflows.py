@@ -571,10 +571,10 @@ def test_reopening_a_phase_never_needs_the_users_approval_itself():
 # A workflow the agent proposes itself.
 
 PROPOSED = {
-    "name": "Build the site", "scope": "Only files in this project.", "max_changed_lines": 0, "assumptions": [],
+    "name": "Build the site", "scope": "Only files in this project.", "max_changed_lines": 0, "assumptions": [], "design": {"basis": "", "references": []},
     "phases": [
-        {"name": "Plan", "instructions": "Write the site plan.", "gate": "approval", "command": ""},
-        {"name": "Build", "instructions": "Build the pages.", "gate": "none", "command": ""},
+        {"name": "Plan", "instructions": "Write the site plan.", "gate": "approval", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
+        {"name": "Build", "instructions": "Build the pages.", "gate": "none", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
     ],
 }
 
@@ -648,10 +648,10 @@ def test_a_proposal_the_user_turns_down_changes_nothing():
 @pytest.mark.parametrize("changes, why", [
     ({"name": " "}, "the workflow needs a name"),
     ({"phases": []}, "a workflow has between 1 and 20 phases"),
-    ({"phases": [{"name": "Plan", "instructions": "", "gate": "none", "command": ""}]}, "phase 1 needs a name and instructions"),
-    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "vote", "command": ""}]}, "the gate of phase 1 must be one of: none, approval, command"),
-    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "command", "command": ""}]}, "phase 1 has a command gate but no command to run"),
-    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "none", "command": ""}, {"name": "plan", "instructions": "y", "gate": "none", "command": ""}]}, "every phase needs a different name"),
+    ({"phases": [{"name": "Plan", "instructions": "", "gate": "none", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0}]}, "phase 1 needs a name and instructions"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "vote", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0}]}, "the gate of phase 1 must be one of: none, approval, command"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "command", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0}]}, "phase 1 has a command gate but no command to run"),
+    ({"phases": [{"name": "Plan", "instructions": "x", "gate": "none", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0}, {"name": "plan", "instructions": "y", "gate": "none", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0}]}, "every phase needs a different name"),
     ({"max_changed_lines": 100_001}, "the change limit must be between 1 and 100000 lines, or 0 for none"),
 ])
 def test_a_proposal_that_does_not_make_a_workflow_is_sent_back(changes, why):
@@ -670,7 +670,7 @@ def test_a_proposal_is_tidied_into_the_shape_a_run_keeps():
 
     assert problem is None and workflow == {
         "name": "Ship", "scope": None, "max_changed_lines": 300,
-        "phases": [{"name": "Test", "instructions": "Run them.", "gate": "command", "command": "pytest"}, {"name": "Tell", "instructions": "Report.", "gate": "none", "command": None}],
+        "phases": [{"name": "Test", "instructions": "Run them.", "gate": "command", "command": "pytest", "checks": [], "look": False, "review": False, "handover_command": None, "handover_port": None}, {"name": "Tell", "instructions": "Report.", "gate": "none", "command": None, "checks": [], "look": False, "review": False, "handover_command": None, "handover_port": None}],
     }
 
 
@@ -698,7 +698,7 @@ def test_helpers_and_builders_work_inside_a_workflow_adopted_part_way_through():
 def test_in_a_chat_an_approved_proposal_is_saved_with_the_run(provider, session, monkeypatch):
     from app.api import chat as chat_api
 
-    async def yes(agent_id, tool, arguments):
+    async def yes(agent_id, tool, arguments, **asking):
         return True
 
     monkeypatch.setattr(chat_api.approvals, "ask", yes)
@@ -748,7 +748,7 @@ def test_a_phase_waiting_for_approval_shows_the_files_made_since_the_last_one(pr
 
     asked = []
 
-    async def yes(agent_id, tool, arguments):
+    async def yes(agent_id, tool, arguments, **asking):
         asked.append((tool, dict(arguments)))
 
         return True
@@ -761,8 +761,8 @@ def test_a_phase_waiting_for_approval_shows_the_files_made_since_the_last_one(pr
     agent.autonomous, agent.tools = True, ["read_file", "write_file"]
     session.commit()
     both_gated = propose(phases=[
-        {"name": "Plan", "instructions": "Write the plan.", "gate": "approval", "command": ""},
-        {"name": "Build", "instructions": "Build the page.", "gate": "approval", "command": ""},
+        {"name": "Plan", "instructions": "Write the plan.", "gate": "approval", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
+        {"name": "Build", "instructions": "Build the page.", "gate": "approval", "command": "", "checks": [], "look": False, "review": False, "handover_command": "", "handover_port": 0},
     ])
     provider.replies = [both_gated, write("w1", "PLAN.md"), write("w2", "art/greg.txt"), done("Plan", "1"), write("w3", "index.html"), done("Build", "2"), say("Built.")]
 
@@ -771,3 +771,140 @@ def test_a_phase_waiting_for_approval_shows_the_files_made_since_the_last_one(pr
 
     assert [sorted(arguments["made"]) for arguments in phases] == [["PLAN.md", "art/greg.txt"], ["index.html"]]
     assert phases[0]["summary"] == "Plan is done."  # what the agent said is still there beside the files
+
+
+# --- a plan the harness holds: acceptance checks, a look at the pages, and the plan kept for the user ---
+
+from app.runtime import panel as side_panel  # noqa: E402
+from app.runtime.workflows import commands_of, needs_of  # noqa: E402
+
+TESTED = {"name": "Build", "instructions": "Build the pages.", "gate": "approval", "command": None, "checks": ["npm test", "npm run build", "npm run lint"], "look": True}
+
+
+def checking(outcomes, approve=None, phases=None):
+    ran = []
+
+    async def run_command(command, **options):
+        ran.append(command)
+
+        return outcomes.get(command, "Exit code 0.\nok")
+
+    run = WorkflowRun({"name": "Ship", "scope": "Only the site folder.", "phases": phases or [TESTED, {**REPORT, "gate": "none"}], "assumptions": ["It is for trade customers."]}, run_command=run_command)
+    run.approve = approve
+
+    return run, ran
+
+
+def test_a_milestone_closes_only_when_every_one_of_its_checks_passes():
+    asked = []
+
+    async def approve(tool, arguments, **more):
+        asked.append(arguments["phase"])
+
+        return True
+
+    run, ran = checking({"npm run build": "Exit code 1.\nType error in app.tsx"}, approve)
+    run.note_look()
+    failed = asyncio.run(run.complete("Build", "Built it."))
+
+    assert failed.startswith("The check for this phase failed, so it is not complete.") and "$ npm run build\nExit code 1.\nType error in app.tsx" in failed
+    assert ran == ["npm test", "npm run build"] and run.phase == 0 and asked == []  # stopped at the first failure, and the user was not troubled with it
+
+    run, ran = checking({}, approve)
+    unseen = asyncio.run(run.complete("Build", "Built it."))
+
+    assert "you have not looked at one since it began" in unseen and run.phase == 0 and asked == [] and ran == ["npm test", "npm run build", "npm run lint"]
+
+    run.note_look()
+
+    assert asyncio.run(run.complete("Build", "Built it.")).startswith('Phase "Build" is complete.') and asked == ["Build"] and run.phase == 1
+
+
+def test_the_user_is_asked_only_after_the_checks_and_a_no_keeps_the_phase_open():
+    order = []
+
+    async def approve(tool, arguments, **more):
+        order.append("asked")
+
+        return False
+
+    run, ran = checking({}, approve)
+    run.note_look()
+    original = run.run_command
+
+    async def noting(command, **options):
+        order.append(command)
+
+        return await original(command, **options)
+
+    run.run_command = noting
+    said = asyncio.run(run.complete("Build", "Built it."))
+
+    assert order == ["npm test", "npm run build", "npm run lint", "asked"] and run.phase == 0
+    assert said == 'The user did not approve phase "Build", so it is not complete. Ask what they want changed, do it, and call complete_phase again.'
+    assert run.needs_approval({"phase": "Build"}) is False  # the loop does not ask a second time
+
+
+def test_a_look_counts_only_for_the_phase_it_was_taken_in():
+    both = [{**TESTED, "gate": "none", "checks": []}, {**TESTED, "name": "Polish", "gate": "none", "checks": []}]
+    run, _ = checking({}, phases=both)
+    run.note_look()
+
+    assert asyncio.run(run.complete("Build", "x")).startswith('Phase "Build" is complete.')
+    assert "you have not looked at one since it began" in asyncio.run(run.complete("Polish", "x"))  # the earlier look does not carry over
+
+
+def test_what_a_phase_needs_is_said_in_its_brief_and_in_the_plan():
+    run, _ = checking({})
+
+    assert commands_of(TESTED) == ["npm test", "npm run build", "npm run lint"] and commands_of(BUILD) == ["python3 test_app.py"]
+    assert needs_of(TESTED) == ["`npm test` succeeds", "`npm run build` succeeds", "`npm run lint` succeeds", "the pages are looked at in the browser", "the design critic finds nothing against them", "you approve it"]
+    assert "each of these checks must succeed:\n$ npm test\n$ npm run build\n$ npm run lint\nIt makes pages a person will see" in run.brief()
+
+    plan = run.plan()
+
+    assert plan["title"] == "Plan: Ship" and plan["items"] == [{"text": "1. Build", "done": False}, {"text": "2. Report", "done": False}]
+    assert "**Scope:** Only the site folder." in plan["content"] and "- It is for trade customers." in plan["content"]
+    assert "### 1. Build (in hand)\n\nBuild the pages.\n\nCloses when: `npm test` succeeds; `npm run build` succeeds; `npm run lint` succeeds; the pages are looked at in the browser; the design critic finds nothing against them; you approve it." in plan["content"]
+    assert "### 2. Report (to come)" in plan["content"]
+
+
+def test_a_proposal_with_bad_checks_is_refused():
+    assert checked("Ship", "", [{**TESTED, "checks": "npm test"}])[1] == "the checks of phase 1 must be a list of at most 8 commands"
+    assert checked("Ship", "", [{**TESTED, "checks": ["x"] * 9}])[1] == "the checks of phase 1 must be a list of at most 8 commands"
+    assert checked("Ship", "", [{**TESTED, "checks": [" npm test ", ""], "look": 1}])[0]["phases"][0] == {**TESTED, "checks": ["npm test"], "look": True, "review": False, "handover_command": None, "handover_port": None}
+
+
+def test_the_plan_is_kept_in_the_panel_by_the_tool_and_ticked_as_phases_close(session):
+    engine = session.get_bind()
+    agent = uuid.uuid4()
+    session.add(Agent(id=agent, name="Atlas", description="", gender="female", model_id="fake-chat", voice_id=None, headshot="", system_prompt="x"))
+    session.commit()
+    run, _ = checking({}, phases=[{**TESTED, "gate": "none", "look": False}, {**REPORT, "gate": "none"}])
+    run.on_change = lambda: side_panel.keep_plan(engine, agent, run.plan())
+    run.on_change()
+
+    first = side_panel.docs(session, agent)[0]
+
+    assert (first["title"], first["kind"], first["held"], [item["done"] for item in first["items"]]) == ("Plan: Ship", "checklist", True, [False, False])
+
+    asyncio.run(run.complete("Build", "Built it."))
+    session.expire_all()
+    after = side_panel.docs(session, agent)
+
+    assert len(after) == 1 and [item["done"] for item in after[0]["items"]] == [True, False] and "### 1. Build (done)" in after[0]["content"]
+
+    asyncio.run(run.reopen("Build", "The build was wrong."))
+    session.expire_all()
+
+    assert [item["done"] for item in side_panel.docs(session, agent)[0]["items"]] == [False, False] and "reopened 1 time(s)" in side_panel.docs(session, agent)[0]["content"]
+
+    write, _ = side_panel.tools(engine, agent)
+
+    with pytest.raises(ValueError, match='"Plan: Ship" is kept by the tool itself'):
+        write.function("Plan: Ship", "I have decided we are finished.", [])
+
+    held = session.query(side_panel.PanelDoc).one()
+
+    with pytest.raises(ValueError, match="Its lines are ticked by the work itself"):
+        side_panel.tick(session, held, 1, True)

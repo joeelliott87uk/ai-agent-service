@@ -297,6 +297,15 @@ def test_the_chat_waits_for_a_yes_and_then_writes_the_file(writing_agent):
     assert answered.status_code == 204
     assert reply.json()["response"] == "All done"
     assert (workspace / "agents" / str(agent.id) / "plan.txt").read_text() == "step one"
+    assert listed[0]["worker"] == agent.name and listed[0]["can_remember"] is True  # the card names who is asking
+
+
+def test_what_a_chat_asked_and_was_told_is_on_record(writing_agent, session):
+    agent, workspace = writing_agent
+    asyncio.run(chat_and_answer(agent, True))
+    kept = session.query(Approval).one()
+
+    assert (kept.status, kept.tool, kept.worker, kept.agent_id) == ("approved", "write_file", agent.name, agent.id) and kept.run_id is not None
 
 
 def test_the_chat_carries_on_without_writing_after_a_no(writing_agent):
@@ -323,3 +332,187 @@ def test_a_list_of_files_is_shown_as_readable_text():
     assert text.startswith("a.md\n")
     assert "one" in text and "b/c.md" in text and "two" in text
     assert "{" not in text
+
+# --- approvals that last a long build ---
+
+from app.persistence.models import Approval  # noqa: E402
+from app.runtime.approvals import APPROVAL_TIMEOUT_SECONDS, asked_by, can_remember, lapse_waiting  # noqa: E402
+
+RUN = uuid.uuid4()
+
+
+async def answered(box, tool, arguments, approved=True, remember=False, **asking):
+    """Asks, and answers the card as the user would once it is showing."""
+    waiting = asyncio.ensure_future(box.ask(AGENT, tool, arguments, **asking))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    cards = box.pending(AGENT)
+
+    if cards:
+        box.decide(cards[0]["id"], approved, remember)
+
+    return await waiting, cards
+
+
+def test_a_question_waits_for_as_long_as_it_takes_unless_a_limit_is_set():
+    async def scenario():
+        box = Approvals()
+        waiting = asyncio.ensure_future(box.ask(AGENT, "run_command", {"command": "npm test", "network": False}))
+        await asyncio.sleep(0.05)
+
+        assert not waiting.done() and box.pending(AGENT)[0]["waiting_seconds"] == 0
+
+        box.decide(box.pending(AGENT)[0]["id"], True)
+
+        return await waiting
+
+    assert APPROVAL_TIMEOUT_SECONDS == 0 and asyncio.run(scenario()) is True
+
+
+def test_every_question_and_its_answer_is_kept(session):
+    engine = session.get_bind()
+
+    async def scenario():
+        box = Approvals()
+        waiting = asyncio.ensure_future(box.ask(AGENT, "run_command", {"command": "npm test", "network": False}, run_id=RUN, worker="Atlas's tester", engine=engine))
+        await asyncio.sleep(0.01)
+        before = [(row.status, row.worker, row.tool, row.covers, row.arguments) for row in session.query(Approval).all()]
+        box.decide(box.pending(AGENT)[0]["id"], False)
+        await waiting
+
+        return before
+
+    assert asyncio.run(scenario()) == [("waiting", "Atlas's tester", "run_command", "run_command:off", {"command": "npm test", "network": False})]
+    session.expire_all()
+    kept = session.query(Approval).one()
+
+    assert (kept.status, kept.remember, kept.run_id) == ("denied", False, RUN) and kept.decided_at is not None
+
+
+def test_a_kind_of_action_allowed_for_the_job_is_still_allowed_after_a_restart(session):
+    engine = session.get_bind()
+    asking = {"run_id": RUN, "worker": "Atlas", "engine": engine}
+
+    async def scenario():
+        first = Approvals()
+        said, cards = await answered(first, "write_file", {"path": "a.txt", "content": "x"}, remember=True, **asking)
+
+        assert said is True and cards[0]["can_remember"] is True
+        assert await first.ask(AGENT, "write_file", {"path": "b.txt", "content": "y"}, **asking) is True  # not asked again in the same job
+
+        restarted = Approvals()  # a new server process, with nothing in memory
+
+        assert await restarted.ask(AGENT, "write_file", {"path": "c.txt", "content": "z"}, **asking) is True
+        assert restarted.pending(AGENT) == []
+
+        _, other = await answered(restarted, "write_file", {"path": "d.txt", "content": "z"}, run_id=uuid.uuid4(), worker="Atlas", engine=engine)
+
+        return other
+
+    assert len(asyncio.run(scenario())) == 1  # another job has to ask for itself
+
+
+def test_decisions_are_always_asked_whatever_was_said_before(session):
+    engine = session.get_bind()
+    asking = {"run_id": RUN, "worker": "Atlas", "engine": engine}
+
+    async def scenario():
+        box = Approvals()
+        seen = []
+
+        for tool in ("open_pull_request", "keep_spending", "complete_phase", "propose_images", "propose_workflow"):
+            _, cards = await answered(box, tool, {"what": 1}, remember=True, **asking)
+            _, again = await answered(box, tool, {"what": 2}, **asking)
+            seen.append((cards[0]["can_remember"], len(again)))
+
+        return seen
+
+    assert asyncio.run(scenario()) == [(False, 1)] * 5 and not can_remember("open_pull_request") and can_remember("start_server")
+    assert [row.remember for row in session.query(Approval).all()] == [False] * 10
+
+
+def test_cards_are_listed_oldest_first_with_the_name_of_who_is_asking():
+    async def scenario():
+        box = Approvals()
+        asks = [asyncio.ensure_future(box.ask(AGENT, "run_command", {"command": name, "network": False}, worker=worker)) for name, worker in (("one", "Atlas"), ("two", "Atlas's tester"), ("three", "The builder of api"))]
+        await asyncio.sleep(0.01)
+        listed = [(card["worker"], card["arguments"]["command"]) for card in box.pending(AGENT)]
+        box.deny_agent(AGENT)
+        await asyncio.gather(*asks)
+
+        return listed
+
+    assert asyncio.run(scenario()) == [("Atlas", "one"), ("Atlas's tester", "two"), ("The builder of api", "three")]
+
+
+def test_a_helpers_question_is_asked_in_its_own_name():
+    calls = []
+
+    async def approve(tool, arguments, worker=None):
+        calls.append((tool, worker))
+
+        return True
+
+    async def plain(tool, arguments):
+        calls.append((tool, "nobody named"))
+
+        return True
+
+    async def scenario():
+        await asked_by(approve, "Atlas's tester")("run_command", {})
+        await asked_by(asked_by(approve, "Atlas's tester"), "outer")("run_command", {})
+        await asked_by(plain, "Atlas's tester")("run_command", {})
+
+    asyncio.run(scenario())
+
+    assert calls == [("run_command", "Atlas's tester"), ("run_command", "outer"), ("run_command", "nobody named")] and asked_by(None, "x") is None
+
+
+def test_a_question_cut_off_by_a_restart_is_closed(session):
+    session.add_all([
+        Approval(id="a", agent_id=AGENT, run_id=RUN, tool="run_command", covers="run_command:off", arguments={}, status="waiting"),
+        Approval(id="b", agent_id=AGENT, run_id=RUN, tool="run_command", covers="run_command:off", arguments={}, status="approved"),
+    ])
+    session.commit()
+
+    assert lapse_waiting(session) == 1 and sorted(row.status for row in session.query(Approval).all()) == ["approved", "lapsed"]
+
+
+def test_what_is_allowed_in_a_chat_is_not_asked_again_with_the_next_message(writing_agent, session):
+    agent, workspace = writing_agent
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            first = asyncio.create_task(client.post("/chat", json={"message": "write it", "agent_id": str(agent.id)}))
+
+            for _ in range(100):
+                listed = (await client.get(f"/agents/{agent.id}/approvals")).json()
+                if listed:
+                    break
+                await asyncio.sleep(0.01)
+
+            await client.post(f"/approvals/{listed[0]['id']}", json={"approved": True, "remember": True})
+            chat = (await first).json()["conversation_id"]
+            again = await asyncio.wait_for(client.post("/chat", json={"message": "write another", "agent_id": str(agent.id), "conversation_id": chat}), 5)
+            elsewhere = asyncio.create_task(client.post("/chat", json={"message": "write it", "agent_id": str(agent.id)}))
+
+            for _ in range(100):
+                asked = (await client.get(f"/agents/{agent.id}/approvals")).json()
+                if asked:
+                    break
+                await asyncio.sleep(0.01)
+
+            await client.post(f"/approvals/{asked[0]['id']}", json={"approved": False})
+            await elsewhere
+
+            return chat, again.json(), asked
+
+    def write(name, text):
+        return [ModelReply(tool_calls=[ToolCall(id=name, name="write_file", arguments={"path": name, "content": text, "overwrite": False})]), ModelReply(message="All done")]
+
+    registry.PROVIDERS["fake"]().replies = [*write("plan.txt", "step one"), *write("second.txt", "step two"), *write("third.txt", "step three")]
+    chat, again, asked = asyncio.run(scenario())
+
+    assert again["response"] == "All done" and (workspace / "agents" / str(agent.id) / "second.txt").read_text() == "step two"  # written with no card
+    assert len(asked) == 1  # a different chat still has to ask for itself
+    assert [row.run_id for row in session.query(Approval).filter_by(remember=True).all()] == [uuid.UUID(chat)]  # kept under the chat, so it holds after a restart too

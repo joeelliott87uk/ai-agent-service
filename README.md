@@ -399,6 +399,8 @@ The example `.env` has `AUTH=off`, which is right for your own machine. Take tha
 
 `run_command`, the dev server and the coding benchmark tasks need Docker running. Commands use `python:3.12-slim` unless `SANDBOX_IMAGE` names another image. `backend/sandbox/Dockerfile` builds one with Node 22 and Python.
 
+Each project folder has its own environment, kept in a Docker volume between commands and between jobs, so `pip install` and `npm install -g` are done once and nothing is written into the project for them. A project can run several servers together (`start_server`), such as a frontend, an API and a database from a ready-made image (`postgres`, `mysql`, `mariadb`, `redis`, `mongo`; `SERVICE_IMAGES` in `.env` changes the list). They share a private network and reach each other by name. Servers stop after four hours unless `SERVER_LIFETIME_SECONDS` says otherwise. `docker volume ls` shows the environments as `agent-env-…`; removing one makes the next command start clean.
+
 Frontend (separate terminal):
 
 ```powershell

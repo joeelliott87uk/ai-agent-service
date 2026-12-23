@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, ForeignKey, Text, UniqueConstraint, Uuid, text
+from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.tools.catalog import tool_names
@@ -151,6 +151,78 @@ class Workflow(Base):
     scope: Mapped[str | None] = mapped_column(Text)  # what the job may and may not touch, shown to the agent in every phase
     phases: Mapped[list] = mapped_column(JSON)
     max_changed_lines: Mapped[int | None]  # the most lines a job may add and remove, so a small job cannot rewrite the project. Empty for no limit
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+
+class Approval(Base):
+    """One thing an agent asked the user to approve, and what they said. Kept so a question outlives the page being
+    closed, so a kind of action allowed for a whole job stays allowed when that job is paused and carried on, and so
+    there is a record of who allowed what."""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    agent_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    worker: Mapped[str | None] = mapped_column(String(200))  # who is asking: the agent, or the helper or builder working for it
+    tool: Mapped[str] = mapped_column(String(100))
+    covers: Mapped[str] = mapped_column(String(120))  # the kind of action a yes for the whole job allows
+    arguments: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="waiting")  # waiting, approved, denied, or lapsed when the server stopped first
+    remember: Mapped[bool] = mapped_column(default=False)  # True when the yes was for the rest of the job
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    decided_at: Mapped[datetime | None]
+
+
+
+class McpServer(Base):
+    """A tool server the owner has connected, such as their hosting company's. It is a program started on this machine
+    whose tools are offered to the owner's agents. The keys it needs are named here and kept with the other secrets."""
+
+    __tablename__ = "mcp_servers"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    name: Mapped[str] = mapped_column(String(24))
+    command: Mapped[str] = mapped_column(Text)
+    secrets: Mapped[list] = mapped_column(JSON, default=list)  # the names of the secrets handed to it as environment variables
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Secret(Base):
+    """A key the owner entered for the apps their agents build, such as a payment provider's test key. It is handed to
+    the sandbox as an environment variable and to nothing else: no model is ever sent one."""
+
+    __tablename__ = "secrets"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
+    name: Mapped[str] = mapped_column(String(64))
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+
+class PanelDoc(Base):
+    """A document or a checklist an agent wrote for the user, shown in the panel beside the chat. It belongs to the
+    agent, so it is there in every chat with that agent. Writing one with a title already in use replaces it."""
+
+    __tablename__ = "panel_docs"
+    __table_args__ = (UniqueConstraint("agent_id", "title"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))  # doc or checklist
+    content: Mapped[str] = mapped_column(Text, default="")  # a doc's words, as markdown
+    items: Mapped[list] = mapped_column(JSON, default=list)  # a checklist's lines, each {"text": ..., "done": ...}
+    yours: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # True when the user has changed it since the agent last read it, so the agent cannot write over what they typed
+    shared: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # True when the user has opened it to all of their agents, to read and to carry on
+    held: Mapped[bool] = mapped_column(default=False, server_default=text("0"))  # True for a job's plan, which the tool itself keeps: no agent can rewrite it and its lines are ticked by the work
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
 

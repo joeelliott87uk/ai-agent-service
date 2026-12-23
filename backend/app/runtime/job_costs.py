@@ -70,6 +70,11 @@ def estimate_for(session, agent):
     return estimate(store.load_runs(), agent.model_id, "medium" if agent.autonomous else "small")
 
 
+def spent_before(session, run_id):
+    """What a run has cost so far, over every stretch of it, so one that is carried on starts from there and not from nothing."""
+    return float(sum(dollars or 0 for dollars in session.scalars(select(JobCost.dollars).where(JobCost.run_id == run_id))))
+
+
 def begin(session, agent, run_id, budget, guess):
     """Opens the run's line in the books as it starts, and keeps it up to date after every charge. So a run that is cut
     off by a crash or a restart has still been billed for what it spent, instead of vanishing from the books.

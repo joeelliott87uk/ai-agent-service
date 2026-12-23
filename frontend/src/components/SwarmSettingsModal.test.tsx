@@ -14,7 +14,7 @@ vi.mock('../api', async importOriginal => ({
 
 const defaults: SwarmSettings = {
   enabled: true, confirm: true, max_helpers: 3, max_depth: 1, helper_budget_dollars: 2, helper_steps: 40, team_enabled: true, max_parts: 6, check_rounds: 2, builders_at_once: 3,
-  spend_check_dollars: 0, helper_own_workspace: true, checker_model: '', images_without_asking: 1, image_model: '',
+  job_budget_dollars: 20, spend_check_dollars: 0, helper_own_workspace: true, checker_model: '', images_without_asking: 1, image_model: '',
 };
 
 beforeEach(() => {
@@ -41,6 +41,7 @@ describe('SwarmSettingsModal', () => {
     fireEvent.change(screen.getByLabelText('Builders working at the same time'), { target: { value: '5' } });
     await user.click(screen.getByLabelText('Ask me before each helper or builder starts'));
     await user.click(screen.getByLabelText('Autonomous agents may lead a team of builders'));
+    fireEvent.change(screen.getByLabelText('Budget for one job (US dollars). The job stops there until you resume it'), { target: { value: '7.5' } });
     fireEvent.change(screen.getByLabelText('Ask me each time a job has spent another (US dollars, 0 for never)'), { target: { value: '2' } });
     await user.click(screen.getByLabelText('Helpers work in their own copy, so they can work at the same time'));
     await user.selectOptions(screen.getByLabelText('Model that checks every part'), 'strong');
@@ -50,7 +51,7 @@ describe('SwarmSettingsModal', () => {
 
     expect(api.saveSwarmSettings).toHaveBeenCalledWith({
       ...defaults, max_helpers: 6, helper_budget_dollars: 0.5, confirm: false, team_enabled: false, builders_at_once: 5,
-      spend_check_dollars: 2, helper_own_workspace: false, checker_model: 'strong', images_without_asking: 0, image_model: 'nano-banana-2.21',
+      job_budget_dollars: 7.5, spend_check_dollars: 2, helper_own_workspace: false, checker_model: 'strong', images_without_asking: 0, image_model: 'nano-banana-2.21',
     });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   });

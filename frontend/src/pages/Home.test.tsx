@@ -22,6 +22,10 @@ vi.mock('../api', async importOriginal => ({
   getWorkflows: vi.fn(),
   getFolders: vi.fn(),
   browseFolders: vi.fn(),
+  getPanel: vi.fn(),
+  tickPanelLine: vi.fn(),
+  deletePanelDoc: vi.fn(),
+  tellAgent: vi.fn(),
 }));
 
 function agent(id: string, name: string): Agent {
@@ -56,6 +60,7 @@ beforeEach(() => {
   vi.mocked(api.getAgents).mockResolvedValue([luna, miles]);
   vi.mocked(api.getConversations).mockResolvedValue([]);
   vi.mocked(api.getApprovals).mockResolvedValue([]);
+  vi.mocked(api.getPanel).mockResolvedValue({ views: [], docs: [] });
   vi.mocked(api.getModels).mockResolvedValue([model(['tool_use', 'vision'])]);
   vi.mocked(api.getEstimate).mockRejectedValue(new Error('no estimate'));
   vi.mocked(api.getSuggestion).mockRejectedValue(new Error('no suggestion'));
@@ -371,7 +376,7 @@ describe('images in chat', () => {
     await user.type(box, 'When does it open?{Enter}');
 
     expect(await screen.findByText('It opens at nine.')).toBeInTheDocument();
-    expect(api.getChat).toHaveBeenCalledWith('When does it open?', '1', null, [], null, null, [{ name: 'plan.pdf', data: btoa('pixels') }]);
+    expect(api.getChat).toHaveBeenCalledWith('When does it open?', '1', null, [], null, null, [{ name: 'plan.pdf', data: btoa('pixels') }], null);
     expect(screen.getByText('plan.pdf')).toBeInTheDocument();  // now on the sent message
     expect(screen.queryByRole('button', { name: 'Remove plan.pdf' })).not.toBeInTheDocument();
   });
@@ -447,6 +452,23 @@ describe('approvals', () => {
     expect(screen.getByText('step one')).toBeInTheDocument();
     expect(screen.getByText('This replaces the file if it already exists.')).toBeInTheDocument();
     expect(api.getApprovals).toHaveBeenCalledWith('1');
+  });
+
+  it('shows one card at a time, in the name of whoever asked, and says in the tab title that one is waiting', async () => {
+    const second = { ...writeRequest, id: 'a-2', worker: "Luna's tester", tool: 'run_command', arguments: { command: 'npm test', network: false } };
+    vi.mocked(api.getApprovals).mockResolvedValue([{ ...writeRequest, worker: 'Luna' }, second]);
+    waitingReply();
+    const user = userEvent.setup();
+    document.title = 'AI Agent Service';
+    renderHome();
+
+    await send(user, 'Luna', 'write it');
+
+    expect(await screen.findByText('Luna wants to write a file')).toBeInTheDocument();
+    expect(screen.getByText('1 of 2 waiting')).toBeInTheDocument();
+    expect(screen.queryByText("Luna's tester wants to run a command")).not.toBeInTheDocument();
+    expect(screen.getAllByRole('group', { name: 'Approval needed' })).toHaveLength(1);
+    expect(document.title).toBe('(2) Approval needed · AI Agent Service');
   });
 
   it('sends the answer and takes the card away when approved', async () => {
@@ -529,6 +551,31 @@ describe('Home costs', () => {
 
     expect(await screen.findByTestId('estimate')).toHaveTextContent('Est: ~$2.50 – $3.75 · Cap: $20');
     expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Baseline estimate (medium task)');
+  });
+
+  it('sends a job with the budget typed beside the estimate', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getAgents).mockResolvedValue([{ ...luna, autonomous: true }]);
+    vi.mocked(api.getEstimate).mockResolvedValue({ ...estimate, cap: 20 });
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'Done.', image: null, conversationId: 'c-1' });
+    renderHome();
+
+    const box = await screen.findByLabelText('Budget for this job in US dollars');
+
+    await vi.waitFor(() => expect(box).toHaveAttribute('placeholder', 'Budget $20'));
+
+    await user.type(box, '5');
+    await user.type(screen.getByPlaceholderText('Message Luna...'), 'build it{Enter}');
+
+    expect(await screen.findByText('Done.')).toBeInTheDocument();
+    expect(api.getChat).toHaveBeenCalledWith('build it', '1', null, [], null, null, [], 5);
+  });
+
+  it('offers no budget for an agent that only chats', async () => {
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByLabelText('Budget for this job in US dollars')).not.toBeInTheDocument();
   });
 
   it('shows costs in the currency the service is set to', async () => {
@@ -669,5 +716,101 @@ describe('Home workflows', () => {
     await send(user, 'Luna', 'ship the cart');
 
     expect(await screen.findByTestId('teamBoard')).toHaveTextContent('Mergedcart-apiapp/cart/$0.42');
+  });
+});
+
+describe('the panel beside the chat', () => {
+  const plan = { id: 'd1', title: 'Launch list', kind: 'checklist' as const, content: '', items: [{ text: 'Write the pages', done: true }, { text: 'Check on a phone', done: false }], updated_at: '2026-12-14T22:00:00+00:00' };
+  const look = { tool: 'use_app', path: '/login', text: 'The page is now http://127.0.0.1:5000/account. Title: Account.\nSteps:\n1. click Sign in: done', image: '/media/chat/a.png', at: 1797285600 };
+
+  it('is closed until asked for, and opens from the button with what the agent wrote', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getPanel).mockResolvedValue({ views: [], docs: [plan] });
+    renderHome();
+
+    const panel = await screen.findByTestId('side-panel');
+
+    expect(panel).not.toHaveClass('open');
+    expect(document.body).not.toHaveClass('panelOpen');
+
+    await user.click(await screen.findByRole('button', { name: /Panel/ }));
+
+    expect(panel).toHaveClass('open');
+    expect(document.body).toHaveClass('panelOpen');  // the page makes room, so the chat moves over and is not covered
+    expect(await screen.findByText('Nothing yet. When Luna opens a page in the browser, what it saw shows here.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Docs \(1\)/ }));
+    await user.click(screen.getByRole('button', { name: /Launch list/ }));
+
+    expect(screen.getByLabelText('Write the pages')).toBeChecked();
+    expect(screen.getByLabelText('Check on a phone')).not.toBeChecked();
+  });
+
+  it('saves a line the user ticks', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getPanel).mockResolvedValue({ views: [], docs: [plan] });
+    vi.mocked(api.tickPanelLine).mockResolvedValue({ ...plan, items: plan.items.map(item => ({ ...item, done: true })) });
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Panel/ }));
+    await user.click(screen.getByRole('tab', { name: /Docs/ }));
+    await user.click(await screen.findByRole('button', { name: /Launch list/ }));
+    await user.click(screen.getByLabelText('Check on a phone'));
+
+    expect(api.tickPanelLine).toHaveBeenCalledWith('d1', 1, true);
+    await vi.waitFor(() => expect(screen.getByLabelText('Check on a phone')).toBeChecked());
+  });
+
+  it('shows what the browser saw, with how the steps went', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getPanel).mockResolvedValue({ views: [look], docs: [] });
+    renderHome();
+
+    await user.click(await screen.findByRole('button', { name: /Panel/ }));
+
+    expect(await screen.findByAltText("What Luna's browser showed")).toHaveAttribute('src', expect.stringContaining('/media/chat/a.png'));
+    expect(screen.getByText(/1\. click Sign in: done/)).toBeInTheDocument();
+    expect(screen.getByText('/login')).toBeInTheDocument();
+  });
+
+  it('opens by itself when the browser shows something new while the agent works', async () => {
+    vi.mocked(api.getPanel).mockResolvedValueOnce({ views: [], docs: [] }).mockResolvedValue({ views: [look], docs: [] });
+    vi.mocked(api.getChat).mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderHome();
+
+    const panel = await screen.findByTestId('side-panel');
+    await send(user, 'Luna', 'try the login');
+
+    await vi.waitFor(() => expect(panel).toHaveClass('open'), { timeout: 6000 });
+    expect(screen.getByRole('tab', { name: /Browser/ })).toHaveAttribute('aria-selected', 'true');
+  }, 10000);
+
+  it('lets the user tell a working agent something without stopping it', async () => {
+    vi.mocked(api.getChat).mockReturnValue(new Promise(() => {}));  // the agent is still working
+    vi.mocked(api.tellAgent).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderHome();
+
+    await user.type(await screen.findByPlaceholderText('Message Luna...'), 'Clean it all up{Enter}');
+    const box = await screen.findByPlaceholderText('Tell Luna something mid-run...');
+    await user.type(box, 'Stop at the next green and open the pull request{Enter}');
+
+    expect(api.tellAgent).toHaveBeenCalledWith('1', 'Stop at the next green and open the pull request');
+    expect(api.getChat).toHaveBeenCalledTimes(1);  // said to the run under way, not sent as a new message
+    expect(box).toHaveValue('');
+    expect(within(screen.getByRole('list', { name: 'Waiting to be read' })).getByText(/Stop at the next green/)).toBeInTheDocument();
+  });
+});
+
+describe('secrets', () => {
+  it('have their own button, which opens the window without going through the workflow menu', async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByPlaceholderText('Message Luna...');
+
+    await user.click(screen.getByRole('button', { name: 'Secrets and servers' }));
+
+    expect(await screen.findByRole('dialog', { name: 'Secrets' })).toBeInTheDocument();
   });
 });

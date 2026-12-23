@@ -26,6 +26,9 @@ from app.api.models import router as models_router
 from app.api.notes import router as notes_router
 from app.api.permissions import router as permissions_router
 from app.api.runs import router as runs_router
+from app.api.panel import router as panel_router
+from app.api.secrets import router as secrets_router
+from app.api.mcp import router as mcp_router
 from app.api.settings import router as settings_router
 from app.api.tools import router as tools_router
 from app.api.workflows import router as workflows_router
@@ -34,11 +37,12 @@ from app.api.auto_resume import auto_resume_loop
 from app.runtime.currency import currency_refresh_loop
 from app.runtime.pricing import price_refresh_loop
 from app.persistence.database import SessionLocal, init_db
+from app.runtime.approvals import lapse_waiting
 from app.runtime.checkpoints import prune, recover_interrupted, resumable_boards
 from app.runtime.team import sweep, unfinished_copies
 from app.tools.file_tools import WORKSPACE
 from app.providers.registry import load_models
-from app.tools import browser_tools
+from app.tools import browser_tools, dev_server
 
 
 @asynccontextmanager
@@ -59,6 +63,7 @@ async def lifespan(app):
 
     with SessionLocal() as session:
         interrupted = recover_interrupted(session)
+        lapse_waiting(session)  # their runs were cut off with them, and ask again when they are carried on
         prune(session)
         carried = unfinished_copies(resumable_boards(session))  # parts a paused run can still carry on with keep their copies
 
@@ -67,6 +72,7 @@ async def lifespan(app):
 
     sweep(WORKSPACE / "agents", keep=carried)  # builders' copies that no run can use any more
 
+    asyncio.get_running_loop().run_in_executor(None, dev_server.sweep)  # servers an earlier process left running, which nothing would ever stop
     warm = asyncio.create_task(load_models())
     resumer = asyncio.create_task(auto_resume_loop())
     prices = asyncio.create_task(price_refresh_loop())
@@ -107,6 +113,9 @@ app.include_router(notes_router)
 app.include_router(jobs_router)
 app.include_router(permissions_router)
 app.include_router(runs_router)
+app.include_router(panel_router)
+app.include_router(secrets_router)
+app.include_router(mcp_router)
 app.include_router(settings_router)
 app.include_router(tools_router)
 app.include_router(workflows_router)

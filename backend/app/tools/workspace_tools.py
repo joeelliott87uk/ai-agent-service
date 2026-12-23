@@ -1,7 +1,9 @@
+import asyncio
 import os
 import re
 from pathlib import Path
 
+from app.runtime import vault
 from app.runtime.types import Tool
 from app.tools import dev_server, file_tools, github_publish, github_tools, repo_download, sandbox_tools
 from app.tools.file_tools import write_file_from
@@ -299,9 +301,63 @@ def search_files_tool(workspace):
     )
 
 
+UNLISTED = {"node_modules", ".git", "__pycache__", ".venv", "venv", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache"}  # folders of other people's files, never named as the agent's work
+MOST_LISTED = 20_000
+MOST_NAMED = 8
+
+
+def listing(workspace):
+    """Every file in the workspace with its size and when it last changed, to tell what a command made. None when there
+    are too many to look through quickly, and then nothing is named."""
+    found = {}
+    root = Path(workspace)
+
+    try:
+        for folder, folders, files in os.walk(root):
+            folders[:] = [name for name in folders if name not in UNLISTED]
+
+            for name in files:
+                path = Path(folder) / name
+
+                try:
+                    seen = path.lstat()
+                except OSError:
+                    continue
+
+                found[path.relative_to(root).as_posix()] = (seen.st_mtime_ns, seen.st_size)
+
+                if len(found) > MOST_LISTED:
+                    return None
+    except OSError:
+        return None
+
+    return found
+
+
+def named(paths):
+    paths = sorted(paths)
+
+    return ", ".join(paths[:MOST_NAMED]) + (f" and {len(paths) - MOST_NAMED} more" if len(paths) > MOST_NAMED else "")
+
+
+def files_touched(before, after):
+    """What a command left behind, in lines the agent and the user can both read: the files it made and the ones it changed."""
+    if before is None or after is None:
+        return ""
+
+    made = [path for path in after if path not in before]
+    changed = [path for path in after if path in before and after[path] != before[path]]
+    gone = [path for path in before if path not in after]
+
+    return "".join(f"\n{title}: {named(paths)}" for title, paths in (("Files made", made), ("Files changed", changed), ("Files removed", gone)) if paths)
+
+
 def run_command_tool(workspace, ask):
     async def run(command, network, timeout_seconds):
-        return await sandbox_tools.run_command(command, network, workspace=workspace, timeout=timeout_seconds or None, dev=True)
+        before = await asyncio.to_thread(listing, workspace)
+        result = await sandbox_tools.run_command(command, network, workspace=workspace, timeout=timeout_seconds or None, dev=True)
+
+        return f"{result}{files_touched(before, await asyncio.to_thread(listing, workspace))}"
 
     return Tool(
         name="run_command",
@@ -309,10 +365,14 @@ def run_command_tool(workspace, ask):
             "Run a shell command in a Linux sandbox with Python, Node and git. Your workspace is the working directory and it persists between commands, "
             "so you can clone a repo, install packages, build and run tests there. Nothing outside the workspace is touched. "
             "There is no internet unless network is true (needed for git clone, npm install, pip install). "
-            "Use a Python virtual environment (python3 -m venv .venv) for pip packages. Downloaded packages are cached, so reinstalling is quick. The shell is sh, not bash: use '. .venv/bin/activate' (not source) or call .venv/bin/python directly. Big installs and test runs need a larger timeout_seconds. "
-            "Every command runs in a fresh sandbox: only the files in your workspace carry over. /tmp is empty again each time and nothing keeps running in the background, so keep scripts in your workspace and use start_server for a server. "
+            "This project has its own Python environment, already active and kept between commands and between jobs: pip install just works and stays installed, and so does npm install -g. "
+            "Do not make a virtual environment in the workspace: it is slow there and leaves files in the project. A project's own node_modules go in the workspace as usual. "
+            "Downloaded packages are cached, so reinstalling is quick. The shell is sh, not bash. Big installs and test runs need a larger timeout_seconds. "
+            "Each command starts fresh apart from that environment and your workspace: /tmp is empty again each time and nothing keeps running in the background, so keep scripts in your workspace and use start_server for a server. "
+            "With network true a command also reaches the servers you started, by their names (a database called db is the host db). "
             f"A command can be at most {sandbox_tools.MAX_COMMAND_CHARS} characters. Create and change files with write_file and edit_file, not by pasting their contents into a command: it is shorter, it cannot hit that limit, and the user sees which file changed. "
             f"The command stops after timeout_seconds (0 for {sandbox_tools.DEV_DEFAULT_SECONDS}, at most {sandbox_tools.dev_max_seconds()})."
+            + vault.told() + sandbox_tools.git_told()
         ),
         parameters={
             "type": "object",
@@ -327,6 +387,82 @@ def run_command_tool(workspace, ask):
         function=run,
         timeout=sandbox_tools.PULL_TIMEOUT_SECONDS + sandbox_tools.dev_max_seconds() + 60,
         needs_approval=lambda arguments: ask or bool(arguments.get("network")),
+    )
+
+
+def use_python_tool(workspace):
+    async def run(version):
+        return await sandbox_tools.use_python(version, workspace)
+
+    return Tool(
+        name="use_python",
+        description=(
+            "Set the Python version this project's environment runs, when the project needs a different one from what `python --version` shows: "
+            "check what it asks for first (.python-version, requires-python in pyproject.toml, the version its CI uses, or a package that will not install). "
+            "The environment is rebuilt on that version and kept for later commands and jobs. It starts empty, so install the project's packages again afterwards. "
+            "Never change a project's dependencies to suit the sandbox, and never tell the user the environment is the wrong version: fix the environment with this."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"version": {"type": "string", "description": "The version, such as 3.12 or 3.12.4."}},
+            "required": ["version"],
+            "additionalProperties": False,
+        },
+        function=run,
+        permission="run_command",
+        timeout=sandbox_tools.PYTHON_SECONDS + 30,
+        needs_approval=lambda arguments: True,
+    )
+
+
+def server_command_tool(workspace):
+    async def run(command, timeout_seconds):
+        return await sandbox_tools.server_command(command, workspace, timeout_seconds)
+
+    return Tool(
+        name="server_command",
+        description=(
+            "Run a command on the user's own live server, over SSH, and get back what it printed. Use it to deploy, run database migrations, read logs, "
+            "check that the site is up, and put things right when a deploy goes wrong. It is a real server with real users and data: look before you change "
+            "anything, take a backup or a snapshot before a migration or a deploy, make one change at a time, check the site still answers after each, and keep "
+            "a way back. Several lines run as one script, and a failed line does not stop the rest unless you start with: set -e. "
+            "The user is asked before a command runs."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The shell command or short script to run on the server."},
+                "timeout_seconds": {"type": "integer", "description": f"How long it may take, up to {sandbox_tools.SERVER_SECONDS}. 0 for two minutes."},
+            },
+            "required": ["command", "timeout_seconds"],
+            "additionalProperties": False,
+        },
+        function=run,
+        permission="run_command",
+        timeout=sandbox_tools.SERVER_SECONDS + 60,
+        needs_approval=True,
+    )
+
+
+def docker_look_tool():
+    async def run(what):
+        return await sandbox_tools.docker_look(what)
+
+    return Tool(
+        name="docker_look",
+        description=(
+            "See what Docker on the user's own machine holds: its containers with their state, ports and size, its images, its volumes, how much disk it uses, or its version. "
+            "Your sandbox has no Docker inside it, so `docker` in run_command does not work: use this, and never ask the user for a screenshot of Docker Desktop. "
+            "It only lists. It cannot start, stop or remove anything."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"what": {"type": "string", "enum": list(sandbox_tools.DOCKER_LOOKS), "description": "What to list."}},
+            "required": ["what"],
+            "additionalProperties": False,
+        },
+        function=run,
+        permission="run_command",
     )
 
 
@@ -400,8 +536,11 @@ def with_workspace(tools, workspace, trusted):
     present = {tool.name for tool in tools}
     own = [
         read_file_tool(workspace), write_file_tool(workspace, ask), edit_file_tool(workspace, ask),
-        list_files_tool(workspace), search_files_tool(workspace), run_command_tool(workspace, ask),
-        pull_request_tool(workspace), download_repo_tool(workspace, ask), dev_server.start_server_tool(workspace), dev_server.server_logs_tool(workspace), dev_server.stop_server_tool(workspace), dev_server.screenshot_app_tool(workspace),
+        list_files_tool(workspace), search_files_tool(workspace), run_command_tool(workspace, ask), use_python_tool(workspace), docker_look_tool(),
+        pull_request_tool(workspace), download_repo_tool(workspace, ask), dev_server.start_server_tool(workspace), dev_server.server_logs_tool(workspace), dev_server.stop_server_tool(workspace), dev_server.screenshot_app_tool(workspace), dev_server.use_app_tool(workspace),
     ]
+
+    if sandbox_tools.has_server():  # only once the user has said which server is theirs and given a key for it
+        own.append(server_command_tool(workspace))
 
     return [tool for tool in tools if tool.name not in REPLACED] + [tool for tool in own if (tool.permission or tool.name) in present]

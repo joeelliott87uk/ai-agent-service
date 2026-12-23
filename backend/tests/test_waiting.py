@@ -160,3 +160,13 @@ def test_a_code_that_is_not_a_status_is_still_unknown():
         code = 7
 
     assert failures.classify_failure(Odd("something else")).kind == "unknown"
+
+
+def test_a_command_that_ran_is_not_shown_as_a_failure_whatever_its_exit_code():
+    run = Run()
+
+    for result in ("Exit code 0.\nfound", "Exit code 1.\n(no output)", "Stopped: the command ran for more than 60 seconds and was killed.", "Error: Docker is not installed or not running."):
+        run.record({"kind": "tool", "name": "run_command", "arguments": {"command": result[:12]}})
+        run.record({"kind": "result", "name": "run_command", "arguments": {"command": result[:12]}, "result": result})
+
+    assert [(event["status"], event["note"]) for event in run.events] == [("ok", None), ("exited", "exit 1"), ("failed", "stopped"), ("failed", None)]

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from app.providers import registry
 from app.runtime import checkpoints, pricing
+from app.runtime.approvals import asked_by
 from app.runtime.copies import LEFT_OUT, hashes, merge_into
 from app.runtime.pricing import Budget
 from app.runtime.snapshots import Snapshots
@@ -239,7 +240,7 @@ class Team:
         try:
             return await self.run_agent(
                 message, provider=provider, system=self.system(role, part), allowed_tools=tools, workspace=workspace, trusted=self.trusted,
-                approve=self.approve, progress=self.progress, stop=self.stop, max_steps=self.settings["helper_steps"], budget=child,
+                approve=asked_by(self.approve, f"The {role} of {part['name']}"), progress=self.progress, stop=self.stop, max_steps=self.settings["helper_steps"], budget=child,
                 extra_tools=[self.note_tool(f"{role} of {part['name']}", "read_file"), *(self.pictures.tools(workspace) if self.pictures else [])], **saving,
             )
         finally:

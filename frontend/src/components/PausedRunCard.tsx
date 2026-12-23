@@ -1,4 +1,5 @@
 import { Play, Trash2 } from 'lucide-react';
+import { money } from '../api';
 import type { PausedRun } from '../api';
 import Avatar from './Avatar';
 
@@ -29,6 +30,7 @@ export default function PausedRunCard({ agentName, headshot = '', run, onResume,
 
             <div className="approvalValue">{run.reason ?? 'The run stopped before it finished.'}</div>
             <div className="approvalNote">The task was: {shortened(run.goal)}</div>
+            {run.spent != null && <div className="approvalNote">Spent so far: {money(run.spent)}</div>}
             <div className="approvalNote">Everything done so far is saved. Resuming carries on from the last saved step.</div>
 
             <div className="approvalActions">

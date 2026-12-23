@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.persistence.models import Agent, RunMessage, RunRecord, now
+from app.persistence.models import Agent, JobCost, RunMessage, RunRecord, now
 from app.runtime import loop as agent_loop
 from app.runtime.loop import SCREENSHOT_TEXT, compact, env_int, forget_thinking, roll_over_due
 from app.runtime.types import ToolCall
@@ -264,6 +264,9 @@ def recover_interrupted(session):
         record.reason = SERVER_STOPPED_TEXT
         record.resume_after = now() if may_resume_alone(session.get(Agent, record.agent_id)) else None
         record.updated_at = now()
+
+    for line in session.scalars(select(JobCost).where(JobCost.status == "running")).all():
+        line.status = "interrupted"  # what it had spent by then is already on the line, saved as the run went
 
     session.commit()
 

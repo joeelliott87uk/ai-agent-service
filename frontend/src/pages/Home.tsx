@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, FileText, Folder, FolderPlus, GitBranch, ImagePlus, Paperclip, Plus, X } from 'lucide-react';
+import { ArrowUp, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
-import ActivityLine, { WorkList, WorkSummary } from '../components/ActivityLine';
+import ActivityLine, { WorkList, WorkSummary, plainTool } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
 import Avatar from '../components/Avatar';
 import ChatHistory from '../components/ChatHistory';
 import EstimatePill from '../components/EstimatePill';
+import SecretsModal from '../components/SecretsModal';
+import SidePanel, { type PanelTab } from '../components/SidePanel';
+import { announce, askToNotify, titleWhile } from '../notify';
 import ImageViewer from '../components/ImageViewer';
 import MessageActions from '../components/MessageActions';
 import Markdown from '../components/Markdown';
@@ -17,16 +20,19 @@ import RunsModal from '../components/RunsModal';
 import SwarmSettingsModal from '../components/SwarmSettingsModal';
 import FolderModal from '../components/FolderModal';
 import TeamBoard from '../components/TeamBoard';
+import HelperBoard from '../components/HelperBoard';
 import WorkflowsModal from '../components/WorkflowsModal';
 import ReasoningPicker from '../components/ReasoningPicker';
 import {
     deleteConversation,
+    deletePanelDoc,
     decideApproval,
     getActivity,
     getAgents,
     getApprovals,
     getChat,
     getJob,
+    getPanel,
     getPausedRuns,
     getConversation,
     getConversations,
@@ -46,6 +52,8 @@ import {
     setAgentReasoning,
     setMessageFeedback,
     stopRun,
+    tellAgent,
+    tickPanelLine,
     type Activity,
     type Agent,
     type Approval,
@@ -53,8 +61,14 @@ import {
     type Estimate,
     type FolderList,
     type Model,
+    type Panel,
+    type PanelDoc,
     type PausedRun,
     type TeamPart,
+    type Helper,
+    type DocDraft,
+    savePanelDoc,
+    sharePanelDoc,
     type WorkLog,
     type Workflow,
     type WorkflowState,
@@ -64,6 +78,7 @@ import { ACCEPTED, MAX_DOCUMENTS, MAX_IMAGES, fileProblem, readImage, withoutDoc
 const APPROVAL_CHECK_MS = 800;
 const JOB_WATCH_MS = 5000;
 const LIMITS = [50, 200, 500, 2000];  // change limits offered for one job
+const SECRETS = '__secrets';  // the entry in the workflow menu that opens the user's secrets
 const SWARM = '__swarm';  // the entry in the workflow menu that opens the limits on helpers and teams
 const MANAGE = '__manage';  // the entry in the workflow menu that opens the editor
 
@@ -77,6 +92,7 @@ type ChatMessage = {
     log?: WorkLog | null;
     workflow?: WorkflowState | null;
     team?: TeamPart[];
+    helpers?: Helper[];
     id?: number;
     created_at?: string | null;
     feedback?: 'up' | 'down' | null;
@@ -102,6 +118,7 @@ export default function Home() {
     const [viewing, setViewing] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [approvals, setApprovals] = useState<Approval[]>([]);
+    const announced = useRef(new Set<string>());  // cards the user has already been told about
     const [paused, setPaused] = useState<PausedRun[]>([]);
     const [activity, setActivity] = useState<Activity | null>(null);
     const [watch, setWatch] = useState(0);
@@ -112,9 +129,15 @@ export default function Home() {
     const [, setCurrencyCode] = useState('USD');
     const [workflows, setWorkflows] = useState<Workflow[]>([]);
     const [workflowId, setWorkflowId] = useState('');
+    const [budget, setBudget] = useState('');  // this job's own budget in dollars, or '' for the one in the settings
     const [limit, setLimit] = useState('');  // this job's own change limit, or '' for the workflow's
     const [showWorkflows, setShowWorkflows] = useState(false);
     const [showSwarm, setShowSwarm] = useState(false);
+    const [showSecrets, setShowSecrets] = useState(false);
+    const [panel, setPanel] = useState<Panel | null>(null);  // what the panel beside the chat shows for this agent
+    const [panelOpen, setPanelOpen] = useState(false);
+    const [panelTab, setPanelTab] = useState<PanelTab>('browser');
+    const panelSeen = useRef('');  // what the panel held when it was last looked at, so something new can open it
     const [showAdd, setShowAdd] = useState(false);  // the menu behind the plus button
     const [showFolders, setShowFolders] = useState(false);
     const [folders, setFolders] = useState<FolderList>({ folders: [], max_folders: 1 });
@@ -266,6 +289,117 @@ export default function Home() {
         box.style.height = 'auto';
         box.style.height = `${box.scrollHeight}px`;
     }, [input]);
+
+    // The panel is kept up to date while the agent works and while it is open. When the agent's browser shows something
+    // new, or the agent writes or changes a document, the panel opens on it by itself
+    useEffect(() => {
+        if (!agent) {
+            setPanel(null);
+            return;
+        }
+
+        const agentId = agent.id;
+        let stopped = false;
+        let first = panelSeen.current.split('|')[0] !== agentId;
+
+        async function refresh() {
+            try {
+                const found = await getPanel(agentId);
+                if (stopped) return;
+
+                const looks = found.views.length ? String(found.views[found.views.length - 1].at) : '';
+                const written = found.docs.map(doc => doc.id + doc.updated_at).join(',');
+                const [, lastLooks, lastWritten] = panelSeen.current.split('|');
+
+                if (!first && looks !== lastLooks && looks) {
+                    setPanelTab('browser');
+                    setPanelOpen(true);
+                } else if (!first && written !== lastWritten && written && loading) {
+                    setPanelTab('docs');
+                    setPanelOpen(true);
+                }
+
+                first = false;
+                panelSeen.current = [agentId, looks, written].join('|');
+                setPanel(found);
+            } catch {
+                // Try again on the next tick
+            }
+        }
+
+        refresh();
+
+        if (!loading && !panelOpen) return () => { stopped = true; };
+
+        const timer = window.setInterval(refresh, 2000);
+
+        return () => {
+            stopped = true;
+            window.clearInterval(timer);
+        };
+    }, [agent, loading, panelOpen]);
+
+    const [queued, setQueued] = useState<string[]>([]);  // said to the working agent and not yet read by it
+    const [tellError, setTellError] = useState('');
+    const read = (activity?.events ?? []).filter(event => event.kind === 'told').map(event => event.text);
+    const unread = queued.filter(text => !read.some(seen => text.startsWith(seen.replace(/…$/, ''))));
+
+    useEffect(() => {
+        if (!loading) { setQueued([]); setTellError(''); }
+    }, [loading]);
+
+    // On a wide screen the open panel takes its own space and the chat moves over, so both can be read at once
+    useEffect(() => {
+        document.body.classList.toggle('panelOpen', panelOpen);
+
+        return () => document.body.classList.remove('panelOpen');
+    }, [panelOpen]);
+
+    async function tickLine(doc: PanelDoc, index: number, done: boolean) {
+        try {
+            const saved = await tickPanelLine(doc.id, index, done);
+            setPanel(prev => prev && { ...prev, docs: prev.docs.map(item => (item.id === saved.id ? saved : item)) });
+        } catch (error) {
+            setLoadError(error instanceof Error ? error.message : 'Could not save that tick');
+        }
+    }
+
+    // What the user typed into a document, or a new one of theirs. The error goes back to the editor, which keeps the text
+    async function saveDoc(doc: PanelDoc | null, draft: DocDraft) {
+        const saved = await savePanelDoc(agent!.id, doc?.id ?? null, draft);
+        setPanel(prev => prev && { ...prev, docs: doc ? prev.docs.map(item => (item.id === saved.id ? saved : item)) : [...prev.docs, saved] });
+
+        return saved;
+    }
+
+    async function shareDoc(doc: PanelDoc, shared: boolean) {
+        setPanel(prev => prev && { ...prev, docs: prev.docs.map(item => (item.id === doc.id ? { ...item, shared } : item)) });
+
+        try {
+            await sharePanelDoc(doc.id, shared);
+        } catch {
+            setPanel(prev => prev && { ...prev, docs: prev.docs.map(item => (item.id === doc.id ? { ...item, shared: !shared } : item)) });
+        }
+    }
+
+    async function removeDoc(doc: PanelDoc) {
+        try {
+            await deletePanelDoc(doc.id);
+            setPanel(prev => prev && { ...prev, docs: prev.docs.filter(item => item.id !== doc.id) });
+        } catch (error) {
+            setLoadError(error instanceof Error ? error.message : 'Could not delete the document');
+        }
+    }
+
+    // A card that arrives while the user is looking elsewhere is announced, and the tab's title says one is waiting
+    useEffect(() => {
+        const fresh = approvals.filter(item => !announced.current.has(item.id));
+
+        fresh.forEach(item => announced.current.add(item.id));
+        if (fresh.length > 0 && agent) announce(`${fresh[0].worker || agent.name} needs your approval`, `To ${plainTool(fresh[0].tool)}. The job waits until you answer.`);
+
+        return titleWhile(approvals.length > 0 ? `(${approvals.length}) Approval needed` : null);
+    }, [approvals, agent]);
 
     // While a reply is on its way, check what the agent is doing and whether it is waiting for a yes or no
     useEffect(() => {
@@ -454,7 +588,29 @@ export default function Home() {
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
+
+        if (loading) {
+            await tell(input.trim());
+            return;
+        }
+
         await send(input.trim(), attached);
+    }
+
+    // While the agent works, what is typed is said to it there and then: it reads it at its next step and is not stopped
+    async function tell(text: string) {
+        if (!text || !agent) return;
+
+        setInput('');
+        setQueued(before => [...before, text]);
+
+        try {
+            await tellAgent(agent.id, text);
+        } catch (error) {
+            setQueued(before => before.filter(item => item !== text));
+            setInput(text);
+            setTellError(error instanceof Error ? error.message : 'Could not reach the agent');
+        }
     }
 
     async function send(text: string, sent: Attached[], fromBox = true) {
@@ -463,6 +619,7 @@ export default function Home() {
         const agentId = agent.id;
 
         userScrolledUp.current = false;
+        askToNotify();  // so a card that needs an answer can reach the user while they are away from the page
         const pictures = sent.filter(a => !a.name);
         const documents = sent.filter(a => a.name).map(a => ({ name: a.name ?? '', data: a.data }));
 
@@ -477,8 +634,9 @@ export default function Home() {
         try {
             const chosen = workflows.some(w => w.id === workflowId) ? workflowId : null;
             const images = pictures.map(a => a.data);
-            const reply = documents.length
-                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents)
+            const cap = Number(budget) > 0 ? Number(budget) : null;
+            const reply = documents.length || cap !== null
+                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap)
                 : chosen && limit !== ''
                     ? await getChat(text, agentId, conversationId, images, chosen, Number(limit))
                     : chosen
@@ -486,7 +644,7 @@ export default function Home() {
                         : await getChat(text, agentId, conversationId, images);
             if (activeId.current === agentId) {
                 setConversationId(reply.conversationId);
-                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, workflow: reply.workflow, team: reply.team, created_at: new Date().toISOString() }]);
+                setMessages(prev => [...prev, { role: 'assistant', text: reply.text, image: reply.image, log: reply.log, workflow: reply.workflow, team: reply.team, helpers: reply.helpers, created_at: new Date().toISOString() }]);
                 refreshChats(agentId);
                 syncSaved(reply.conversationId, agentId);
             }
@@ -611,6 +769,12 @@ export default function Home() {
                         <span className="pickerName">Runs</span>
                     </button>
                 )}
+                {agent && (
+                    <button type="button" className="pickerButton" aria-pressed={panelOpen} title="What the agent's browser saw, and the documents and checklists it wrote" onClick={() => setPanelOpen(open => !open)}>
+                        <PanelRight size={16} />
+                        <span className="pickerName">Panel</span>
+                    </button>
+                )}
                 {loadError && <span className="chatError">{loadError}</span>}
             </div>
 
@@ -647,6 +811,7 @@ export default function Home() {
                             {m.role === 'assistant' && m.log && <WorkSummary log={m.log} />}
                             {m.role === 'assistant' && m.workflow && <PhaseTracker state={m.workflow} />}
                             {m.role === 'assistant' && m.team && <TeamBoard parts={m.team} />}
+                            {m.role === 'assistant' && m.helpers && <HelperBoard helpers={m.helpers} />}
                             {m.role === 'user' && filesOf(m).length > 0 && (
                                 <div className="chatFiles">
                                     {filesOf(m).map((name, n) => <span key={n} className="fileChip"><FileText size={14} />{name}</span>)}
@@ -677,10 +842,16 @@ export default function Home() {
                 ))}
 
                 {loading && agent && <div className="workFeed"><WorkList events={activity?.events} /></div>}
+                {loading && agent && unread.length > 0 && (
+                    <ul className="toldWaiting" aria-label="Waiting to be read">
+                        {unread.map((text, i) => <li key={i}><span className="workWorker">You: </span>{text} <em>· {agent.name} reads this at the next step</em></li>)}
+                    </ul>
+                )}
+                {tellError && <div className="chatError" role="alert">{tellError}</div>}
 
-                {agent && approvals.map(approval => (
+                {agent && approvals.slice(0, 1).map(approval => (
                     <div key={approval.id} className="chatRow assistant">
-                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} />
+                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} waiting={approvals.length} />
                     </div>
                 ))}
 
@@ -704,10 +875,11 @@ export default function Home() {
                 <div ref={endRef} />
             </div>
 
-            {loading && (activity?.workflow || (activity?.team && activity.team.length > 0)) && (
+            {loading && (activity?.workflow || (activity?.team && activity.team.length > 0) || (activity?.helpers && activity.helpers.length > 0)) && (
                 <div className="runStatus" data-testid="runStatus">
                     {activity.workflow && <PhaseTracker state={activity.workflow} pinned />}
                     {activity.team && <TeamBoard parts={activity.team} pinned />}
+                    {activity.helpers && <HelperBoard helpers={activity.helpers} pinned />}
                 </div>
             )}
 
@@ -781,13 +953,14 @@ export default function Home() {
                     onChange={e => setInput(e.target.value)}
                     onKeyDown={handleKeyDown}
                     onPaste={handlePaste}
-                    placeholder={agent ? `Message ${agent.name}...` : 'Loading agents...'}
+                    placeholder={agent ? (loading ? `Tell ${agent.name} something mid-run...` : `Message ${agent.name}...`) : 'Loading agents...'}
                 />
                 <button
                     type="submit"
                     className="sendButton"
-                    aria-label="Send"
-                    disabled={loading || !agent || (!input.trim() && attached.length === 0)}
+                    aria-label={loading ? 'Tell the agent now' : 'Send'}
+                    title={loading ? 'Read at the next step. The work is not stopped.' : undefined}
+                    disabled={!agent || (loading ? !input.trim() : !input.trim() && attached.length === 0)}
                 >
                     <ArrowUp size={18} />
                 </button>
@@ -810,14 +983,18 @@ export default function Home() {
                             title="The structure the next job follows"
                             value={workflows.some(w => w.id === workflowId) ? workflowId : ''}
                             disabled={loading}
-                            onChange={e => (e.target.value === MANAGE ? setShowWorkflows(true) : e.target.value === SWARM ? setShowSwarm(true) : setWorkflowId(e.target.value))}
+                            onChange={e => (e.target.value === MANAGE ? setShowWorkflows(true) : e.target.value === SWARM ? setShowSwarm(true) : e.target.value === SECRETS ? setShowSecrets(true) : setWorkflowId(e.target.value))}
                         >
                             <option value="">No workflow</option>
                             {workflows.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
                             <option value={MANAGE}>Manage workflows…</option>
                             <option value={SWARM}>Helpers and teams…</option>
+                            <option value={SECRETS}>Secrets…</option>
                         </select>
                     )}
+                    <button type="button" className="modelPicker" aria-label="Secrets and servers" title="Keys, your server and tool servers. Open at any time, even mid-run." onClick={() => setShowSecrets(true)}>
+                        <KeyRound size={14} /> Secrets
+                    </button>
                     {agent && picked && (
                         <select
                             className="modelPicker"
@@ -839,6 +1016,19 @@ export default function Home() {
                         </button>
                     )}
                     <span className="headerSpacer" />
+                    {agent?.autonomous && !loading && (
+                        <input
+                            className="budgetInput"
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            aria-label="Budget for this job in US dollars"
+                            title="The most this job may spend, in US dollars. It stops there until you resume it. Leave empty for the budget in the settings"
+                            placeholder={`Budget $${estimate?.cap ?? ''}`}
+                            value={budget}
+                            onChange={e => setBudget(e.target.value)}
+                        />
+                    )}
                     {agent && estimate && !loading && <EstimatePill estimate={estimate} autonomous={Boolean(agent.autonomous)} />}
                 </div>
             </form>
@@ -852,6 +1042,21 @@ export default function Home() {
 
             {viewing && <ImageViewer src={viewing} onClose={() => setViewing(null)} />}
             {showSwarm && <SwarmSettingsModal onClose={() => setShowSwarm(false)} />}
+            {showSecrets && <SecretsModal onClose={() => setShowSecrets(false)} />}
+            {agent && (
+                <SidePanel
+                    open={panelOpen}
+                    agentName={agent.name}
+                    panel={panel}
+                    tab={panelTab}
+                    onTab={setPanelTab}
+                    onClose={() => setPanelOpen(false)}
+                    onTick={tickLine}
+                    onDelete={removeDoc}
+                    onSave={saveDoc}
+                    onShare={shareDoc}
+                />
+            )}
             {showFolders && agent && (
                 <FolderModal agentId={agent.id} agentName={agent.name} folders={folders} onChange={setFolders} onClose={() => setShowFolders(false)} />
             )}
