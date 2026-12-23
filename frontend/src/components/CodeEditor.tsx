@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react';
+import type { CodeSettings } from '../api';
+import { EDITOR_ACTION } from './editorActions';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
 import cssWorker from 'monaco-editor/language/css/css.worker?worker';
@@ -38,38 +40,60 @@ type CodeEditorProps = {
     projectId: string;
     file: EditorFile;  // the one being shown
     open: string[];  // every file that has a tab. What was typed in a file is kept for as long as it has one
+    settings: CodeSettings;
     onChange: (path: string, content: string) => void;
     onSave: () => void;
     onQuickOpen: () => void;
+    onCommands: () => void;
 };
+
+function look(settings: CodeSettings): monaco.editor.IEditorOptions {
+    return { fontSize: settings.font_size, wordWrap: settings.word_wrap ? 'on' : 'off', minimap: { enabled: settings.minimap } };
+}
 
 function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, onChange, onSave, onQuickOpen }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, onChange, onSave, onQuickOpen, onCommands }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
-    const calls = useRef({ onChange, onSave, onQuickOpen });
+    const calls = useRef({ onChange, onSave, onQuickOpen, onCommands });
 
-    calls.current = { onChange, onSave, onQuickOpen };
+    calls.current = { onChange, onSave, onQuickOpen, onCommands };
 
     useEffect(() => {
         const made = monaco.editor.create(host.current!, {
-            model: null, theme: 'vs', automaticLayout: true, fontSize: 13, scrollBeyondLastLine: false,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', renderWhitespace: 'selection', tabSize: 4,
+            model: null, theme: settings.theme, automaticLayout: true, scrollBeyondLastLine: false,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', renderWhitespace: 'selection', ...look(settings),
         });
 
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => calls.current.onSave());
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => calls.current.onQuickOpen());
+        made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, () => calls.current.onCommands());
         editor.current = made;
 
+        const act = (event: Event) => {
+            made.focus();
+            made.trigger('page', (event as CustomEvent<string>).detail, null);
+        };
+
+        window.addEventListener(EDITOR_ACTION, act);
+
         return () => {
+            window.removeEventListener(EDITOR_ACTION, act);
             made.dispose();
             monaco.editor.getModels().filter(model => model.uri.scheme === 'project').forEach(model => model.dispose());
         };
     }, []);
+
+    // The owner's settings, as soon as they change
+    useEffect(() => {
+        monaco.editor.setTheme(settings.theme);
+        editor.current?.updateOptions(look(settings));
+        monaco.editor.getModels().filter(model => model.uri.scheme === 'project').forEach(model => model.updateOptions({ tabSize: settings.tab_size }));
+    }, [settings.theme, settings.font_size, settings.tab_size, settings.word_wrap, settings.minimap]);
 
     // Show the file. Its text, its undo history and where the cursor was are all kept while its tab is open
     useEffect(() => {
@@ -78,6 +102,7 @@ export default function CodeEditor({ projectId, file, open, onChange, onSave, on
 
         if (model === null) {
             model = monaco.editor.createModel(file.content, undefined, uri);
+            model.updateOptions({ tabSize: settings.tab_size });
             model.onDidChangeContent(() => calls.current.onChange(file.path, model!.getValue()));
         } else if (revisions.current.get(file.path) !== file.revision) {
             model.setValue(file.content);  // read from disk again, so what is on disk replaces what was typed

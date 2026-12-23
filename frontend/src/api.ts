@@ -225,6 +225,54 @@ export async function findProjectFiles(id: string, query: string): Promise<{ fil
   return response.json();
 }
 
+async function projectPost<T>(id: string, what: string, body: object, fallback: string): Promise<T> {
+  const response = await fetch(`/api/projects/${id}/${what}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await readError(response, fallback);
+  return response.json();
+}
+
+export function makeProjectFolder(id: string, path: string) {
+  return projectPost<{ path: string; name: string }>(id, 'folder', { path }, 'Could not make that folder');
+}
+
+// Renames or moves something inside the project. Locks move with it, so the project comes back as it now stands
+export function moveInProject(id: string, source: string, target: string) {
+  return projectPost<{ from: string; to: string; kind: 'folder' | 'file'; project: Project }>(id, 'move', { source, target }, 'Could not move that');
+}
+
+// What is deleted is kept for a week. The id that comes back puts it where it was
+export function deleteFromProject(id: string, path: string) {
+  return projectPost<{ id: string; path: string }>(id, 'delete', { path }, 'Could not delete that');
+}
+
+export function restoreToProject(id: string, deleted: string) {
+  return projectPost<{ path: string; kind: 'folder' | 'file' }>(id, 'restore', { id: deleted }, 'Could not put that back');
+}
+
+// How the owner likes the editor. The same in every window
+export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean };
+export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false };
+
+export async function getCodeSettings(): Promise<CodeSettings> {
+  const response = await fetch('/api/settings/code');
+  if (!response.ok) throw new Error('Could not load the editor settings');
+  return response.json();
+}
+
+export async function saveCodeSettings(settings: CodeSettings): Promise<CodeSettings> {
+  const response = await fetch('/api/settings/code', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save the editor settings');
+  return response.json();
+}
+
 // The whole list of what is locked, replacing the one before
 export async function setProjectLocks(id: string, paths: string[]): Promise<Project> {
   const response = await fetch(`/api/projects/${id}/locks`, {

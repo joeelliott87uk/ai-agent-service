@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 from app.auth.deps import current_user
 from app.auth.owners import agent_for
 from app.persistence.database import get_session
-from app.runtime import folders, projects
+from typing import Literal
+
+from app.runtime import code_settings, folders, projects
 
 router = APIRouter()
 
@@ -33,6 +35,36 @@ class SaveRequest(BaseModel):
     version: str | None = None  # what the file looked like when it was opened. None saves over whatever is there
     bom: bool = False
     create: bool = False  # a new file, which must not be there yet
+
+
+class PathRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)
+
+
+class MoveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=1000)
+    target: str = Field(min_length=1, max_length=1000)
+
+
+class RestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=32, max_length=32)
+
+
+class CodeSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    theme: Literal[code_settings.THEMES] = code_settings.DEFAULTS["theme"]
+    font_size: int = Field(default=code_settings.DEFAULTS["font_size"], ge=8, le=40)
+    tab_size: int = Field(default=code_settings.DEFAULTS["tab_size"], ge=1, le=8)
+    word_wrap: bool = code_settings.DEFAULTS["word_wrap"]
+    minimap: bool = code_settings.DEFAULTS["minimap"]
+    autosave: bool = code_settings.DEFAULTS["autosave"]  # save a file a moment after typing in it stops
 
 
 class LockRequest(BaseModel):
@@ -152,6 +184,58 @@ def save_project_file(project_id: uuid.UUID, body: SaveRequest, session: Session
         raise HTTPException(status_code=409, detail=str(error))
     except folders.Refused as error:
         raise refused(error)
+
+
+@router.post("/projects/{project_id}/folder", status_code=201)
+def make_project_folder(project_id: uuid.UUID, body: PathRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.make_folder(project, body.path)
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.post("/projects/{project_id}/move")
+def move_in_project(project_id: uuid.UUID, body: MoveRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Renames or moves a file or folder inside the project, for its owner. Its locks move with it."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return {**projects.move(session, project, body.source, body.target), "project": projects.shown(session, project)}
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.post("/projects/{project_id}/delete")
+def delete_from_project(project_id: uuid.UUID, body: PathRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Deletes a file or folder for the owner. It is kept for a week and can be put back with the id this answers."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.delete(project, body.path)
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.post("/projects/{project_id}/restore")
+def restore_to_project(project_id: uuid.UUID, body: RestoreRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+
+    try:
+        return projects.restore(project, body.id)
+    except folders.Refused as error:
+        raise refused(error)
+
+
+@router.get("/settings/code")
+def get_code_settings(session: Session = Depends(get_session), user=Depends(current_user)):
+    return code_settings.load(session, owner_of(user))
+
+
+@router.put("/settings/code")
+def set_code_settings(body: CodeSettings, session: Session = Depends(get_session), user=Depends(current_user)):
+    return code_settings.save(session, owner_of(user), body.model_dump())
 
 
 @router.get("/projects/{project_id}/find")

@@ -3,7 +3,11 @@ agent is, and any number of the owner's agents can be let into it. An agent that
 trusted-folder rules as before (see folders.py): it reaches nothing outside the folder and can never delete the folder.
 
 A project also holds the owner's locks: the files and folders in it that no agent may change (see locks.py)."""
+import json
 import os
+import shutil
+import time
+import uuid
 from pathlib import Path
 
 from sqlalchemy import select
@@ -11,6 +15,7 @@ from sqlalchemy import select
 from app.persistence.models import Project, TrustedFolder, now
 from app.runtime import folders, locks
 from app.runtime.folders import Refused
+from app.tools import file_tools
 
 NAME_CHARS = 80
 MOST_LOCKS = 500
@@ -20,6 +25,9 @@ MOST_FOUND = 50  # the most files a search by name gives back
 MOST_SEARCHED = 50_000  # the most files a search by name looks at, so a huge folder cannot hold the page up
 BOM = b"\xef\xbb\xbf"
 NOT_SEARCHED = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".cache", ".pytest_cache"}  # folders of other people's files or built ones
+
+
+BIN_DAYS = 7  # how long something the owner deleted can still be put back
 
 
 class Changed(Exception):
@@ -274,8 +282,7 @@ def write_file(project, path, content, version=None, bom=False, create=False):
         if target.exists():
             raise Refused(f"{path} is already in the project.")
 
-        if any(part in ("", ".", "..") or part != part.strip() for part in Path(str(path).replace("\\", "/")).parts):
-            raise Refused("Give a plain path, such as src/notes.md.")
+        plain(path)
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +299,154 @@ def write_file(project, path, content, version=None, bom=False, create=False):
         raise Refused(f"{target.name} could not be saved: {error.strerror or error}.")
 
     return {"path": target.relative_to(root).as_posix(), "name": target.name, "version": version_of(target), "locked_by": locks.covering(root, target)}
+
+
+def plain(path):
+    """Refuses a path for something new whose parts are empty, dots, or have a space at either end."""
+    if any(part in ("", ".", "..") or part != part.strip() for part in str(path).replace("\\", "/").strip("/").split("/")):
+        raise Refused("Give a plain path, such as src/notes.md.")
+
+
+def spot(project, path):
+    """Where a path in a project is, as it was written, once it is known to lead nowhere outside the folder. Unlike
+    place it does not follow a link at the end, so moving or deleting a link acts on the link and not on what it points at."""
+    root, real = place(project, path)
+    parts = [part for part in str(path).replace("\\", "/").strip().strip("/").split("/") if part not in ("", ".")]
+
+    if ".." in parts:
+        return root, real  # nothing to tell apart: the resolved place is the only safe reading
+
+    here = root.joinpath(*parts)
+
+    if not here.parent.resolve().is_relative_to(root):
+        raise Refused("That is not inside the project.")
+
+    return root, here
+
+
+def make_folder(project, path):
+    root, target = spot(project, path)
+    plain(path)
+
+    if target.exists():
+        raise Refused(f"{path} is already in the project.")
+
+    try:
+        target.mkdir(parents=True)
+    except OSError:
+        raise Refused("That folder cannot be made.")
+
+    return {"path": target.relative_to(root).as_posix(), "name": target.name}
+
+
+def move(session, project, source, target):
+    """Renames or moves a file or folder inside the project. Nothing is ever moved onto something that is already
+    there. A lock on what is moved, or on anything inside it, moves with it, so it is still locked where it lands."""
+    root, was = spot(project, source)
+    _, will = spot(project, target)
+    plain(target)
+
+    if not was.exists() and not was.is_symlink():
+        raise Refused(f"{source} is not in the project.")
+
+    same = will.exists() and os.path.samefile(was, will)  # the same thing under a name that differs only in capitals
+
+    if will.exists() and not same:
+        raise Refused(f"{target} is already in the project.")
+
+    if was.is_dir() and not was.is_symlink() and will.resolve().is_relative_to(was.resolve()) and not same:
+        raise Refused("A folder cannot be moved into itself.")
+
+    old, new = was.relative_to(root).as_posix(), will.relative_to(root).as_posix()
+
+    try:
+        will.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(was, will)
+    except OSError as error:
+        raise Refused(f"That could not be moved: {error.strerror or error}.")
+
+    held = project.locked or []
+    moved = [new + lock[len(old):] if locks.under(lock, old) else lock for lock in held]
+
+    if moved != held:
+        project.locked = list(locks.tidy(moved))
+        session.commit()
+        locks.put(project.path, project.locked)
+
+    return {"from": old, "to": new, "kind": "folder" if will.is_dir() else "file"}
+
+
+def bin_of(project):
+    """Where what the owner deletes from a project is kept until it is put back or its time is up. It is in the app's own
+    storage, never in the project, so nothing of ours is left among the owner's files."""
+    return file_tools.WORKSPACE / "agents" / ".deleted" / folders.key(project.path)  # beside the snapshots, which are kept the same way
+
+
+def empty_old(project, now=None):
+    """Removes for good what was deleted more than BIN_DAYS ago."""
+    home = bin_of(project)
+
+    if not home.is_dir():
+        return
+
+    for item in home.iterdir():
+        try:
+            if (now or time.time()) - item.stat().st_mtime > BIN_DAYS * 86400:
+                shutil.rmtree(item, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def delete(project, path):
+    """Deletes a file or folder for the owner, in a way that can be undone: it is moved out of the project and kept for
+    BIN_DAYS. Returns the id to put it back with."""
+    root, target = spot(project, path)
+
+    if not target.exists() and not target.is_symlink():
+        raise Refused(f"{path} is not in the project.")
+
+    empty_old(project)
+    kept = uuid.uuid4().hex
+    home = bin_of(project) / kept
+    relative = target.relative_to(root).as_posix()
+
+    try:
+        home.mkdir(parents=True)
+        (home / "where.json").write_text(json.dumps({"path": relative}), encoding="utf-8")
+        shutil.move(str(target), str(home / "it"))
+    except OSError as error:
+        shutil.rmtree(home, ignore_errors=True)
+        raise Refused(f"That could not be deleted: {error.strerror or error}.")
+
+    return {"id": kept, "path": relative}
+
+
+def restore(project, kept):
+    """Puts back something that was deleted, where it was. Never over something that has since been put there."""
+    if not (isinstance(kept, str) and len(kept) == 32 and all(letter in "0123456789abcdef" for letter in kept)):
+        raise Refused("That cannot be put back.")
+
+    home = bin_of(project) / kept
+
+    try:
+        relative = json.loads((home / "where.json").read_text(encoding="utf-8"))["path"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused("That can no longer be put back.")
+
+    root, target = spot(project, relative)
+
+    if target.exists() or target.is_symlink():
+        raise Refused(f"{relative} is in the project again, so the deleted one was not put back over it.")
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(home / "it"), str(target))
+    except OSError as error:
+        raise Refused(f"That could not be put back: {error.strerror or error}.")
+
+    shutil.rmtree(home, ignore_errors=True)
+
+    return {"path": relative, "kind": "folder" if target.is_dir() else "file"}
 
 
 def score(query, path):

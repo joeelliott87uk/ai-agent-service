@@ -11,12 +11,21 @@ vi.mock('../api', async importOriginal => ({
   getProjectFile: vi.fn(),
   saveProjectFile: vi.fn(),
   findProjectFiles: vi.fn(),
+  makeProjectFolder: vi.fn(),
+  moveInProject: vi.fn(),
+  deleteFromProject: vi.fn(),
+  restoreToProject: vi.fn(),
+  getCodeSettings: vi.fn(),
+  saveCodeSettings: vi.fn(),
 }));
 
 // The real editor needs a real browser. This stands in for it: a box to type in, with the same things said to the page
 vi.mock('./CodeEditor', () => ({
-  default: ({ file, open, onChange }: { file: { path: string; content: string; revision: number }; open: string[]; onChange: (path: string, content: string) => void }) => (
-    <textarea aria-label="Editor text" data-open={open.join(',')} data-revision={file.revision} value={file.content} onChange={e => onChange(file.path, e.target.value)} />
+  default: ({ file, open, settings, onChange }: { file: { path: string; content: string; revision: number }; open: string[]; settings: { theme: string; font_size: number }; onChange: (path: string, content: string) => void }) => (
+    <textarea
+      aria-label="Editor text" data-path={file.path} data-open={open.join(',')} data-revision={file.revision} data-theme={settings.theme} data-size={settings.font_size}
+      value={file.content} onChange={e => onChange(file.path, e.target.value)}
+    />
   ),
 }));
 
@@ -47,6 +56,12 @@ beforeEach(() => {
   vi.mocked(api.getProjectFile).mockReset().mockImplementation(async (_id, path) => contents[path]);
   vi.mocked(api.saveProjectFile).mockReset().mockImplementation(async (_id, sent) => ({ path: sent.path, name: sent.path.split('/').pop()!, version: 'v2', locked_by: null }));
   vi.mocked(api.findProjectFiles).mockReset().mockResolvedValue({ files: ['src/train.py', 'README.md'], more: false });
+  vi.mocked(api.makeProjectFolder).mockReset();
+  vi.mocked(api.moveInProject).mockReset();
+  vi.mocked(api.deleteFromProject).mockReset();
+  vi.mocked(api.restoreToProject).mockReset();
+  vi.mocked(api.getCodeSettings).mockReset().mockResolvedValue({ ...api.CODE_DEFAULTS });
+  vi.mocked(api.saveCodeSettings).mockReset().mockImplementation(async sent => sent);
 });
 
 async function openFromTree(user: ReturnType<typeof userEvent.setup>, ...names: string[]) {
@@ -261,5 +276,181 @@ describe('ProjectFiles', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('weights.bin is not a text file');
     expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+  it('makes a new folder beside what was clicked on, from the menu on a row', async () => {
+    vi.mocked(api.makeProjectFolder).mockResolvedValue({ path: 'src/utils', name: 'utils' });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('button', { name: 'More for src' }));
+    await user.click(screen.getByRole('menuitem', { name: 'New folder here' }));
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Path of the new folder')).toHaveValue('src/');
+
+    await user.type(screen.getByLabelText('Path of the new folder'), 'utils{Enter}');
+
+    expect(api.makeProjectFolder).toHaveBeenCalledWith('p-1', 'src/utils');
+    await vi.waitFor(() => expect(screen.queryByLabelText('Path of the new folder')).not.toBeInTheDocument());
+    expect(api.getProjectFiles).toHaveBeenCalledWith('p-1', 'src/utils');
+  });
+
+  it('renames a folder, and its open file, what was typed in it and its locks all follow', async () => {
+    const after = { ...lab, locked: [{ path: 'weights', missing: false }] };
+    vi.mocked(api.moveInProject).mockResolvedValue({ from: 'src', to: 'code', kind: 'folder', project: after });
+    const onProject = vi.fn();
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} onProject={onProject} />);
+
+    await openFromTree(user, 'src', 'train.py');
+    await user.type(await screen.findByLabelText('Editor text'), '# mine');
+    vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'code' ? { ...src, path: 'code', entries: [{ ...src.entries[0], path: 'code/train.py' }] } : { ...top, entries: [{ ...top.entries[1], name: 'code', path: 'code' }] }));
+    fireEvent.contextMenu(screen.getByRole('treeitem', { name: 'src' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Rename or move' }));
+
+    const box = screen.getByLabelText('New path for src');
+
+    expect(box).toHaveValue('src');
+
+    await user.clear(box);
+    await user.type(box, 'code{Enter}');
+
+    expect(api.moveInProject).toHaveBeenCalledWith('p-1', 'src', 'code');
+    await vi.waitFor(() => expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-path', 'code/train.py'));
+    expect(screen.getByLabelText('Editor text')).toHaveValue('STEPS = 10\n# mine');  // what was typed and not saved came along
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(onProject).toHaveBeenCalledWith(after);
+    expect(await screen.findByRole('treeitem', { name: 'code' })).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(vi.mocked(api.saveProjectFile).mock.calls[0][1].path).toBe('code/train.py');
+  });
+
+  it('renames with F2 and does nothing when the name is left as it was', async () => {
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    fireEvent.keyDown(await screen.findByRole('treeitem', { name: 'README.md' }), { key: 'F2' });
+    await user.type(screen.getByLabelText('New path for README.md'), '{Enter}');
+
+    expect(api.moveInProject).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('New path for README.md')).not.toBeInTheDocument();
+  });
+
+  it('deletes a file, closes its tab, and puts it back when asked', async () => {
+    vi.mocked(api.deleteFromProject).mockResolvedValue({ id: 'a'.repeat(32), path: 'README.md' });
+    vi.mocked(api.restoreToProject).mockResolvedValue({ path: 'README.md', kind: 'file' });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await openFromTree(user, 'README.md');
+    await screen.findByRole('tab', { name: 'README.md' });
+    fireEvent.keyDown(screen.getByRole('treeitem', { name: 'README.md' }), { key: 'Delete' });
+
+    expect(await screen.findByText('Deleted README.md. It can be put back for a week.')).toBeInTheDocument();
+    expect(api.deleteFromProject).toHaveBeenCalledWith('p-1', 'README.md');
+    expect(screen.queryByRole('tab', { name: 'README.md' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Put it back' }));
+
+    expect(api.restoreToProject).toHaveBeenCalledWith('p-1', 'a'.repeat(32));
+    await vi.waitFor(() => expect(screen.queryByText(/It can be put back/)).not.toBeInTheDocument());
+  });
+
+  it('asks before deleting something with unsaved changes in it, and says why a delete failed', async () => {
+    vi.mocked(api.deleteFromProject).mockRejectedValue(new Error('That could not be deleted: Access is denied.'));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await openFromTree(user, 'src', 'train.py');
+    await user.type(await screen.findByLabelText('Editor text'), 'x');
+    await user.click(screen.getByRole('button', { name: 'More for src' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+
+    expect(confirm.mock.calls[0][0]).toBe('Delete src? What you changed in train.py and have not saved will be lost.');
+    expect(api.deleteFromProject).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'More for src' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('That could not be deleted: Access is denied.');
+    expect(screen.getByRole('tab', { name: /train.py/ })).toBeInTheDocument();  // nothing was closed, since nothing was deleted
+  });
+
+  it('lists what can be done, narrows it as words are typed, and does the one chosen', async () => {
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await openFromTree(user, 'README.md');
+    await screen.findByRole('tab', { name: 'README.md' });
+    fireEvent.keyDown(window, { key: 'P', ctrlKey: true, shiftKey: true });
+
+    const palette = within(await screen.findByRole('dialog', { name: 'Commands' }));
+
+    expect(palette.getByRole('option', { name: /Save README.md/ })).toHaveTextContent('Ctrl+S');
+    expect(palette.getByRole('option', { name: /Every editor command/ })).toBeInTheDocument();
+
+    await user.type(palette.getByLabelText('Command'), 'dark theme');
+
+    expect(palette.getAllByRole('option').map(option => option.textContent)).toEqual(['Theme: Dark', 'Theme: High contrast dark']);
+
+    await user.keyboard('{Enter}');
+
+    expect(api.saveCodeSettings).toHaveBeenCalledWith({ ...api.CODE_DEFAULTS, theme: 'vs-dark' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-theme', 'vs-dark');
+    expect(document.querySelector('.codeWork')).toHaveClass('dark');  // the frame goes dark with the editor
+  });
+
+  it('offers only what makes sense with no file open', async () => {
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Commands' }));
+
+    const names = within(screen.getByRole('dialog', { name: 'Commands' })).getAllByRole('option').map(option => option.textContent);
+
+    expect(names).toContain('Open a file by nameCtrl+P');
+    expect(names.some(name => name?.startsWith('Save ') && name.includes('Ctrl+S'))).toBe(false);
+    expect(names).not.toContain('Find in this fileCtrl+F');
+  });
+
+  it('opens with the saved settings, and changes one at once and for keeps', async () => {
+    vi.mocked(api.getCodeSettings).mockResolvedValue({ ...api.CODE_DEFAULTS, font_size: 16 });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await openFromTree(user, 'README.md');
+    await vi.waitFor(() => expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-size', '16'));
+    await user.click(screen.getByRole('button', { name: 'Editor settings' }));
+
+    const form = within(screen.getByRole('dialog', { name: 'Editor settings' }));
+
+    await user.selectOptions(form.getByLabelText('Theme'), 'High contrast light');
+    await user.click(form.getByLabelText('Wrap long lines'));
+
+    expect(api.saveCodeSettings).toHaveBeenLastCalledWith({ ...api.CODE_DEFAULTS, font_size: 16, theme: 'hc-light', word_wrap: true });
+    expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-theme', 'hc-light');
+
+    await user.click(form.getByRole('button', { name: 'Done' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('saves by itself a moment after typing stops, when that is switched on', async () => {
+    vi.mocked(api.getCodeSettings).mockResolvedValue({ ...api.CODE_DEFAULTS, autosave: true });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await openFromTree(user, 'README.md');
+    await user.type(await screen.findByLabelText('Editor text'), 'ab');
+
+    expect(api.saveProjectFile).not.toHaveBeenCalled();  // not while typing
+
+    await vi.waitFor(() => expect(api.saveProjectFile).toHaveBeenCalledWith('p-1', { path: 'README.md', content: '# Lab\nab', version: 'v1', bom: false }), { timeout: 3000 });
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    expect(api.saveProjectFile).toHaveBeenCalledTimes(1);
   });
 });

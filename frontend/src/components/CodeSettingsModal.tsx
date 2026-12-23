@@ -1,0 +1,69 @@
+import { useEffect } from 'react';
+import type { CodeSettings } from '../api';
+
+// The themes the editor comes with, by the names people know them by. A theme this list does not name still shows, under its own id
+export const THEME_NAMES: Record<string, string> = { vs: 'Light', 'vs-dark': 'Dark', 'hc-light': 'High contrast light', 'hc-black': 'High contrast dark' };
+
+type CodeSettingsModalProps = {
+    settings: CodeSettings;
+    onChange: (settings: CodeSettings) => void;  // each change takes effect, and is kept, at once
+    onClose: () => void;
+};
+
+function within(value: string, least: number, most: number, otherwise: number) {
+    const number = Math.round(Number(value));
+
+    return Number.isFinite(number) ? Math.min(Math.max(number, least), most) : otherwise;
+}
+
+export default function CodeSettingsModal({ settings, onChange, onClose }: CodeSettingsModalProps) {
+    useEffect(() => {
+        function handleKey(e: KeyboardEvent) {
+            if (e.key === 'Escape') onClose();
+        }
+        window.addEventListener('keydown', handleKey);
+        return () => window.removeEventListener('keydown', handleKey);
+    }, [onClose]);
+
+    const themes = [...new Set([...Object.keys(THEME_NAMES), settings.theme])];
+
+    return (
+        <div className="modalOverlay" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+            <div className="modal codeSettings" role="dialog" aria-modal="true" aria-label="Editor settings">
+                <h2>Editor settings</h2>
+                <p className="headshotHint">Each change takes effect at once and is kept for every window.</p>
+
+                <label className="settingRow">
+                    <span>Theme</span>
+                    <select value={settings.theme} onChange={e => onChange({ ...settings, theme: e.target.value })}>
+                        {themes.map(theme => <option key={theme} value={theme}>{THEME_NAMES[theme] ?? theme}</option>)}
+                    </select>
+                </label>
+                <label className="settingRow">
+                    <span>Text size</span>
+                    <input type="number" min={8} max={40} value={settings.font_size} onChange={e => onChange({ ...settings, font_size: within(e.target.value, 8, 40, settings.font_size) })} />
+                </label>
+                <label className="settingRow">
+                    <span>Tab size</span>
+                    <input type="number" min={1} max={8} value={settings.tab_size} onChange={e => onChange({ ...settings, tab_size: within(e.target.value, 1, 8, settings.tab_size) })} />
+                </label>
+                <label className="settingRow">
+                    <span>Wrap long lines</span>
+                    <input type="checkbox" checked={settings.word_wrap} onChange={e => onChange({ ...settings, word_wrap: e.target.checked })} />
+                </label>
+                <label className="settingRow">
+                    <span>Show the overview down the side</span>
+                    <input type="checkbox" checked={settings.minimap} onChange={e => onChange({ ...settings, minimap: e.target.checked })} />
+                </label>
+                <label className="settingRow">
+                    <span>Save a file a moment after typing stops</span>
+                    <input type="checkbox" checked={settings.autosave} onChange={e => onChange({ ...settings, autosave: e.target.checked })} />
+                </label>
+
+                <div className="modalActions">
+                    <button type="button" className="primaryButton" onClick={onClose}>Done</button>
+                </div>
+            </div>
+        </div>
+    );
+}
