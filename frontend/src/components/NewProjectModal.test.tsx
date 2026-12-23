@@ -1,0 +1,105 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import NewProjectModal from './NewProjectModal';
+import * as api from '../api';
+import type { Project, Stack } from '../api';
+
+vi.mock('../api', async importOriginal => ({
+  ...(await importOriginal<typeof import('../api')>()),
+  getStacks: vi.fn(),
+  setOwnStacks: vi.fn(),
+  newProject: vi.fn(),
+  browseFolders: vi.fn(),
+}));
+
+function stack(name: string, change: Partial<Stack> = {}): Stack {
+  return { name, about: `About ${name}.`, own: false, steps: [], missing: [], ...change };
+}
+
+const stacks = [stack('React'), stack('FastAPI', { missing: ['python'] }), stack('Empty')];
+const made: Project = { id: 'p-9', name: 'shop', path: 'C:\\Programming\\shop', missing: false, opened_at: '2026-12-23T19:00:00+00:00', locked: [], agents: [] };
+const onMade = vi.fn();
+
+beforeEach(() => {
+  onMade.mockReset();
+  vi.mocked(api.getStacks).mockReset().mockResolvedValue({ home: 'C:\\Programming', stacks });
+  vi.mocked(api.setOwnStacks).mockReset();
+  vi.mocked(api.newProject).mockReset().mockResolvedValue({ project: made, terminal: null });
+  vi.mocked(api.browseFolders).mockReset().mockResolvedValue({ path: 'D:\\Work', name: 'Work', parent: 'D:\\', folders: [], roots: [] });
+});
+
+describe('NewProjectModal', () => {
+  it('makes a project of the chosen stack in the folder projects go in, and opens it', async () => {
+    const user = userEvent.setup();
+    render(<NewProjectModal onMade={onMade} onClose={() => {}} />);
+
+    expect(await screen.findByRole('radio', { name: /React/ })).toBeChecked();  // the first one this computer can make
+    expect(screen.getByRole('button', { name: 'Make the project' })).toBeDisabled();
+
+    await user.type(screen.getByLabelText('Name'), 'shop');
+
+    expect(screen.getByTitle('C:\\Programming')).toHaveTextContent('C:\\Programming\\shop');  // where it will be, before it is made
+
+    await user.click(screen.getByRole('radio', { name: /Empty/ }));
+    await user.click(screen.getByRole('button', { name: 'Make shop' }));
+
+    expect(api.newProject).toHaveBeenCalledWith('shop', 'Empty', 'C:\\Programming', true);
+    expect(onMade).toHaveBeenCalledWith(made);
+  });
+
+  it('will not offer a stack this computer lacks something for, and says what', async () => {
+    render(<NewProjectModal onMade={onMade} onClose={() => {}} />);
+
+    expect(await screen.findByRole('radio', { name: /FastAPI/ })).toBeDisabled();
+    expect(screen.getByText('Needs python, which is not on this computer.')).toBeInTheDocument();
+  });
+
+  it('asks where projects go when that is not known yet, and uses the folder that is picked', async () => {
+    vi.mocked(api.getStacks).mockResolvedValue({ home: null, stacks });
+    const user = userEvent.setup();
+    render(<NewProjectModal onMade={onMade} onClose={() => {}} />);
+
+    await user.type(await screen.findByLabelText('Name'), 'shop');
+
+    expect(screen.getByRole('button', { name: 'Make shop' })).toBeDisabled();
+
+    await user.click(await screen.findByRole('button', { name: 'Put new projects in Work' }));
+    await user.click(screen.getByRole('button', { name: 'Make shop' }));
+
+    expect(api.newProject).toHaveBeenCalledWith('shop', 'React', 'D:\\Work', true);
+  });
+
+  it('says why the project could not be made, and stays open', async () => {
+    vi.mocked(api.newProject).mockRejectedValue(new Error('There is already a shop in C:\\Programming.'));
+    const user = userEvent.setup();
+    render(<NewProjectModal onMade={onMade} onClose={() => {}} />);
+
+    await user.type(await screen.findByLabelText('Name'), 'shop');
+    await user.click(screen.getByRole('button', { name: 'Make shop' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('There is already a shop in C:\\Programming.');
+    expect(onMade).not.toHaveBeenCalled();
+  });
+
+  it('saves a stack of the owner\'s own, chooses it, and takes one away', async () => {
+    const mine = stack('Trainer', { own: true, steps: ['python -m venv .venv', 'pip install torch'] });
+    vi.mocked(api.setOwnStacks).mockResolvedValueOnce({ home: 'C:\\Programming', stacks: [mine, ...stacks] }).mockResolvedValueOnce({ home: 'C:\\Programming', stacks });
+    const user = userEvent.setup();
+    render(<NewProjectModal onMade={onMade} onClose={() => {}} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Add a stack of your own' }));
+    await user.type(screen.getByLabelText('Name of your stack'), 'Trainer');
+    await user.type(screen.getByLabelText('Its commands, one on each line'), 'python -m venv .venv{Enter}pip install torch');
+    await user.click(screen.getByRole('button', { name: 'Save this stack' }));
+
+    expect(api.setOwnStacks).toHaveBeenCalledWith([{ name: 'Trainer', steps: ['python -m venv .venv', 'pip install torch'] }]);
+    expect(await screen.findByRole('radio', { name: /Trainer/ })).toBeChecked();
+    expect(screen.getByText('python -m venv .venv, then pip install torch')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove Trainer' }));
+
+    expect(api.setOwnStacks).toHaveBeenLastCalledWith([]);
+    expect(await screen.findByRole('radio', { name: /React/ })).toBeChecked();
+  });
+});

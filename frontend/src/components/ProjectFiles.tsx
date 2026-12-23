@@ -13,6 +13,7 @@ import QuickOpen from './QuickOpen';
 // The editor is heavy, so it is fetched when the first file is opened and not before
 const CodeEditor = lazy(() => import('./CodeEditor'));
 
+const LOOK_MS = 3000;  // how often the tree is read again, so files made by a command or an agent show up without being asked for
 const AUTOSAVE_MS = 1000;  // how long typing must pause before a file is saved by itself, when the owner has asked for that
 const DARK = new Set(['vs-dark', 'hc-black']);  // the editor's themes that are dark, so the frame around it goes dark with them
 
@@ -100,6 +101,13 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         getProjectFiles(project.id, '')
             .then(found => setFolders({ '': found }))
             .catch(problem => setError(reason(problem, 'Could not open the project')));
+    }, [project.id]);
+
+    // The folders that are showing are read again every few seconds, while the window is being looked at
+    useEffect(() => {
+        const timer = setInterval(() => { if (!document.hidden) ['', ...state.current.expanded].forEach(load); }, LOOK_MS);
+
+        return () => clearInterval(timer);
     }, [project.id]);
 
     useEffect(() => {

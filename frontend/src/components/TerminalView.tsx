@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { joinTerminal } from '../terminal';
+import { remember } from '../history';
+import { joinTerminal, type Joined } from '../terminal';
 
 // What draws a terminal is xterm.js, the same as in VS Code. It is loaded from this app's own files, and only when a
 // terminal is first shown.
@@ -25,13 +26,14 @@ type TerminalViewProps = {
     id: string;
     dark: boolean;
     fontSize: number;
+    put?: { text: string } | null;  // a command to put at the prompt, such as one picked from the ones run before
     kept?: boolean;  // it ran one command and stays after it: what it printed can still be read, and it says how it ended
     onEnded: (gone: boolean) => void;  // its shell ended, or with gone true it was closed somewhere else and is no longer there
 };
 
-export default function TerminalView({ projectId, id, dark, fontSize, kept, onEnded }: TerminalViewProps) {
+export default function TerminalView({ projectId, id, dark, fontSize, put, kept, onEnded }: TerminalViewProps) {
     const host = useRef<HTMLDivElement>(null);
-    const shown = useRef<{ terminal: Terminal; fit: () => void } | null>(null);
+    const shown = useRef<{ terminal: Terminal; joined: Joined; fit: () => void } | null>(null);
     const ended = useRef(onEnded);
 
     ended.current = onEnded;
@@ -39,13 +41,31 @@ export default function TerminalView({ projectId, id, dark, fontSize, kept, onEn
     useEffect(() => {
         const terminal = new Terminal({
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize, theme: dark ? DARK : LIGHT, cursorBlink: true, scrollback: 10000,
+            allowProposedApi: true,  // for the lines drawn between one command and the next
         });
         const fitter = new FitAddon();
         const joined = joinTerminal(projectId, id, bytes => terminal.write(bytes), (code, gone) => {
             if (kept && !gone) terminal.write(`\r\n\x1b[2m[ended${code ? ` with code ${code}` : ''}]\x1b[0m\r\n`);
 
             ended.current(gone);
+        }, ran => remember(projectId, ran));
+        let ended_with: number | null = null;  // how the command before this prompt ended, once one has
+
+        // A shell that marks its prompts gets a line drawn above each one, so every command and what it printed stand
+        // apart as a block. The line is red when the command before it failed
+        terminal.parser.registerOscHandler(133, said => {
+            if (said.startsWith('D')) {
+                ended_with = Number(said.split(';')[1]) || 0;
+            } else if (said === 'A' && ended_with !== null) {
+                const failed = ended_with !== 0;
+                const line = terminal.registerDecoration({ marker: terminal.registerMarker(0), width: terminal.cols, layer: 'bottom' });
+
+                line?.onRender(drawn => drawn.classList.add('terminalBlock', ...(failed ? ['failed'] : [])));
+            }
+
+            return true;
         });
+        terminal.parser.registerOscHandler(633, () => true);  // the command itself, which is read where it arrives and draws nothing
         let told = '';
 
         // Makes the terminal as many columns and rows as fit in its panel, and tells the shell when that changes
@@ -83,7 +103,7 @@ export default function TerminalView({ projectId, id, dark, fontSize, kept, onEn
         watch.observe(host.current!);
         fit();
         terminal.focus();
-        shown.current = { terminal, fit };
+        shown.current = { terminal, joined, fit };
 
         return () => {
             shown.current = null;
@@ -101,6 +121,13 @@ export default function TerminalView({ projectId, id, dark, fontSize, kept, onEn
         shown.current.terminal.options.fontSize = fontSize;
         shown.current.fit();
     }, [dark, fontSize]);
+
+    useEffect(() => {
+        if (!put || !shown.current) return;
+
+        shown.current.joined.send(put.text);
+        shown.current.terminal.focus();
+    }, [put]);
 
     return <div ref={host} className="terminalHost" data-testid="terminal" />;
 }

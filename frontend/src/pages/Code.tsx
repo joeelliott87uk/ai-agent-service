@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Folder, FolderOpen } from 'lucide-react';
+import { ArrowLeft, Folder, FolderOpen, Plus } from 'lucide-react';
 import { closeProject, getAgents, getProjects, openProject } from '../api';
 import type { Agent, FolderBrowse, Project } from '../api';
 import FolderBrowser from '../components/FolderBrowser';
 import CodeWindow from '../components/CodeWindow';
+import NewProjectModal from '../components/NewProjectModal';
 
 function count(number: number, word: string) {
     return `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -21,6 +22,7 @@ export default function Code() {
     const [projects, setProjects] = useState<Project[] | null>(null);
     const [agents, setAgents] = useState<Agent[]>([]);
     const [picking, setPicking] = useState(false);
+    const [making, setMaking] = useState(false);
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -67,10 +69,16 @@ export default function Code() {
 
             <div className="tabs">
                 <div className="tab">Projects</div>
-                <button type="button" className="primaryButton" onClick={() => setPicking(true)}>
-                    <FolderOpen size={16} />
-                    Open a folder
-                </button>
+                <div className="codeStart">
+                    <button type="button" className="secondaryButton" onClick={() => setPicking(true)}>
+                        <FolderOpen size={16} />
+                        Open a folder
+                    </button>
+                    <button type="button" className="primaryButton" onClick={() => setMaking(true)}>
+                        <Plus size={16} />
+                        New project
+                    </button>
+                </div>
             </div>
 
             {error && <div className="agentError" role="alert">{error}</div>}
@@ -87,8 +95,19 @@ export default function Code() {
                         <button type="button" className="linkButton" title="Closes the project. The folder and its files are not touched" onClick={() => close(found)}>Close</button>
                     </div>
                 ))}
-                {projects.length === 0 && <div className="agentEmpty">No projects yet. Open a folder to start.</div>}
+                {projects.length === 0 && <div className="agentEmpty">No projects yet. Start a new one, or open a folder you already have.</div>}
             </div>
+
+            {making && (
+                <NewProjectModal
+                    onClose={() => setMaking(false)}
+                    onMade={made => {
+                        setProjects(prev => [made, ...(prev ?? []).filter(other => other.id !== made.id)]);
+                        setMaking(false);
+                        navigate(`/code/${made.id}`);
+                    }}
+                />
+            )}
 
             {picking && (
                 <OpenFolderModal

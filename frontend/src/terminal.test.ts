@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { joinTerminal } from './terminal';
+import { joinTerminal, readRan } from './terminal';
+import { recall, remember } from './history';
 import * as api from './api';
 
 vi.mock('./api', async importOriginal => ({ ...(await importOriginal<typeof import('./api')>()), getTerminals: vi.fn() }));
@@ -28,6 +29,8 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const sent = () => vi.mocked(fetch).mock.calls.map(([url, init]) => [url, JSON.parse((init as RequestInit).body as string)]);
 
 beforeEach(() => {
+  window.sessionStorage.clear();
+  window.localStorage.clear();
   FakeSource.made = [];
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
@@ -117,3 +120,50 @@ describe('joinTerminal', () => {
     expect(FakeSource.made[0].closed).toBe(true);
   });
 });
+
+const said = (command: string, code: number) => `\x1b]633;E;${command}\x07\x1b]133;D;${code}\x07\x1b]133;A\x07`;
+
+describe('the commands a shell says it ran', () => {
+  it('are found in what it printed, with how each ended', () => {
+    const found = readRan('', `hi\r\n${said('echo hi', 0)}PS> ls nope\r\n${said('ls nope', 2)}PS> `);
+
+    expect(found).toEqual({ ran: [{ command: 'echo hi', code: 0 }, { command: 'ls nope', code: 2 }], carry: '' });
+  });
+
+  it('are read back as they were typed: more than one line, and backslashes', () => {
+    expect(readRan('', said('cd C:\\\\Work\\necho done', 0)).ran).toEqual([{ command: 'cd C:\\Work\necho done', code: 0 }]);
+  });
+
+  it('are still found when one arrives in two pieces', () => {
+    const whole = said('npm run dev', 1);
+    const first = readRan('', `out\r\n${whole.slice(0, 14)}`);
+
+    expect(first.ran).toEqual([]);
+    expect(readRan(first.carry, whole.slice(14)).ran).toEqual([{ command: 'npm run dev', code: 1 }]);
+  });
+
+  it('are told once each, and not again when the page comes back and is shown the same text', () => {
+    const ran = vi.fn();
+    joinTerminal('p-1', 't-1', () => {}, () => {}, ran).leave;
+
+    FakeSource.made[0].say({ at: 40, data: btoa(said('echo hi', 0)) });
+    expect(ran).toHaveBeenCalledTimes(1);
+
+    joinTerminal('p-1', 't-1', () => {}, () => {}, ran);  // the page was reloaded: the same terminal, shown from the start again
+    FakeSource.made[1].say({ at: 40, data: btoa(said('echo hi', 0)) });
+    FakeSource.made[1].say({ at: 80, data: btoa(said('git status', 0)) });
+
+    expect(ran.mock.calls.map(([one]) => one.command)).toEqual(['echo hi', 'git status']);
+  });
+
+  it('are kept for the project, newest last, the same one twice in a row only once', () => {
+    remember('p-1', { command: 'npm install', code: 0 }, 1);
+    remember('p-1', { command: 'npm run dev', code: 1 }, 2);
+    remember('p-1', { command: 'npm run dev', code: 0 }, 3);
+    remember('p-1', { command: '   ', code: 0 }, 4);
+    remember('p-2', { command: 'ls', code: 0 }, 5);
+
+    expect(recall('p-1')).toEqual([{ command: 'npm install', code: 0, when: 1 }, { command: 'npm run dev', code: 0, when: 3 }]);
+  });
+});
+

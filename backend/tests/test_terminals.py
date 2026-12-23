@@ -18,9 +18,12 @@ pytestmark = pytest.mark.skipif(terminals.WINDOWS, reason="these start a real sh
 
 @pytest.fixture(autouse=True)
 def nothing_left_running():
+    terminals.noting["last"].clear()
+
     yield
 
     terminals.close_all()
+    terminals.noting["last"].clear()
 
 
 @pytest.fixture
@@ -99,6 +102,19 @@ def test_the_shell_has_the_owners_keys_and_never_the_address_of_this_services_da
     client.post(f"{path}/{terminal['id']}/input", json={"data": "echo key=[$OPENAI_API_KEY] data=[$DATABASE_URL]\n"})
 
     assert "key=[the-owners-key] data=[]" in printed(client, project, terminal, "data=[]")
+
+
+def test_a_projects_own_env_file_is_given_to_its_terminals_the_way_an_editor_does(client, project, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///the-services-own.db")
+    (Path(project["path"]) / ".env").write_text("DATABASE_URL=postgresql://localhost/shop\nDEBUG=1\n", encoding="utf-8")
+    path = f"/projects/{project['id']}/terminals"
+    terminal = client.post(path, json={}).json()
+
+    client.post(f"{path}/{terminal['id']}/input", json={"data": "echo data=[$DATABASE_URL] debug=[$DEBUG]\n"})
+
+    assert "data=[postgresql://localhost/shop] debug=[1]" in printed(client, project, terminal, "debug=[1]")
 
 
 def test_closing_a_terminal_ends_what_was_running_in_it(client, project):
@@ -242,3 +258,51 @@ def test_a_page_that_comes_back_carries_on_from_where_it_was_and_misses_nothing(
 
     assert messages(shell, 2, [lambda: None])[0] == {"at": 10, "data": base64.b64encode(b"6789").decode()}  # what it asked for has gone, so it gets what is kept
     assert messages(shell, 10, [lambda: None]) == []  # nothing new
+
+
+def test_after_the_server_restarts_the_shells_that_were_open_are_put_back_with_what_they_had_printed(client, project):
+    path = f"/projects/{project['id']}/terminals"
+    first = client.post(path, json={}).json()
+    client.post(path, json={})
+    client.post(f"{path}/{first['id']}/input", json={"data": "echo before-the-restart\n"})
+    printed(client, project, first, "before-the-restart\r\n")
+
+    terminals.close_all()  # the server stops: every shell ends, and what was open is noted
+    terminals.noting["last"].clear()  # and a new server knows nothing of the old one
+
+    assert terminals.open_terminals == {}
+
+    back = client.get(path).json()["terminals"]
+
+    assert [(terminal["name"], terminal["number"]) for terminal in back] == [("sh", 1), ("sh", 2)] and back[0]["id"] != first["id"]
+
+    text = terminals.find(__import__("uuid").UUID(project["id"]), back[0]["id"]).text()
+
+    assert "before-the-restart" in text and "the server restarted" in text
+
+    client.post(f"{path}/{back[0]['id']}/input", json={"data": "echo alive-again\n"})
+
+    assert "alive-again" in printed(client, project, back[0], "alive-again\r\n")  # a real shell, not a picture of one
+    assert len(client.get(path).json()["terminals"]) == 2  # put back once, not again each time they are asked for
+
+
+def test_a_terminal_that_was_closed_or_a_server_that_was_running_is_not_put_back(client, project):
+    path = f"/projects/{project['id']}/terminals"
+    closed = client.post(path, json={}).json()
+    client.delete(f"{path}/{closed['id']}")
+    client.put(f"/projects/{project['id']}/servers/own", json={"servers": [{"name": "Site", "folder": "", "command": "sleep 60"}]})
+    client.post(f"/projects/{project['id']}/servers/start", json={"key": "own:0"})
+
+    terminals.close_all()
+    terminals.noting["last"].clear()
+
+    assert client.get(path).json()["terminals"] == []
+
+
+def test_closing_a_project_forgets_what_was_noted_for_it(client, project):
+    client.post(f"/projects/{project['id']}/terminals", json={})
+    terminals.note_once()
+
+    assert (terminals.notes() / f"{project['id']}.json").is_file()
+    assert client.delete(f"/projects/{project['id']}").status_code == 204
+    assert not (terminals.notes() / f"{project['id']}.json").exists()

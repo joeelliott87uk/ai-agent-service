@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import TerminalPanel from './TerminalPanel';
 import * as api from '../api';
+import { remember } from '../history';
 
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -13,8 +14,8 @@ vi.mock('../api', async importOriginal => ({
 
 // What draws a terminal needs a real browser. This stands in for it, with a button that says its shell ended
 vi.mock('./TerminalView', () => ({
-  default: ({ id, dark, fontSize, onEnded }: { id: string; dark: boolean; fontSize: number; onEnded: (gone: boolean) => void }) => (
-    <div data-testid="terminal" data-id={id} data-dark={dark} data-size={fontSize}><button type="button" onClick={() => onEnded(false)}>shell ends</button><button type="button" onClick={() => onEnded(true)}>closed elsewhere</button></div>
+  default: ({ id, dark, fontSize, put, onEnded }: { id: string; dark: boolean; fontSize: number; put?: { text: string } | null; onEnded: (gone: boolean) => void }) => (
+    <div data-testid="terminal" data-id={id} data-dark={dark} data-size={fontSize} data-put={put?.text ?? ''}><button type="button" onClick={() => onEnded(false)}>shell ends</button><button type="button" onClick={() => onEnded(true)}>closed elsewhere</button></div>
   ),
 }));
 
@@ -141,5 +142,53 @@ describe('TerminalPanel', () => {
     shown.rerender(<TerminalPanel projectId="p-1" dark={false} fontSize={14} show={{ id: 't-5' }} />);
 
     expect(await screen.findByRole('tab', { name: 'React (frontend)' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('shows every terminal at once, side by side, when asked, and remembers that', async () => {
+    const user = userEvent.setup();
+    const shown = render(<TerminalPanel projectId="p-1" dark={false} fontSize={14} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Side by side' }));
+
+    expect((await screen.findAllByTestId('terminal')).map(terminal => terminal.getAttribute('data-id'))).toEqual(['t-1', 't-2']);
+    expect(screen.getByRole('group', { name: 'PowerShell 2' })).toHaveClass('active');
+
+    shown.unmount();
+    renderPanel();
+
+    expect(await screen.findAllByTestId('terminal')).toHaveLength(2);
+
+    await user.click(screen.getByRole('button', { name: 'Side by side' }));
+
+    expect(screen.getAllByTestId('terminal')).toHaveLength(1);
+  });
+
+  it('does not offer side by side with only one terminal', async () => {
+    vi.mocked(api.getTerminals).mockResolvedValue({ terminals: [first], shells });
+    renderPanel();
+
+    await screen.findByRole('tab', { name: 'PowerShell' });
+
+    expect(screen.queryByRole('button', { name: 'Side by side' })).not.toBeInTheDocument();
+  });
+
+  it('finds a command that was run before and puts it at the prompt of the terminal being shown', async () => {
+    remember('p-1', { command: 'npm install', code: 0 });
+    remember('p-1', { command: 'pytest -q', code: 1 });
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(await screen.findByRole('button', { name: 'Commands run before' }));
+
+    const options = within(screen.getByRole('dialog', { name: 'Commands run before' })).getAllByRole('option');
+
+    expect(options.map(option => option.textContent)).toEqual(['pytest -q', 'npm install']);  // newest first
+    expect(screen.getByRole('img', { name: 'It failed, with code 1' })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Find a command'), 'inst{Enter}');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('terminal')).toHaveAttribute('data-put', 'npm install');
+    expect(screen.getByTestId('terminal')).toHaveAttribute('data-id', 't-2');
   });
 });

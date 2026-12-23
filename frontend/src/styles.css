@@ -3993,6 +3993,168 @@ button.lockName:hover{
     margin-bottom: 0.75rem;
 }
 
+/* Starting a new project */
+
+.codeStart{
+    display: flex;
+    gap: 0.5rem;
+}
+
+.codeStart .secondaryButton{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.newProject{
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    width: min(36rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+}
+
+.newProject h2{
+    margin: 0;
+}
+
+.newField{
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.newField > input,
+.stackAdd input,
+.stackAdd textarea{
+    padding: 0.5rem 0.625rem;
+    border: 1px solid #cccccc;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-weight: 400;
+}
+
+.stackAdd textarea{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    resize: vertical;
+}
+
+.stackList{
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    overflow: hidden;
+}
+
+.stackRow{
+    display: grid;
+    grid-template-columns: 1rem 9rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.5rem;
+    padding: 0 0.625rem;
+    border-top: 1px solid #f0f0f0;
+    font-weight: 400;
+    cursor: pointer;
+}
+
+.stackRow:first-child{
+    border-top: none;
+}
+
+.stackRow:hover,
+.stackRow.chosen{
+    background: #f6f6f6;
+}
+
+.stackRow.off{
+    color: #999999;
+    cursor: default;
+}
+
+.stackRow input{
+    margin: 0;
+    accent-color: #111111;
+}
+
+.stackName{
+    font-weight: 600;
+}
+
+.stackAbout{
+    padding: 0.375rem 0;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: #777777;
+}
+
+.stackOwn{
+    align-self: flex-start;
+    padding: 0;
+    font-weight: 400;
+}
+
+.stackAdd{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.stackAdd .modalActions,
+.newWhere .modalActions{
+    margin-top: 0;
+}
+
+.newWhere{
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-weight: 400;
+}
+
+.newWhere.browsing{
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.newWhere .folderPath{
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.newWhere .secondaryButton,
+.stackAdd .secondaryButton{
+    padding: 0.375rem 0.75rem;
+    font-size: 0.8rem;
+}
+
+.newCheck{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.newCheck input{
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: #111111;
+}
+
+.newProject > .modalActions{
+    margin-top: 0;
+}
+
 /* A project in Code is one window: a bar across the top, the views strip, the panel beside it, the code with the
    terminal under it, the agents down the right, and one line across the bottom. Every bar that sits level with another
    is the same height, so the lines between them run straight across the window */
@@ -4266,9 +4428,57 @@ button.lockName:hover{
 
 .terminalHost{
     flex: 1 1 0;
+    min-width: 0;
     min-height: 0;
     padding: 0.375rem 0 0 0.75rem;
     overflow: hidden;
+}
+
+/* Every terminal at once, side by side. The one the cursor is in is the one whose tab is marked */
+
+.terminalsBeside{
+    flex: 1 1 0;
+    display: flex;
+    min-height: 0;
+    overflow-x: auto;
+}
+
+.terminalColumn{
+    flex: 1 1 0;
+    display: flex;
+    min-width: 16rem;
+    overflow: hidden;
+    border-left: 1px solid var(--ide-line);
+}
+
+.terminalColumn:first-child{
+    border-left: none;
+}
+
+.treeButton[aria-pressed="true"]{
+    background: var(--ide-on, #e4e4e4);
+    color: var(--ide-text, #111111);
+}
+
+/* The line between one command and the next, red when the one above it failed */
+
+.terminalBlock{
+    box-sizing: border-box;
+    border-top: 1px solid var(--ide-line, #e5e5e5);
+    pointer-events: none;
+}
+
+.terminalBlock.failed{
+    border-top-color: #c62828;
+}
+
+.quickItem.past{
+    grid-template-columns: auto minmax(0, 1fr);
+}
+
+.quickItem.past .quickFolder{
+    font-size: 0.8rem;
+    color: #111111;
 }
 
 .terminalHost .xterm{

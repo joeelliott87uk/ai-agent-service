@@ -851,3 +851,28 @@ export const startServer = (projectId: string, key: string) => sendServers<Termi
 export const stopServer = (projectId: string, key: string) => sendServers<void>(projectId, '/stop', 'POST', { key }, 'Could not stop the server');
 export const fixServer = (projectId: string, key: string, need: string) => sendServers<TerminalInfo>(projectId, '/fix', 'POST', { key, need }, 'Could not run that');
 export const setOwnServers = (projectId: string, servers: OwnServer[]) => sendServers<ProjectServer[]>(projectId, '/own', 'PUT', { servers }, 'Could not save your servers');
+
+// What a new project can be started as. missing is the programs a stack needs that are not on this computer, and steps
+// is what one of the owner's own runs. home is the folder new projects go in, when one is known
+export type Stack = { name: string; about: string; own: boolean; steps: string[]; missing: string[] };
+export type Stacks = { home: string | null; stacks: Stack[] };
+
+export async function getStacks(): Promise<Stacks> {
+  const response = await fetch('/api/stacks');
+  if (!response.ok) throw await readError(response, 'Could not load the stacks');
+  return response.json();
+}
+
+// The owner's own stacks: the whole list, replacing the one before
+export async function setOwnStacks(stacks: { name: string; steps: string[] }[]): Promise<Stacks> {
+  const response = await fetch('/api/stacks/own', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stacks }) });
+  if (!response.ok) throw await readError(response, 'Could not save your stacks');
+  return response.json();
+}
+
+// Makes the folder, opens it as a project and starts setting it up
+export async function newProject(name: string, stack: string, where: string, git: boolean): Promise<{ project: Project; terminal: TerminalInfo | null }> {
+  const response = await fetch('/api/projects/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, stack, where, git }) });
+  if (!response.ok) throw await readError(response, 'Could not make the project');
+  return response.json();
+}

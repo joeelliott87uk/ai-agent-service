@@ -68,6 +68,8 @@ def list_terminals(project_id: uuid.UUID, session: Session = Depends(get_session
     """The terminals running in the project, and the shells a new one can be started with."""
     project = project_for(session, project_id, user)
 
+    terminals.restore(project)  # the ones that were open when the server last stopped, put back the first time they are asked for
+
     return {"terminals": [terminal.shown() for terminal in terminals.of(project.id)], "shells": list(terminals.shells())}
 
 

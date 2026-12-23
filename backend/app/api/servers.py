@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.api.projects import project_for
+from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import servers
+from app.runtime import projects, servers, stacks
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -39,12 +39,34 @@ class OwnRequest(BaseModel):
     servers: list[OwnServer] = Field(max_length=servers.MOST_OWN)  # the whole list
 
 
+class NewProject(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)  # of the folder that is made, and of the project
+    stack: str = Field(min_length=1, max_length=80)
+    where: str = Field(min_length=1, max_length=1000)  # the folder it is made in
+    git: bool = True  # start a git repository in it
+
+
+class OwnStack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    steps: list[str] = Field(max_length=stacks.MOST_STEPS)  # commands, run in the new folder one after another
+
+
+class OwnStacks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stacks: list[OwnStack] = Field(max_length=stacks.MOST_OWN)  # the whole list
+
+
 def done(work):
     try:
         return work()
     except LookupError:
         raise HTTPException(status_code=404, detail="Server not found")
-    except servers.Refused as error:
+    except (servers.Refused, stacks.Refused) as error:
         raise HTTPException(status_code=422, detail=str(error))
 
 
@@ -81,3 +103,25 @@ def set_own_servers(project_id: uuid.UUID, body: OwnRequest, session: Session = 
     done(lambda: servers.set_own(session, project, [server.model_dump() for server in body.servers]))
 
     return servers.listing(project)
+
+
+@router.get("/stacks")
+def list_stacks(session: Session = Depends(get_session), user=Depends(current_user)):
+    """What a new project can be started as, and the folder new projects go in."""
+    return stacks.offered(session, owner_of(user))
+
+
+@router.put("/stacks/own")
+def set_own_stacks(body: OwnStacks, session: Session = Depends(get_session), user=Depends(current_user)):
+    done(lambda: stacks.set_own(session, owner_of(user), [stack.model_dump() for stack in body.stacks]))
+
+    return stacks.offered(session, owner_of(user))
+
+
+@router.post("/projects/new", status_code=201)
+def new_project(body: NewProject, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Makes a new project of the chosen stack and starts setting it up. Answers with the project, and the terminal its
+    set-up runs in when it has one."""
+    project, terminal = done(lambda: stacks.create(session, owner_of(user), body.name, body.stack, body.where, body.git))
+
+    return {"project": projects.shown(session, project), "terminal": terminal.shown() if terminal else None}

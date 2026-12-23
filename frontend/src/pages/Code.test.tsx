@@ -109,7 +109,7 @@ describe('Code', () => {
     vi.mocked(api.getProjects).mockResolvedValue([]);
     renderCode();
 
-    expect(await screen.findByText('No projects yet. Open a folder to start.')).toBeInTheDocument();
+    expect(await screen.findByText('No projects yet. Start a new one, or open a folder you already have.')).toBeInTheDocument();
   });
 
   it('opens a folder as a project and goes straight into it', async () => {
