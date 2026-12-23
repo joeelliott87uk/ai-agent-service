@@ -27,9 +27,7 @@ import {
     deleteConversation,
     deletePanelDoc,
     decideApproval,
-    getActivity,
     getAgents,
-    getApprovals,
     getChat,
     getJob,
     getPanel,
@@ -73,6 +71,7 @@ import {
     type Workflow,
     type WorkflowState,
 } from '../api';
+import { watchAgent } from '../live';
 import { ACCEPTED, MAX_DOCUMENTS, MAX_IMAGES, fileProblem, readImage, withoutDocuments, type Attached } from '../images';
 
 const APPROVAL_CHECK_MS = 800;
@@ -409,32 +408,11 @@ export default function Home() {
             return;
         }
 
-        const agentId = agent.id;
-        let stopped = false;
-
-        async function check() {
-            try {
-                const waiting = await getApprovals(agentId);
-                if (!stopped) setApprovals(waiting.filter(item => !answered.current.has(item.id)));
-            } catch {
-                // Try again on the next tick
-            }
-
-            try {
-                const doing = await getActivity(agentId);
-                if (!stopped) setActivity(doing);
-            } catch {
-                // The activity line is a nicety, so a missed check is fine
-            }
-        }
-
-        check();
-        const timer = setInterval(check, APPROVAL_CHECK_MS);
-
-        return () => {
-            stopped = true;
-            clearInterval(timer);
-        };
+        // The server sends each change as it happens. Where it cannot, the page asks every APPROVAL_CHECK_MS instead
+        return watchAgent(agent.id, live => {
+            if (live.approvals) setApprovals(live.approvals.filter(item => !answered.current.has(item.id)));
+            if (live.activity) setActivity(live.activity);
+        }, APPROVAL_CHECK_MS);
     }, [loading, agent?.id]);
 
     // Keep the newest message in view unless user scrolled up

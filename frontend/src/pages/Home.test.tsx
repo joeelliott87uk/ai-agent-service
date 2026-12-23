@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Home from './Home';
@@ -522,6 +522,50 @@ describe('approvals', () => {
     await screen.findByPlaceholderText('Message Luna...');
 
     expect(api.getApprovals).not.toHaveBeenCalled();
+  });
+
+  it('shows a card the moment the server sends it, without asking for it', async () => {
+    const made: { url: string; onmessage: ((event: { data: string }) => void) | null; onerror: (() => void) | null; closed: boolean }[] = [];
+
+    class FakeSource {
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      closed = false;
+
+      constructor(public url: string) {
+        made.push(this);
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    vi.stubGlobal('EventSource', FakeSource);
+
+    try {
+      const reply = waitingReply();
+      const user = userEvent.setup();
+      renderHome();
+
+      await send(user, 'Luna', 'write it');
+      await vi.waitFor(() => expect(made).toHaveLength(1));
+
+      expect(made[0].url).toBe('/api/agents/1/stream');
+
+      const live = { activity: { running: true, steps: 1, tool: 'write_file', detail: 'notes.txt', seconds: 2, events: [] }, approvals: [writeRequest], job: { status: 'running' } };
+      act(() => made[0].onmessage?.({ data: JSON.stringify(live) }));
+
+      expect(await screen.findByText('Luna wants to write a file')).toBeInTheDocument();
+      expect(api.getApprovals).not.toHaveBeenCalled();
+
+      reply('Written');
+
+      expect(await screen.findByText('Written')).toBeInTheDocument();
+      await vi.waitFor(() => expect(made[0].closed).toBe(true));  // nobody listens once the reply is in
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
