@@ -15,6 +15,7 @@ vi.mock('../api', async importOriginal => ({
   setProjectAgent: vi.fn(),
   setProjectLocks: vi.fn(),
   getProjectFiles: vi.fn(),
+  getProjectFile: vi.fn(),
   browseFolders: vi.fn(),
 }));
 
@@ -48,7 +49,11 @@ const work: FolderBrowse = { path: 'C:\\Work', name: 'Work', parent: 'C:\\', fol
 const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent: work.path, folders: [], roots: work.roots };
 
 // The editor itself is the browser's business. Here it is enough that the page reaches it
-vi.mock('../components/CodeEditor', () => ({ default: () => <div data-testid="codeEditor" /> }));
+vi.mock('../components/CodeEditor', () => ({
+  default: ({ file, onChange }: { file: { path: string; content: string }; onChange: (path: string, content: string) => void }) => (
+    <textarea aria-label="Editor text" data-testid="codeEditor" value={file.content} onChange={e => onChange(file.path, e.target.value)} />
+  ),
+}));
 
 // The chat with an agent is Home's own, and is tested there. Here it is enough that the window puts it in its panel
 vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[] } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} /> }));
@@ -147,11 +152,12 @@ describe('Code', () => {
   it('shows who is in a project and what is locked', async () => {
     const user = userEvent.setup();
     renderCode('/code/p-1');
+    expect(await screen.findByRole('heading', { name: 'lab', level: 1 })).toBeInTheDocument();
+
     await view(user, 'Agents in this project');
 
     const agents = within(await screen.findByRole('region', { name: 'Agents in this project' }));
 
-    expect(screen.getByRole('heading', { name: 'lab', level: 1 })).toBeInTheDocument();
     expect(agents.getByText('In this project')).toBeInTheDocument();
     expect(agents.getByRole('button', { name: 'Take Luna out' })).toBeInTheDocument();
     expect(agents.getByRole('button', { name: 'Let Miles in' })).toBeInTheDocument();
@@ -285,8 +291,7 @@ describe('Code', () => {
     renderCode('/code/p-2');
     await view(user, 'Agents in this project');
 
-    expect(await screen.findByText('Missing')).toBeInTheDocument();
-    expect(screen.getByText("This project's folder is no longer on this computer.")).toBeInTheDocument();
+    expect(await screen.findByText("This project's folder is no longer on this computer.")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Let Luna in' })).toBeDisabled();
   });
 
@@ -374,14 +379,36 @@ describe('Code', () => {
     expect(screen.getByRole('tree').closest('.ideSide')).toHaveStyle({ width: '176px' });
   });
 
-  it('goes back to the projects, and to the other pages, from the strip', async () => {
+  it('has the logo and the pages across the top, and goes back to the projects from there', async () => {
     const user = userEvent.setup();
     renderCode('/code/p-1');
 
-    await user.click(await screen.findByRole('button', { name: 'All projects' }));
+    const pages = within(await screen.findByRole('navigation', { name: 'Pages' }));
+
+    expect(screen.getByRole('img', { name: 'AI Agent Service' })).toBeInTheDocument();
+    expect(pages.getAllByRole('link').map(link => link.textContent)).toEqual(['Home', 'Agents', 'Code']);
+    expect(pages.getByRole('link', { name: 'Code' })).toHaveClass('active');
+
+    await user.click(pages.getByRole('link', { name: 'Code' }));
 
     expect(await screen.findByRole('heading', { name: 'Code' })).toBeInTheDocument();
     expect(screen.getByText('C:\\Work\\site')).toBeInTheDocument();
+  });
+
+  it('asks before leaving a project with work that is not saved, and stays when the answer is no', async () => {
+    vi.mocked(api.getProjectFiles).mockResolvedValue({ path: '', more: false, entries: [{ name: 'notes.md', path: 'notes.md', kind: 'file', size: 2, locked_by: null }] });
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'a\n', version: 'v1', bom: false, locked_by: null });
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('treeitem', { name: 'notes.md' }));
+    await user.type(await screen.findByLabelText('Editor text'), 'more');
+    await user.click(screen.getByRole('link', { name: 'Home' }));
+
+    expect(ask).toHaveBeenCalledWith('Leave lab? What you changed in notes.md and have not saved will be lost.');
+    expect(screen.getByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
+    ask.mockRestore();
   });
 
   it('says so when the address is of a project that is no longer open', async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Bot, Files, Home as HomeIcon, LayoutGrid, Lock, PanelBottom, PanelLeft, PanelRight, Search, Settings, Users, type LucideIcon } from 'lucide-react';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { Bot, Files, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import logo from '../assets/logo.svg';
 import { setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
 import type { Command } from './CommandPalette';
@@ -12,6 +13,13 @@ const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
+];
+
+// The pages of the app, across the top of the window the same as they are down the side of every other page
+const PAGES: { to: string; name: string; icon: LucideIcon }[] = [
+    { to: '/', name: 'Home', icon: HomeIcon },
+    { to: '/agents', name: 'Agents', icon: Bot },
+    { to: '/code', name: 'Code', icon: SquareTerminal },
 ];
 
 // How the window is laid out: which panels are open and how big each is, in pixels. It is kept in this browser, so the
@@ -133,13 +141,24 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: shape.bottom ? 'Hide the terminal panel' : 'Show the terminal panel', keys: 'Ctrl+J', run: toggles.bottom },
         { name: shape.right ? 'Hide the agents panel' : 'Show the agents panel', keys: 'Ctrl+Alt+B', run: toggles.right },
         ...SIDES.filter(side => side.id !== shape.side).map(side => ({ name: `Show: ${side.name}`, run: () => show(side.id) })),
-        { name: 'All projects', run: () => navigate('/code') },
+        { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
-        { name: 'Go to Home', run: () => navigate('/') },
-        { name: 'Go to Agents', run: () => navigate('/agents') },
+        ...PAGES.filter(page => page.to !== '/code').map(page => ({ name: `Go to ${page.name}`, run: () => leave(page.to) })),
     ];
 
     const files = useProjectFiles(project, onChange, more);
+    const unsaved = useRef(files.unsaved);
+
+    unsaved.current = files.unsaved;
+
+    // Goes to another page. Work that is not saved would be lost by that, so it asks first
+    function leave(to: string) {
+        const lost = unsaved.current;
+
+        if (lost.length > 0 && !window.confirm(`Leave ${project.name}? What you changed in ${lost.join(', ')} and have not saved will be lost.`)) return;
+
+        navigate(to);
+    }
 
     useEffect(() => {
         function handleKey(e: KeyboardEvent) {
@@ -166,7 +185,17 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     return (
         <div className={`ide ${files.dark ? 'dark' : ''}`}>
             <header className="ideTop">
-                <h1 className="ideName" title={project.path}>{project.name}{project.missing && <span className="folderTag">Missing</span>}</h1>
+                <div className="ideLeft">
+                    <a href="/" className="ideLogo" onClick={e => { e.preventDefault(); leave('/'); }}><img src={logo} alt="AI Agent Service" /></a>
+                    <nav className="ideNav" aria-label="Pages">
+                        {PAGES.map(page => (
+                            <NavLink key={page.to} to={page.to} end={page.to === '/'} title={page.to === '/code' ? 'All projects' : undefined} onClick={e => { e.preventDefault(); leave(page.to); }}>
+                                <page.icon size={15} />
+                                <span>{page.name}</span>
+                            </NavLink>
+                        ))}
+                    </nav>
+                </div>
                 <button type="button" className="ideSearch" title="Find a file by name (Ctrl+P), or everything that can be done here (Ctrl+Shift+P)" onClick={files.find}>
                     <Search size={14} />
                     <span>Search files or run a command</span>
@@ -186,16 +215,13 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         </button>
                     ))}
                     <span className="ideRailSpace" />
-                    <button type="button" className="ideButton" aria-label="All projects" title="All projects" onClick={() => navigate('/code')}><LayoutGrid size={18} /></button>
-                    <button type="button" className="ideButton" aria-label="Home" title="Home" onClick={() => navigate('/')}><HomeIcon size={18} /></button>
-                    <button type="button" className="ideButton" aria-label="Agents" title="Agents" onClick={() => navigate('/agents')}><Bot size={18} /></button>
                     <button type="button" className="ideButton" aria-label="Editor settings" title="Editor settings" onClick={files.set}><Settings size={18} /></button>
                 </nav>
 
                 {side && (
                     <>
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
-                            {side.id === 'files' && (project.missing ? <div className="codeNone">This project's folder is no longer on this computer.</div> : files.tree)}
+                            {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}

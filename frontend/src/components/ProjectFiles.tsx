@@ -473,7 +473,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const tree = (
         <aside className="codeTree" aria-label="Files">
             <div className="treeHead">
-                <span>Files</span>
+                <h1 title={project.path}>{project.name}</h1>
                 <button type="button" className="treeButton" aria-label="New file" title="New file" onClick={() => setNaming({ what: 'file', value: beside() })}><FilePlus size={15} /></button>
                 <button type="button" className="treeButton" aria-label="New folder" title="New folder" onClick={() => setNaming({ what: 'folder', value: beside() })}><FolderPlus size={15} /></button>
                 <button type="button" className="treeButton" aria-label="Read the files again" title="Read the files again" onClick={refresh}><RefreshCw size={14} /></button>
@@ -574,6 +574,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
 
     return {
         tree, editor, status, extras,
+        unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
         find: () => setFinding(true),
         command: () => setCommanding(true),

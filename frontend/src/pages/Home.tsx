@@ -999,7 +999,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
                         </select>
                     )}
                     <button type="button" className="modelPicker" aria-label="Secrets and servers" title="Keys, your server and tool servers. Open at any time, even mid-run." onClick={() => setShowSecrets(true)}>
-                        <KeyRound size={14} /> Secrets
+                        <KeyRound size={14} /><span>Secrets</span>
                     </button>
                     {agent && picked && (
                         <select
@@ -1015,7 +1015,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
                             <option value="0">Limit: none for this job</option>
                         </select>
                     )}
-                    {agent && inUse && (
+                    {agent && inUse && !(place && !elsewhere) && (
                         <button type="button" className="folderChip" title={`${agent.name} works in ${inUse.path}`} onClick={() => setShowFolders(true)}>
                             <Folder size={14} />
                             {inUse.name}
