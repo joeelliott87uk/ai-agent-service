@@ -3,6 +3,7 @@ agent is, and any number of the owner's agents can be let into it. An agent that
 trusted-folder rules as before (see folders.py): it reaches nothing outside the folder and can never delete the folder.
 
 A project also holds the owner's locks: the files and folders in it that no agent may change (see locks.py)."""
+import os
 from pathlib import Path
 
 from sqlalchemy import select
@@ -14,6 +15,15 @@ from app.runtime.folders import Refused
 NAME_CHARS = 80
 MOST_LOCKS = 500
 MOST_LISTED = 1000  # the most entries shown for one folder
+MOST_EDITED_BYTES = 5_000_000  # a bigger file is not opened in the editor
+MOST_FOUND = 50  # the most files a search by name gives back
+MOST_SEARCHED = 50_000  # the most files a search by name looks at, so a huge folder cannot hold the page up
+BOM = b"\xef\xbb\xbf"
+NOT_SEARCHED = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".cache", ".pytest_cache"}  # folders of other people's files or built ones
+
+
+class Changed(Exception):
+    """A file was changed on disk after it was opened, so saving over it would lose that change."""
 
 
 def of(session, owner_id):
@@ -194,6 +204,142 @@ def entries(project, path=""):
     here = folder.relative_to(root).as_posix()
 
     return {"path": "" if here == "." else here, "entries": found, "more": len(items) > MOST_LISTED}
+
+
+def place(project, path):
+    """The real place a path in a project names. Links are followed first, so nothing reaches outside the folder."""
+    root = Path(project.path).resolve()
+    text = str(path or "").strip()
+
+    if not text:
+        raise Refused("Give the path of a file in the project.")
+
+    target = (root / text).resolve()
+
+    if target == root or not target.is_relative_to(root):
+        raise Refused("That is not inside the project.")
+
+    return root, target
+
+
+def version_of(target):
+    """What a file looked like when it was read: when it last changed and how big it was. A save hands this back, and is
+    refused when the file has changed since."""
+    seen = target.stat()
+
+    return f"{seen.st_mtime_ns}-{seen.st_size}"
+
+
+def read_file(project, path):
+    """A text file of the project, for the owner's editor. Its line endings come back exactly as they are on disk."""
+    root, target = place(project, path)
+
+    if not target.is_file():
+        raise Refused(f"{path} is not a file in the project.")
+
+    size = target.stat().st_size
+
+    if size > MOST_EDITED_BYTES:
+        raise Refused(f"{target.name} is {size / 1_000_000:.1f} MB, which is too large to open in the editor.")
+
+    version = version_of(target)
+    data = target.read_bytes()
+    marked = data.startswith(BOM)
+
+    try:
+        if b"\0" in data[:8192]:
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "binary")
+
+        content = data[len(BOM) if marked else 0:].decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{target.name} is not a text file, so it cannot be opened in the editor.")
+
+    return {
+        "path": target.relative_to(root).as_posix(), "name": target.name, "content": content, "version": version, "bom": marked,
+        "locked_by": locks.covering(root, target),
+    }
+
+
+def write_file(project, path, content, version=None, bom=False, create=False):
+    """Saves a file from the owner's editor, byte for byte as it was sent. The owner may change anything in their own
+    project, locked or not: a lock is for agents. An existing file is only saved over when it is still as it was when
+    it was opened (version), unless no version is given, which means "save mine over whatever is there"."""
+    root, target = place(project, path)
+    data = (BOM if bom else b"") + content.encode("utf-8")
+
+    if len(data) > MOST_EDITED_BYTES:
+        raise Refused("That is too large to save from the editor.")
+
+    if create:
+        if target.exists():
+            raise Refused(f"{path} is already in the project.")
+
+        if any(part in ("", ".", "..") or part != part.strip() for part in Path(str(path).replace("\\", "/")).parts):
+            raise Refused("Give a plain path, such as src/notes.md.")
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise Refused("That folder cannot be made.")
+    elif not target.is_file():
+        raise Refused(f"{path} is no longer a file in the project.")
+    elif version is not None and version_of(target) != version:
+        raise Changed(f"{target.name} was changed on disk after you opened it.")
+
+    try:
+        target.write_bytes(data)
+    except OSError as error:
+        raise Refused(f"{target.name} could not be saved: {error.strerror or error}.")
+
+    return {"path": target.relative_to(root).as_posix(), "name": target.name, "version": version_of(target), "locked_by": locks.covering(root, target)}
+
+
+def score(query, path):
+    """How well a file's path matches what was typed, lower being better, or None when it does not match at all. A match
+    in the file's own name beats one in its folders, and letters typed in order with gaps still match."""
+    name = path.rsplit("/", 1)[-1]
+
+    if query in name:
+        return (0, name.index(query), len(path))
+
+    if query in path:
+        return (1, path.index(query), len(path))
+
+    at = 0
+
+    for letter in query:
+        at = path.find(letter, at) + 1
+
+        if at == 0:
+            return None
+
+    return (2, at, len(path))
+
+
+def find_files(project, query):
+    """The files whose path matches what was typed, best first, for opening one quickly by name. With nothing typed it
+    gives the files nearest the top of the project."""
+    root = Path(project.path).resolve()
+    wanted = "".join(str(query or "").lower().replace("\\", "/").split())
+    found, looked = [], 0
+
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name not in NOT_SEARCHED)
+
+        for name in sorted(names):
+            looked += 1
+            path = (Path(folder) / name).relative_to(root).as_posix()
+            rank = score(wanted, path.lower()) if wanted else (path.count("/"), 0, len(path))
+
+            if rank is not None:
+                found.append((rank, path))
+
+        if looked >= MOST_SEARCHED:
+            break
+
+    found.sort()
+
+    return {"files": [path for _, path in found[:MOST_FOUND]], "more": len(found) > MOST_FOUND or looked >= MOST_SEARCHED}
 
 
 def find(session, project_id, owner_id):

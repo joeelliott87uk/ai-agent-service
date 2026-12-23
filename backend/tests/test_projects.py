@@ -283,6 +283,113 @@ def test_looking_through_a_project_never_leaves_it(home, folder, session, tmp_pa
         projects.entries(project, "way-out")
 
 
+# The owner's editor.
+
+def test_a_file_is_opened_exactly_as_it_is_on_disk(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    (folder / "src" / "windows.py").write_bytes(b"A = 1\r\nB = 2\r\n")
+    (folder / "src" / "marked.py").write_bytes(b"\xef\xbb\xbfNAME = 'caf\xc3\xa9'\n")
+
+    opened = projects.read_file(project, "src/windows.py")
+
+    assert (opened["path"], opened["name"], opened["content"], opened["bom"], opened["locked_by"]) == ("src/windows.py", "windows.py", "A = 1\r\nB = 2\r\n", False, None)
+    assert projects.read_file(project, "src/marked.py")["content"] == "NAME = 'café'\n" and projects.read_file(project, "src/marked.py")["bom"] is True
+
+
+def test_what_is_not_text_is_too_large_or_is_not_a_file_is_not_opened(home, folder, session, monkeypatch):
+    project = projects.open_folder(session, None, str(folder))
+    (folder / "data" / "latin.txt").write_bytes(b"caf\xe9")
+
+    for path, why in (("models/v1/weights.bin", "not a text file"), ("data/latin.txt", "not a text file"), ("src", "is not a file"), ("nowhere.py", "is not a file"), ("../outside.txt", "not inside"), ("", "Give the path")):
+        with pytest.raises(Refused, match=why):
+            projects.read_file(project, path)
+
+    monkeypatch.setattr(projects, "MOST_EDITED_BYTES", 5)
+
+    with pytest.raises(Refused, match="too large to open"):
+        projects.read_file(project, "src/train.py")
+
+
+def test_saving_writes_what_was_sent_byte_for_byte(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    (folder / "src" / "marked.py").write_bytes(b"\xef\xbb\xbfA = 1\r\n")
+    opened = projects.read_file(project, "src/marked.py")
+
+    saved = projects.write_file(project, "src/marked.py", "A = 2\r\nB = 'é'\r\n", opened["version"], opened["bom"])
+
+    assert (folder / "src" / "marked.py").read_bytes() == b"\xef\xbb\xbfA = 2\r\nB = '\xc3\xa9'\r\n"
+    assert saved["version"] != opened["version"] and saved["version"] == projects.read_file(project, "src/marked.py")["version"]
+
+
+def test_a_file_changed_on_disk_since_it_was_opened_is_not_saved_over(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    opened = projects.read_file(project, "src/train.py")
+    (folder / "src" / "train.py").write_text("STEPS = 5000  # an agent got here first\n", encoding="utf-8")
+
+    with pytest.raises(projects.Changed, match="train.py was changed on disk after you opened it"):
+        projects.write_file(project, "src/train.py", "STEPS = 11\n", opened["version"])
+
+    assert "an agent got here first" in (folder / "src" / "train.py").read_text(encoding="utf-8")
+
+    projects.write_file(project, "src/train.py", "STEPS = 11\n", None)  # the owner says: mine, over whatever is there
+
+    assert (folder / "src" / "train.py").read_text(encoding="utf-8") == "STEPS = 11\n"
+
+
+def test_the_owner_can_edit_what_is_locked_because_a_lock_is_for_agents(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    projects.lock(session, project, ["models"])
+    opened = projects.read_file(project, "models/notes.md")
+
+    assert opened["locked_by"] == "models"
+
+    saved = projects.write_file(project, "models/notes.md", "my own note\n", opened["version"])
+
+    assert saved["locked_by"] == "models" and (folder / "models" / "notes.md").read_text(encoding="utf-8") == "my own note\n"
+
+
+def test_a_new_file_is_made_with_its_folders_and_never_over_one_that_is_there(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+
+    made = projects.write_file(project, "docs/guide/start.md", "# Start\n", create=True)
+
+    assert made["path"] == "docs/guide/start.md" and (folder / "docs" / "guide" / "start.md").read_text(encoding="utf-8") == "# Start\n"
+
+    for path, why in (("src/train.py", "already in the project"), ("../escape.py", "not inside"), ("src/ /x.py", "plain path")):
+        with pytest.raises(Refused, match=why):
+            projects.write_file(project, path, "x", create=True)
+
+    assert (folder / "src" / "train.py").read_text(encoding="utf-8") == "STEPS = 10\n" and not (folder.parent / "escape.py").exists()
+
+
+def test_saving_a_file_that_has_gone_or_is_outside_is_refused(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+
+    for path, why in (("src/gone.py", "no longer a file"), ("../outside.txt", "not inside"), ("src", "no longer a file")):
+        with pytest.raises(Refused, match=why):
+            projects.write_file(project, path, "x", None)
+
+
+def test_a_file_is_found_by_typing_part_of_its_name_best_match_first(home, folder, session):
+    project = projects.open_folder(session, None, str(folder))
+    (folder / "src" / "trainer").mkdir()
+    (folder / "src" / "trainer" / "loop.py").write_text("", encoding="utf-8")
+    (folder / "node_modules" / "train").mkdir(parents=True)
+    (folder / "node_modules" / "train" / "index.js").write_text("", encoding="utf-8")
+
+    assert projects.find_files(project, "train")["files"] == ["src/train.py", "src/trainer/loop.py"]  # in the name first, then in a folder. Never node_modules
+    assert projects.find_files(project, "SRC Loop")["files"] == ["src/trainer/loop.py"]  # letters in order, gaps and capitals allowed
+    assert projects.find_files(project, "zzz") == {"files": [], "more": False}
+    assert projects.find_files(project, "")["files"][:2] == ["src/train.py", "models/notes.md"]  # nothing typed: the files nearest the top, shortest path first
+
+
+def test_a_search_gives_back_only_the_best_and_says_there_are_more(home, folder, session, monkeypatch):
+    project = projects.open_folder(session, None, str(folder))
+    monkeypatch.setattr(projects, "MOST_FOUND", 2)
+
+    assert projects.find_files(project, "")["more"] is True and len(projects.find_files(project, "")["files"]) == 2
+
+
 # What a lock stops.
 
 def test_the_file_tools_read_what_is_locked_and_never_write_it(home, folder, session):
@@ -533,6 +640,16 @@ def test_a_project_is_opened_agents_let_in_and_files_locked_through_the_api(home
     assert client.delete(f"{path}/agents/{agent.id}").json()["agents"] == []
     assert client.delete(f"{path}/agents/{agent.id}").status_code == 404
 
+    opened = client.get(f"{path}/file", params={"path": "src/train.py"}).json()
+
+    assert opened["content"] == "STEPS = 10\n"
+    assert client.put(f"{path}/file", json={"path": "src/train.py", "content": "STEPS = 12\n", "version": "stale"}).status_code == 409
+    assert client.put(f"{path}/file", json={"path": "src/train.py", "content": "STEPS = 12\n", "version": opened["version"]}).status_code == 200
+    assert client.put(f"{path}/file", json={"path": "src/new.py", "content": "", "create": True}).json()["path"] == "src/new.py"
+    assert client.put(f"{path}/file", json={"path": "src/new.py", "content": "", "create": True}).status_code == 422
+    assert client.get(f"{path}/file", params={"path": "models/v1/weights.bin"}).status_code == 422
+    assert client.get(f"{path}/find", params={"query": "train"}).json()["files"] == ["src/train.py"]
+
     listed = client.get(f"{path}/files", params={"path": "models"}).json()
 
     assert [(e["name"], e["locked_by"]) for e in listed["entries"]] == [("v1", "models"), ("notes.md", "models")]
@@ -569,6 +686,10 @@ def test_with_sign_in_on_a_project_is_only_its_owners(home, folder, provider, se
     assert client(sam).get("/projects").json() == [] and client(sam).get(path).status_code == 404
     assert client(sam).put(f"{path}/locks", json={"paths": []}).status_code == 404 and client(sam).delete(path).status_code == 404
     assert client(sam).get(f"{path}/files").status_code == 404 and client().get(f"{path}/files").status_code == 401
+    assert client(sam).get(f"{path}/file", params={"path": "src/train.py"}).status_code == 404
+    assert client(sam).put(f"{path}/file", json={"path": "src/train.py", "content": "mine now"}).status_code == 404
+    assert client(sam).get(f"{path}/find").status_code == 404
+    assert (folder / "src" / "train.py").read_text(encoding="utf-8") == "STEPS = 10\n"
     assert client(joe).put(f"{path}/agents/{sams_agent.id}").status_code == 404  # not Joe's agent to let in
     assert client(joe).get(path).json()["agents"] == []
 
