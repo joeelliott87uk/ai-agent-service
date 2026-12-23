@@ -7,6 +7,7 @@ import Home from '../pages/Home';
 import type { Command } from './CommandPalette';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import { useProjectFiles } from './ProjectFiles';
+import TerminalPanel from './TerminalPanel';
 
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
@@ -234,12 +235,11 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     {error && <div className="agentError editNote" role="alert">{error}</div>}
                     {project.missing ? <div className="editEmpty">This project's folder is no longer on this computer.</div> : files.editor}
 
-                    {shape.bottom && (
+                    {shape.bottom && !project.missing && (
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <div className="ideHead">Terminal</div>
-                                <div className="ideSoon">The terminal is the next thing to be built. It will run here, under your code.</div>
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} />
                             </section>
                         </>
                     )}

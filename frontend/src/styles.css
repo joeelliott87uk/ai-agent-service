@@ -4225,6 +4225,56 @@ button.lockName:hover{
     min-height: 0;
 }
 
+/* The terminals: a tab each across the top of the panel, and the chosen one filling the rest */
+
+.terminalHead{
+    gap: 0.25rem;
+    padding: 0 0.5rem 0 0;
+    font-weight: 400;
+}
+
+.terminalTabs{
+    flex: 1;
+    display: flex;
+    min-width: 0;
+    height: 100%;
+    overflow-x: auto;
+}
+
+.terminalShell{
+    max-width: 11rem;
+    height: 1.5rem;
+    padding: 0 0.25rem;
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: none;
+    color: var(--ide-icon);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.terminalShell option{
+    background: #ffffff;
+    color: #111111;
+}
+
+.terminalShell:hover{
+    background: var(--ide-hover);
+    color: var(--ide-text);
+}
+
+.terminalHost{
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 0.375rem 0 0 0.75rem;
+    overflow: hidden;
+}
+
+.terminalHost .xterm{
+    height: 100%;
+}
+
 .ideSoon{
     flex: 1;
     display: flex;

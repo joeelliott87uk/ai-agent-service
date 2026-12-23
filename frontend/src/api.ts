@@ -781,3 +781,29 @@ export async function deletePanelDoc(docId: string): Promise<void> {
   const response = await fetch(`/api/panel/docs/${docId}`, { method: 'DELETE' });
   if (!response.ok) throw await readError(response, 'Could not delete the document');
 }
+
+// The owner's own terminals in a project: real shells on this computer, which carry on while the page is away
+export type TerminalInfo = { id: string; name: string; number: number };
+export type TerminalList = { terminals: TerminalInfo[]; shells: string[] };
+
+export async function getTerminals(projectId: string): Promise<TerminalList> {
+  const response = await fetch(`/api/projects/${projectId}/terminals`);
+  if (!response.ok) throw await readError(response, 'Could not load the terminals');
+  return response.json();
+}
+
+// shell is one of the names getTerminals gave, or null for the first of them
+export async function startTerminal(projectId: string, shell: string | null): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${projectId}/terminals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shell }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start a terminal');
+  return response.json();
+}
+
+export async function closeTerminal(projectId: string, id: string): Promise<void> {
+  const response = await fetch(`/api/projects/${projectId}/terminals/${id}`, { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) throw await readError(response, 'Could not close the terminal');
+}

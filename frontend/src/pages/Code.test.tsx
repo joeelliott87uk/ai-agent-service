@@ -16,6 +16,8 @@ vi.mock('../api', async importOriginal => ({
   setProjectLocks: vi.fn(),
   getProjectFiles: vi.fn(),
   getProjectFile: vi.fn(),
+  getTerminals: vi.fn(),
+  startTerminal: vi.fn(),
   browseFolders: vi.fn(),
 }));
 
@@ -55,6 +57,9 @@ vi.mock('../components/CodeEditor', () => ({
   ),
 }));
 
+// A terminal is drawn by the browser. Here it is enough that the window puts one in its panel
+vi.mock('../components/TerminalView', () => ({ default: ({ id }: { id: string }) => <div data-testid="terminal" data-id={id} /> }));
+
 // The chat with an agent is Home's own, and is tested there. Here it is enough that the window puts it in its panel
 vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[] } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} /> }));
 
@@ -76,6 +81,8 @@ function renderCode(path = '/code') {
 
 beforeEach(() => {
   window.localStorage.clear();
+  vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [{ id: 't-1', name: 'PowerShell', number: 1 }], shells: ['PowerShell'] });
+  vi.mocked(api.startTerminal).mockReset();
   vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
   vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
   vi.mocked(api.browseFolders).mockReset().mockImplementation(async path => (path === shopFolder.path ? shopFolder : work));
@@ -299,7 +306,7 @@ describe('Code', () => {
     renderCode('/code/p-1');
 
     expect(await screen.findByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Terminal' })).toBeInTheDocument();
+    expect(await within(screen.getByRole('region', { name: 'Terminal' })).findByRole('tab', { name: 'PowerShell' })).toBeInTheDocument();
     expect(within(screen.getByRole('complementary', { name: 'Agents' })).getByTestId('chat')).toHaveAttribute('data-agents', '1');
     expect(screen.getByText('1 agent in this project')).toBeInTheDocument();
   });

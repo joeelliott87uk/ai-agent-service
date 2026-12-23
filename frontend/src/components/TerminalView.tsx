@@ -1,0 +1,101 @@
+import { useEffect, useRef } from 'react';
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal, type ITheme } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
+import { joinTerminal } from '../terminal';
+
+// What draws a terminal is xterm.js, the same as in VS Code. It is loaded from this app's own files, and only when a
+// terminal is first shown.
+
+// The sixteen colours programs print in, picked to be readable on the page's white. "White" text would vanish on it,
+// so it is a grey
+const LIGHT: ITheme = {
+    background: '#ffffff', foreground: '#111111', cursor: '#111111', cursorAccent: '#ffffff', selectionBackground: '#cfdcec',
+    black: '#111111', red: '#b42318', green: '#1a7f37', yellow: '#8a6100', blue: '#0b57d0', magenta: '#8250df', cyan: '#0f7b8a', white: '#6e6e6e',
+    brightBlack: '#555555', brightRed: '#d1242f', brightGreen: '#1f883d', brightYellow: '#9a6700', brightBlue: '#0969da', brightMagenta: '#a475f9', brightCyan: '#1b9aaa', brightWhite: '#8c8c8c',
+};
+const DARK: ITheme = { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4', cursorAccent: '#1e1e1e', selectionBackground: '#264f78' };
+
+// Keys the window keeps for itself while a terminal has the cursor: showing and hiding panels, finding a file, the
+// list of commands and saving. They are not sent to the shell
+const WINDOW_KEYS = new Set(['b', 'j', 'p', 's']);
+
+type TerminalViewProps = {
+    projectId: string;
+    id: string;
+    dark: boolean;
+    fontSize: number;
+    onEnded: () => void;  // its shell ended, or it was closed somewhere else
+};
+
+export default function TerminalView({ projectId, id, dark, fontSize, onEnded }: TerminalViewProps) {
+    const host = useRef<HTMLDivElement>(null);
+    const shown = useRef<{ terminal: Terminal; fit: () => void } | null>(null);
+    const ended = useRef(onEnded);
+
+    ended.current = onEnded;
+
+    useEffect(() => {
+        const terminal = new Terminal({
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize, theme: dark ? DARK : LIGHT, cursorBlink: true, scrollback: 10000,
+        });
+        const fitter = new FitAddon();
+        const joined = joinTerminal(projectId, id, bytes => terminal.write(bytes), () => ended.current());
+        let told = '';
+
+        // Makes the terminal as many columns and rows as fit in its panel, and tells the shell when that changes
+        function fit() {
+            if (!host.current || host.current.clientWidth === 0 || host.current.clientHeight === 0) return;
+
+            fitter.fit();
+
+            if (`${terminal.cols}x${terminal.rows}` !== told) {
+                told = `${terminal.cols}x${terminal.rows}`;
+                joined.resize(terminal.cols, terminal.rows);
+            }
+        }
+
+        terminal.loadAddon(fitter);
+        terminal.open(host.current!);
+        terminal.onData(joined.send);
+        terminal.attachCustomKeyEventHandler(e => {
+            if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey)) return true;
+
+            const key = e.key.toLowerCase();
+
+            if (key === 'c' && terminal.hasSelection()) {  // with something selected Ctrl+C copies it. With nothing selected it stops what is running
+                navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {});
+                terminal.clearSelection();
+                e.preventDefault();
+                return false;
+            }
+
+            return !(key === 'v' || WINDOW_KEYS.has(key));  // Ctrl+V is left to the browser, which pastes
+        });
+
+        const watch = new ResizeObserver(fit);
+
+        watch.observe(host.current!);
+        fit();
+        terminal.focus();
+        shown.current = { terminal, fit };
+
+        return () => {
+            shown.current = null;
+            watch.disconnect();
+            joined.leave();
+            terminal.dispose();
+        };
+    }, [projectId, id]);
+
+    // The owner's settings, as soon as they change
+    useEffect(() => {
+        if (!shown.current) return;
+
+        shown.current.terminal.options.theme = dark ? DARK : LIGHT;
+        shown.current.terminal.options.fontSize = fontSize;
+        shown.current.fit();
+    }, [dark, fontSize]);
+
+    return <div ref={host} className="terminalHost" data-testid="terminal" />;
+}

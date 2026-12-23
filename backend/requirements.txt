@@ -12,3 +12,4 @@ jsonschema>=4,<5
 pillow>=10,<14
 pypdf>=4,<8
 playwright>=1.48,<2
+pywinpty>=2,<4; sys_platform == "win32"

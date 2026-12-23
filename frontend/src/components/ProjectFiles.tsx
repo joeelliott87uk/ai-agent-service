@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, X } from 'lucide-react';
 import {
     CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
@@ -7,6 +7,7 @@ import {
 import { askEditor } from './editorActions';
 import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
 import CommandPalette, { type Command } from './CommandPalette';
+import LoadGuard from './LoadGuard';
 import QuickOpen from './QuickOpen';
 
 // The editor is heavy, so it is fetched when the first file is opened and not before
@@ -14,21 +15,6 @@ const CodeEditor = lazy(() => import('./CodeEditor'));
 
 const AUTOSAVE_MS = 1000;  // how long typing must pause before a file is saved by itself, when the owner has asked for that
 const DARK = new Set(['vs-dark', 'hc-black']);  // the editor's themes that are dark, so the frame around it goes dark with them
-
-// If the editor itself cannot be fetched, the page says so in its place and everything else carries on working
-class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
-    state = { failed: false };
-
-    static getDerivedStateFromError() {
-        return { failed: true };
-    }
-
-    render() {
-        if (!this.state.failed) return this.props.children;
-
-        return <div className="editEmpty" role="alert">The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.</div>;
-    }
-}
 
 // A file that has a tab. saved is what is on disk as far as this page knows, and current is what is in the editor
 type OpenFile = {
@@ -528,7 +514,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
             )}
 
             {shown ? (
-                <EditorGuard>
+                <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
                             projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
@@ -536,7 +522,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
                     </Suspense>
-                </EditorGuard>
+                </LoadGuard>
             ) : (
                 <div className="editEmpty">Open a file from the left, or press Ctrl+P to find one by name.</div>
             )}
@@ -575,6 +561,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     return {
         tree, editor, status, extras,
         unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
+        fontSize: settings.font_size,
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
         find: () => setFinding(true),
         command: () => setCommanding(true),
