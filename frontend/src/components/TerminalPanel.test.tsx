@@ -191,4 +191,19 @@ describe('TerminalPanel', () => {
     expect(screen.getByTestId('terminal')).toHaveAttribute('data-put', 'npm install');
     expect(screen.getByTestId('terminal')).toHaveAttribute('data-id', 't-2');
   });
+
+  it('has one more tab, read only, for what is not a terminal', async () => {
+    const user = userEvent.setup();
+    render(<TerminalPanel projectId="p-1" dark={false} fontSize={13} extra={{ name: 'Atlas (working)', body: <div>what Atlas runs</div> }} />);
+
+    const tab = await screen.findByRole('tab', { name: 'Atlas (working)' });
+
+    expect(screen.queryByText('what Atlas runs')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close Atlas (working)' })).not.toBeInTheDocument();
+
+    await user.click(tab);
+
+    expect(screen.getByText('what Atlas runs')).toBeInTheDocument();
+    expect(tab).toHaveAttribute('aria-selected', 'true');
+  });
 });

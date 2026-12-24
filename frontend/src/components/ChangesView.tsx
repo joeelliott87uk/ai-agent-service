@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Lock, Undo2 } from 'lucide-react';
+import { Check, ListOrdered, Lock, Undo2 } from 'lucide-react';
 import type { JobFile, ProjectJob } from '../api';
 import { folderOf, nameOf, queue, waits, type Changes } from '../changes';
 
@@ -7,6 +7,7 @@ type ChangesViewProps = {
     changes: Changes;
     shown: { jobId: string; path: string } | null;  // the change that has a tab, so its row is marked
     onShow: (jobId: string, path: string) => void;
+    onSteps?: (jobId: string) => void;  // opens everything the job did, step by step
 };
 
 type FileRowProps = { job: ProjectJob; file: JobFile; changes: Changes; active: boolean; onShow: (jobId: string, path: string) => void };
@@ -48,7 +49,7 @@ function FileRow({ job, file, changes, active, onShow }: FileRowProps) {
 // What agents have changed in the project. To review is the short list: only what still waits, from jobs that have
 // stopped, the one that finished first on top, so it is worked through as agents finish. History is everything, job by
 // job, newest first. A file opens side by side with how it was before the job, and is accepted or put back
-export default function ChangesView({ changes, shown, onShow }: ChangesViewProps) {
+export default function ChangesView({ changes, shown, onShow, onSteps }: ChangesViewProps) {
     const [history, setHistory] = useState(false);
     const { jobs, busy } = changes;
     const waiting = queue(jobs);
@@ -89,6 +90,7 @@ export default function ChangesView({ changes, shown, onShow }: ChangesViewProps
                                 <div className="accessName" title={job.goal}>{job.goal}</div>
                                 <div className="accessNote">{job.agent}, {how(job)}</div>
                             </div>
+                            {onSteps && <button type="button" className="treeButton" aria-label="Show the steps of this job" title="Every step: what it read, what it ran and what came back" onClick={() => onSteps(job.id)}><ListOrdered size={14} /></button>}
                             <button type="button" className="treeButton" disabled={busy || job.working || open.length === 0} aria-label="Accept every file of this job" title={job.working ? 'Review it once the job has stopped' : 'Accept every file'} onClick={() => changes.accept(job.id, open)}><Check size={14} /></button>
                             <button type="button" className="treeButton" disabled={busy || job.working || job.files.every(file => file.state === 'put back')} aria-label="Undo this job" title={job.working ? 'Stop the job before undoing it' : 'Undo the whole job'} onClick={() => undo(job)}><Undo2 size={14} /></button>
                         </div>

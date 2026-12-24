@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { CodeSettings } from '../api';
+import type { FileMarks, CodeSettings } from '../api';
 import { EDITOR_ACTION } from './editorActions';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -49,6 +49,7 @@ type CodeEditorProps = {
     onSave: () => void;
     onQuickOpen: () => void;
     onCommands: () => void;
+    marks?: FileMarks | null;  // the lines an agent changed that still wait to be reviewed, marked down the side
     onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
 
@@ -60,10 +61,11 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, onChange, onSave, onQuickOpen, onCommands, onPlace }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, marks, onChange, onSave, onQuickOpen, onCommands, onPlace }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
+    const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
     const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace });
 
     calls.current = { onChange, onSave, onQuickOpen, onCommands, onPlace };
@@ -138,6 +140,25 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         editor.current?.focus();
         tell();
     }, [projectId, file.path, file.revision]);
+
+    // Comes after the file is shown, so the lines it marks are there to be marked.
+    // What an agent changed in this file and the owner has not settled yet, as a bar down the side of those lines: green
+    // for lines it added or changed, and a red tick where it took lines out
+    useEffect(() => {
+        const said = marks ? `${marks.working ? 'Being changed' : 'Changed'} by ${marks.agent}, waiting for your review` : '';
+        const last = editor.current?.getModel()?.getLineCount() ?? 0;
+        const shown = (marks?.lines ?? []).filter(([first]) => first <= last).map(([first, end]) => ({
+            range: new monaco.Range(first, 1, Math.min(end, last), 1),
+            options: { isWholeLine: true, linesDecorationsClassName: `agentMark${marks?.working ? ' working' : ''}`, linesDecorationsTooltip: said, overviewRuler: { color: '#1a7f3780', position: monaco.editor.OverviewRulerLane.Left } },
+        }));
+        const gone = (marks?.removed_after ?? []).filter(line => line <= last).map(line => ({
+            range: new monaco.Range(Math.max(line, 1), 1, Math.max(line, 1), 1),
+            options: { linesDecorationsClassName: line < 1 ? 'agentGone above' : 'agentGone', linesDecorationsTooltip: `${marks?.agent} took lines out here` },
+        }));
+
+        marked.current?.clear();
+        marked.current = editor.current?.createDecorationsCollection([...shown, ...gone]) ?? null;
+    }, [marks, file.path, file.revision]);
 
     // A file whose tab was closed is let go of
     useEffect(() => {

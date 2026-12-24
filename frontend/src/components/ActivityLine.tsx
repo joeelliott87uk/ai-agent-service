@@ -67,6 +67,11 @@ const LABELS: Record<string, string> = {
     team_note: 'Added a team note',
 };
 
+// How a finished call reads, for anything that lists steps
+export function labelForTool(tool: string) {
+    return LABELS[tool] ?? sentence(plainTool(tool));
+}
+
 // What a tool is doing, as it is said while it runs
 export function phraseForTool(tool: string) {
     return PHRASES[tool] ?? `Using ${plainTool(tool)}`;

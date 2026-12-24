@@ -5639,3 +5639,249 @@ body.resizing{
 .ide.dark .serverProof.met{
     color: var(--ide-dim);
 }
+
+/* Lines an agent changed and the owner has not settled, as a bar down the side of the editor */
+
+.agentMark{
+    width: 3px !important;
+    margin-left: 4px;
+    background: #1a7f37;
+}
+
+.agentMark.working{
+    background: #9a6700;
+}
+
+.agentGone{
+    width: 0 !important;
+    height: 0 !important;
+    margin-left: 2px;
+    border: 4px solid transparent;
+    border-left-color: #c62828;
+    transform: translateY(0.75em);
+}
+
+.agentGone.above{
+    transform: translateY(-0.25em);
+}
+
+/* The same in the tree: a letter after a file an agent changed, a dot after a folder that holds one */
+
+.treeTouch{
+    flex-shrink: 0;
+    width: 1rem;
+    margin-left: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-align: center;
+    color: #9a6700;
+}
+
+.treeTouch.added{
+    color: #1a7f37;
+}
+
+.treeTouch.deleted{
+    color: #c62828;
+}
+
+.treeTouch.inside{
+    color: var(--ide-dim);
+}
+
+.ide.dark .treeTouch{
+    color: #d29922;
+}
+
+.ide.dark .treeTouch.added{
+    color: #3fb950;
+}
+
+.ide.dark .treeTouch.inside{
+    color: var(--ide-dim);
+}
+
+/* One block of a changed file at a time, under the file's own bar */
+
+.diffBlocks{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+}
+
+.diffBlocks .diffNote{
+    margin-right: 0.25rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.diffBlocks .secondaryButton{
+    flex-shrink: 0;
+    min-width: 5.5rem;
+    margin-left: 0.25rem;
+    padding: 0.1875rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.ide.dark .diffBlocks .secondaryButton{
+    border-color: #4a4a4a;
+    background: #2d2d2d;
+    color: #e0e0e0;
+}
+
+/* What an agent runs, in the terminal panel, and every step of a job in a tab of its own */
+
+.editTabName.readOnly{
+    font-style: italic;
+}
+
+.agentCommands,
+.stepsList{
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+}
+
+.agentCommands{
+    padding: 0.5rem 0.75rem;
+}
+
+.agentCommandsHead{
+    margin-bottom: 0.5rem;
+    font-family: inherit;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.agentCommand{
+    margin-bottom: 0.625rem;
+}
+
+.agentCommandLine{
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.agentCommandLine code{
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.agentPrompt{
+    flex-shrink: 0;
+    color: var(--ide-dim);
+}
+
+.agentCommandState{
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.agentCommandState.failed,
+.agentCommandState.exited{
+    color: #c62828;
+}
+
+.ide.dark .agentCommandState.failed,
+.ide.dark .agentCommandState.exited{
+    color: #f85149;
+}
+
+.agentCommand pre,
+.stepPart pre{
+    margin-top: 0.25rem;
+    padding: 0.375rem 0.5rem;
+    max-height: 20rem;
+    overflow: auto;
+    border-radius: 0.375rem;
+    background: var(--ide-hover);
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.stepsView{
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.stepsList{
+    padding: 0.5rem 0.75rem 1rem;
+    list-style: none;
+}
+
+.stepSaid{
+    margin: 0.5rem 0 0.5rem 1.375rem;
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--ide-dim);
+    white-space: pre-wrap;
+}
+
+.stepHead{
+    display: grid;
+    grid-template-columns: 0.875rem 2rem 9rem minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.5rem;
+    width: 100%;
+    min-height: 1.75rem;
+    padding: 0 0.25rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.stepHead:hover{
+    background: var(--ide-hover);
+}
+
+.stepNumber{
+    color: var(--ide-dim);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.stepName{
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+}
+
+.stepDetail{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--ide-dim);
+}
+
+.stepBody{
+    margin: 0.25rem 0 0.75rem 3.875rem;
+}
+
+.stepPart{
+    margin-bottom: 0.5rem;
+}
+
+.stepPartName{
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}

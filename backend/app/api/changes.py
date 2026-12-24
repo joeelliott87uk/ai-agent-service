@@ -16,6 +16,13 @@ class PathsRequest(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=500)  # inside the project, with forward slashes
 
 
+class BlockRequest(BaseModel):
+    path: str
+    seen: str  # what the file held when the block was shown, as the answer that showed it named it
+    was: tuple[int, int]  # the block's lines before the job: first and last, with last 0 when the job added it
+    now: tuple[int, int]  # and its lines now, with last 0 when the job removed it
+
+
 def job_for(session, project, run_id):
     try:
         return changes.find(session, project, run_id)
@@ -79,3 +86,31 @@ def undo_job(project_id: uuid.UUID, run_id: uuid.UUID, session: Session = Depend
         raise refused(error)
 
     return {"done": done, "job": changes.shown(session, project, record)}
+
+
+@router.post("/projects/{project_id}/jobs/{run_id}/reject-block")
+def reject_block(project_id: uuid.UUID, run_id: uuid.UUID, body: BlockRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Puts one block of a changed file back as it was before the job, and leaves the rest of the file alone."""
+    project = project_for(session, project_id, user)
+    record = job_for(session, project, run_id)
+
+    try:
+        changes.put_back_block(session, project, record, body.path, body.seen, body.was, body.now)
+    except (changes.Refused, ValueError, UnicodeDecodeError, OSError) as error:
+        raise refused(error)
+
+    return changes.shown(session, project, record)
+
+
+@router.get("/projects/{project_id}/jobs/{run_id}/steps")
+def list_steps(project_id: uuid.UUID, run_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Every step of a job: what it used, what it was given and what came back."""
+    project = project_for(session, project_id, user)
+
+    return changes.steps(session, job_for(session, project, run_id))
+
+
+@router.get("/projects/{project_id}/marks")
+def read_marks(project_id: uuid.UUID, path: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The lines of a file an agent changed that still wait for the owner, for the editor to mark. Null when there are none."""
+    return changes.marks(session, project_for(session, project_id, user), path)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import Code from './Code';
@@ -19,6 +19,8 @@ vi.mock('../api', async importOriginal => ({
   getTerminals: vi.fn(),
   getServers: vi.fn(),
   getProjectJobs: vi.fn(),
+  getFileMarks: vi.fn(),
+  getJobSteps: vi.fn(),
   acceptJobFiles: vi.fn(),
   startTerminal: vi.fn(),
   browseFolders: vi.fn(),
@@ -55,8 +57,8 @@ const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent:
 
 // The editor itself is the browser's business. Here it is enough that the page reaches it
 vi.mock('../components/CodeEditor', () => ({
-  default: ({ file, onChange }: { file: { path: string; content: string }; onChange: (path: string, content: string) => void }) => (
-    <textarea aria-label="Editor text" data-testid="codeEditor" value={file.content} onChange={e => onChange(file.path, e.target.value)} />
+  default: ({ file, marks, onChange }: { file: { path: string; content: string }; marks?: { lines: [number, number][] } | null; onChange: (path: string, content: string) => void }) => (
+    <textarea aria-label="Editor text" data-testid="codeEditor" data-marks={JSON.stringify(marks?.lines ?? null)} value={file.content} onChange={e => onChange(file.path, e.target.value)} />
   ),
 }));
 
@@ -106,6 +108,8 @@ beforeEach(() => {
   vi.mocked(api.startTerminal).mockReset();
   vi.mocked(api.getServers).mockReset().mockResolvedValue([]);
   vi.mocked(api.getProjectJobs).mockReset().mockResolvedValue([]);
+  vi.mocked(api.getFileMarks).mockReset().mockResolvedValue(null);
+  vi.mocked(api.getJobSteps).mockReset().mockResolvedValue([]);
   vi.mocked(api.acceptJobFiles).mockReset();
   vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
   vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
@@ -484,6 +488,65 @@ describe('Code', () => {
     expect(await screen.findByTestId('diff')).toHaveAttribute('data-path', 'src/routes.py');
     expect(api.acceptJobFiles).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(screen.getByTestId('chat')).toHaveAttribute('data-looking', 'src/routes.py'));
+  });
+
+  it('marks what an agent changed in the tree and down the side of the editor, and shows its commands and steps', async () => {
+    const user = userEvent.setup();
+    const working: ProjectJob = { ...job, status: 'running', working: true, files: [{ ...job.files[0], path: 'notes.md' }, job.files[1]] };
+    vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'src'
+      ? { path: 'src', more: false, entries: [{ name: 'routes.py', path: 'src/routes.py', kind: 'file', size: 2, locked_by: null }] }
+      : { path: '', more: false, entries: [{ name: 'src', path: 'src', kind: 'folder', size: null, locked_by: null }, { name: 'notes.md', path: 'notes.md', kind: 'file', size: 2, locked_by: null }] }));
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'a\nb\n', version: 'v1', bom: false, locked_by: null });
+    vi.mocked(api.getProjectJobs).mockResolvedValue([working]);
+    vi.mocked(api.getFileMarks).mockResolvedValue({ job_id: 'j-1', agent: 'Luna', working: true, lines: [[2, 2]], removed_after: [] });
+    vi.mocked(api.getJobSteps).mockResolvedValue([{ kind: 'tool', seq: 1, id: 'a', tool: 'run_command', detail: 'pytest -q', arguments: { command: 'pytest -q' }, result: '3 passed', cut: false, status: 'ok', note: null }]);
+    renderCode('/code/p-1');
+
+    const file = await screen.findByRole('treeitem', { name: /notes\.md/ });
+
+    expect(await within(file).findByLabelText('Changed by an agent')).toHaveTextContent('M');
+    expect(within(screen.getByRole('treeitem', { name: /^src/ })).getByLabelText('An agent changed something in here')).toBeInTheDocument();
+
+    await user.click(file);
+
+    await vi.waitFor(() => expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-marks', '[[2,2]]'));
+    expect(api.getFileMarks).toHaveBeenCalledWith('p-1', 'notes.md');
+
+    await user.click(screen.getByRole('tab', { name: 'Luna (working)' }));  // in the terminal panel, read only
+
+    expect(await screen.findByRole('log', { name: 'Commands Luna ran' })).toHaveTextContent('pytest -q');
+    expect(screen.getByRole('log', { name: 'Commands Luna ran' })).toHaveTextContent('3 passed');
+
+    await view(user, 'Changes');
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    await user.click(screen.getByRole('button', { name: 'Show the steps of this job' }));
+
+    expect(await screen.findByRole('tab', { name: 'Steps: Luna', selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole('list', { name: 'Steps of the job' })).toHaveTextContent('Ran');
+  });
+
+  it('shows what is on disk again when a file with nothing typed in it changes there, and leaves one being typed in alone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    vi.mocked(api.getProjectFiles).mockResolvedValue({ path: '', more: false, entries: [{ name: 'notes.md', path: 'notes.md', kind: 'file', size: 2, locked_by: null }] });
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'first\n', version: 'v1', bom: false, locked_by: null });
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('treeitem', { name: 'notes.md' }));
+
+    expect(await screen.findByLabelText('Editor text')).toHaveValue('first\n');
+
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'by an agent\n', version: 'v2', bom: false, locked_by: null });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+
+    expect(screen.getByLabelText('Editor text')).toHaveValue('by an agent\n');
+
+    await user.type(screen.getByLabelText('Editor text'), 'mine');
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'again\n', version: 'v3', bom: false, locked_by: null });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+
+    expect((screen.getByLabelText('Editor text') as HTMLTextAreaElement).value).toContain('mine');  // what is being typed is never replaced
+    vi.useRealTimers();
   });
 
   it('says so when the address is of a project that is no longer open', async () => {

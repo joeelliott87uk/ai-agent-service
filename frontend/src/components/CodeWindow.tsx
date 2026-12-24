@@ -5,7 +5,8 @@ import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft,
 import logo from '../assets/logo.svg';
 import { askAddress, setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
-import { following, nameOf, queue, useChanges } from '../changes';
+import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
+import AgentCommands from './AgentCommands';
 import ChangesView from './ChangesView';
 import type { Command } from './CommandPalette';
 import LoadGuard from './LoadGuard';
@@ -14,6 +15,7 @@ import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import ServerControl from './ServerControl';
 import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
+import StepsView from './StepsView';
 import TerminalPanel from './TerminalPanel';
 
 // The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
@@ -169,6 +171,9 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
     const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
     const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
+    const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
+    const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
+    const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
     const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
     const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
     const files = useProjectFiles(project, onChange, more, [
@@ -182,12 +187,14 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                             key={`${diff.jobId} ${diff.path}`} projectId={project.id} jobId={diff.jobId} path={diff.path} file={diffFile} theme={look.current.theme} fontSize={look.current.fontSize}
                             moved={changes.moved} busy={changes.busy} left={changes.waiting} onAccept={() => settle('accept')} onReject={() => settle('reject')}
                             onSkip={following(changes.jobs, diff) ? () => setDiff(following(changes.jobs, diff)) : null}
+                            onRejectBlock={(seen, block) => rejectBlock(seen, block)}
                         />
                     </Suspense>
                 </LoadGuard>
             ),
         }] : []),
-    ]);
+        ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
+    ], { touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}` });
 
     look.current = { theme: files.theme, fontSize: files.fontSize };
 
@@ -204,6 +211,21 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showDiff(jobId: string, path: string) {
         setDiff({ jobId, path });
         files.view('diff');
+    }
+
+    function showSteps(jobId: string) {
+        setStepsOf(jobId);
+        files.view('steps');
+    }
+
+    // Puts one block back. A file with nothing of the job left in it no longer waits, so the next one is shown
+    async function rejectBlock(seen: string, block: Parameters<typeof changes.rejectBlock>[3]) {
+        if (!diff) return;
+
+        const after = await changes.rejectBlock(diff.jobId, diff.path, seen, block);
+        const still = after?.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path);
+
+        if (after && still?.state === 'put back') setDiff(queue(after)[0] ?? null);
     }
 
     // Accepts the change that is shown or puts it back, then moves on to the next one that waits, so a job is worked
@@ -303,7 +325,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
-                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} />}
+                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}
@@ -320,7 +342,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} />
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
                             </section>
                         </>
                     )}

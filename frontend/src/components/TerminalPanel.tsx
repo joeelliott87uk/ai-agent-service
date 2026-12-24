@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState , type ReactNode } from 'react';
 import { Columns2, History, Plus, X } from 'lucide-react';
 import { closeTerminal, getTerminals, startTerminal, type TerminalInfo } from '../api';
 import LoadGuard from './LoadGuard';
@@ -39,12 +39,15 @@ type TerminalPanelProps = {
     dark: boolean;
     fontSize: number;
     show?: { id: string } | null;  // a terminal started somewhere else on the page, such as a server's, to be shown now
+    extra?: { name: string; body: ReactNode } | null;  // one more tab that is not a terminal, such as the commands an agent runs. It is read only and cannot be closed
 };
+
+const EXTRA = 'extra';  // the id the extra tab goes by
 
 // The owner's terminals in a project: one tab each, and the one that is chosen shown under them. They run on the
 // server, so the ones that were open are here again when the panel or the page is opened again. Opening the panel with
 // none running starts one
-export default function TerminalPanel({ projectId, dark, fontSize, show }: TerminalPanelProps) {
+export default function TerminalPanel({ projectId, dark, fontSize, show, extra = null }: TerminalPanelProps) {
     const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null);
     const [shells, setShells] = useState<string[]>([]);
     const [shell, setShell] = useState<string | null>(() => kept(SHELL_KEPT));
@@ -147,6 +150,11 @@ export default function TerminalPanel({ projectId, dark, fontSize, show }: Termi
                             <button type="button" className="editTabClose" aria-label={`Close ${label(terminal)}`} title="Ends this terminal and whatever is running in it" onClick={() => close(terminal.id)}><X size={13} /></button>
                         </div>
                     ))}
+                    {extra && (
+                        <div className={`editTab ${active === EXTRA ? 'active' : ''}`}>
+                            <button type="button" role="tab" aria-selected={active === EXTRA} className="editTabName readOnly" title="Read only: what the agent runs, as it runs it" onClick={() => setActive(EXTRA)}>{extra.name}</button>
+                        </div>
+                    )}
                 </div>
                 <button type="button" className="treeButton" aria-label="Commands run before" title="Commands run before in this project" disabled={!shown || shown.kept} onClick={() => setRecalling(true)}><History size={15} /></button>
                 {(terminals?.length ?? 0) > 1 && (
@@ -163,7 +171,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show }: Termi
             {error && <div className="agentError editNote" role="alert">{error}</div>}
             {recalling && shown && <TerminalHistory projectId={projectId} onClose={() => setRecalling(false)} onPick={text => { setPut({ id: shown.id, text }); setRecalling(false); }} />}
 
-            {shown ? (
+            {extra && active === EXTRA ? extra.body : shown ? (
                 <LoadGuard message="The terminal could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="ideSoon">Loading the terminal…</div>}>
                         {beside && terminals && terminals.length > 1 ? (

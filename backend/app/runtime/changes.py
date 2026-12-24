@@ -13,8 +13,9 @@ import logging
 
 from sqlalchemy import select
 
-from app.persistence.models import Agent, RunRecord, now
+from app.persistence.models import Agent, RunMessage, RunRecord, now
 from app.runtime import folders, locks
+from app.runtime.runs import detail_for, outcome_for
 from app.runtime.snapshots import END_OF_JOB
 
 LOG = logging.getLogger("uvicorn.error")
@@ -189,7 +190,7 @@ def file(project, record, path):
     old, old_problem = readable(snapshots, before)
     new, new_problem = readable(snapshots, after)
 
-    return {"path": path, "before": old, "after": new, "cannot_show": old_problem or new_problem}
+    return {"path": path, "before": old, "after": new, "cannot_show": old_problem or new_problem, "seen": after or ""}
 
 
 def touched_by(snapshots, record):
@@ -246,3 +247,107 @@ def put_back(session, project, record, paths=None):
     session.commit()
 
     return {"restored": done["restored"], "removed": done["removed"], "locked": done.get("locked", 0), "checkpoint": done["safety"]}
+
+
+def marks(session, project, path):
+    """The lines of a file that an agent's job added or changed and the owner has not yet settled, for the editor to
+    mark while the agent works and after. They are those of the newest such job. Nothing when no job has the file
+    waiting."""
+    records = of(session, project)
+
+    if not records:
+        return None
+
+    snapshots = snapshots_of(project, records[0])
+    present = snapshots.tree() if snapshots.available() else None
+
+    for record in records:
+        own = snapshots_of(project, record)
+        found = next((item for item in files(own, record, present) if item["path"] == path), None)
+
+        if found and found["state"] in ("added", "changed") and not found["accepted"] and found["text"]:
+            first = span(own, record, present)[0]
+            added, removed_after = own.changed_ranges(first["commit"], present, path)
+            agent = session.get(Agent, record.agent_id)
+
+            return {
+                "job_id": str(record.id), "agent": agent.name if agent else "An agent", "working": record.status == WORKING,
+                "lines": [list(run) for run in added], "removed_after": removed_after,
+            }
+
+    return None
+
+
+def put_back_block(session, project, record, path, seen, was, now_at):
+    """Puts one block of a file back as it was before the job and leaves the rest of the file as it is. was and now_at
+    are the block's lines before the job and now, each as (first, last) with last 0 for none: a block the job added has
+    no lines before, and one it removed has none now, and then first is the line it comes after. seen is what the file
+    held when the block was shown: if the file has changed since, the lines no longer mean the same and nothing is
+    done. The present is saved first, so it can be undone."""
+    snapshots = snapshots_of(project, record)
+    first, present, touched = touched_by(snapshots, record)
+
+    if path not in touched:
+        raise Refused(f"That job did not change {path}.")
+
+    if locks.covering(snapshots.workspace, path):
+        raise Refused(f"{path} is locked, so it is left as it is.")
+
+    before = touched[path][0]
+    after = snapshots.between(first["commit"], present).get(path, (before, before))[1]
+
+    if (after or "") != seen:
+        raise Refused("The file has changed since it was shown. Look at it again.")
+
+    old = snapshots.contents(before).decode("utf-8-sig").splitlines(keepends=True) if before else []
+    new = snapshots.contents(after).decode("utf-8-sig").splitlines(keepends=True) if after else []
+    (was_first, was_last), (now_first, now_last) = was, now_at
+    back = old[was_first - 1:was_last] if was_last else []
+    head, tail = (new[:now_first - 1], new[now_last:]) if now_last else (new[:now_first], new[now_first:])
+
+    if (was_last and not 1 <= was_first <= was_last <= len(old)) or (now_last and not 1 <= now_first <= now_last <= len(new)) or not 0 <= now_first <= len(new) + 1:
+        raise Refused("That block is not in the file as it stands.")
+
+    if head and back and not head[-1].endswith(("\n", "\r")):
+        head[-1] += "\n"  # the file ended without a line break, and what goes back starts on a line of its own
+
+    snapshots.take(f"before putting back part of {path}")
+    target = snapshots.workspace / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join([*head, *back, *tail]), encoding="utf-8", newline="")
+    record.updated_at = now()
+    session.commit()
+
+
+RESULT_CHARS = 20_000  # how much of what a step got back is shown
+
+
+def steps(session, record):
+    """Everything a job did, step by step, from what was saved as it ran: each tool it used, with what it was given and
+    what came back, and each thing it said. This is the whole of it, not the few words the activity line has room for."""
+    rows = session.scalars(select(RunMessage).where(RunMessage.run_id == record.id).order_by(RunMessage.seq)).all()
+    results = {row.data.get("tool_call_id"): str(row.data.get("content") or "") for row in rows if row.data.get("role") == "tool"}
+    listed = []
+
+    for row in rows:
+        data = row.data
+
+        if data.get("role") != "assistant":
+            continue
+
+        said = data.get("content")
+
+        if isinstance(said, str) and said.strip():
+            listed.append({"kind": "say", "seq": row.seq, "text": said.strip()})
+
+        for call in data.get("tool_calls") or []:
+            result = results.get(call.get("id"))
+            ok, note = outcome_for(call.get("name"), result) if result is not None else (None, "still running")
+
+            listed.append({
+                "kind": "tool", "seq": row.seq, "id": call.get("id"), "tool": call.get("name"), "detail": detail_for(call.get("name"), call.get("arguments")),
+                "arguments": call.get("arguments") or {}, "result": None if result is None else result[:RESULT_CHARS], "cut": bool(result) and len(result) > RESULT_CHARS,
+                "status": "running" if result is None else "ok" if ok else "exited" if ok is None else "failed", "note": note,
+            })
+
+    return listed

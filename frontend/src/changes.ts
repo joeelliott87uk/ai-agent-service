@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { acceptJobFiles, getProjectJobs, rejectJobFiles, undoProjectJob, type JobFile, type ProjectJob } from './api';
+import { acceptJobFiles, getProjectJobs, rejectJobBlock, rejectJobFiles, undoProjectJob, type Block, type JobFile, type ProjectJob } from './api';
 
 const WATCH_MS = 3000;  // how often the page asks while an agent is working or the list is in front of the owner
 const IDLE_MS = 15000;  // and how often otherwise, which is only for the count beside the icon
@@ -78,11 +78,30 @@ export function useChanges(projectId: string, watching: boolean) {
     look, acceptAll,
     accept: (jobId: string, paths: string[]) => act(() => acceptJobFiles(projectId, jobId, paths), 'Could not accept that'),
     reject: (jobId: string, paths: string[]) => act(() => rejectJobFiles(projectId, jobId, paths), 'Could not put that back'),
+    rejectBlock: (jobId: string, path: string, seen: string, block: Block) => act(() => rejectJobBlock(projectId, jobId, path, seen, block), 'Could not put that block back'),
     undo: (jobId: string) => act(() => undoProjectJob(projectId, jobId), 'Could not undo that job'),
   };
 }
 
 export type Changes = ReturnType<typeof useChanges>;
+
+// Every file agents changed that still waits, by its path, with how it stands. The newest job to touch a file speaks for it
+export function touchedBy(jobs: ProjectJob[]) {
+  const touched: Record<string, string> = {};
+
+  for (const job of jobs) {
+    for (const file of job.files) {
+      if (waits(file) && !(file.path in touched)) touched[file.path] = file.state;
+    }
+  }
+
+  return touched;
+}
+
+// A few characters that differ whenever anything about the agents' work does, for what is drawn from it to be read again
+export function signatureOf(jobs: ProjectJob[]) {
+  return jobs.map(job => `${job.id}${job.status}${job.files.map(file => `${file.path}${file.state}${file.added}${file.removed}${file.accepted}`).join()}`).join('|');
+}
 
 export function nameOf(path: string) {
   return path.slice(path.lastIndexOf('/') + 1);

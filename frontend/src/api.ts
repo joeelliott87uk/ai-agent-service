@@ -917,7 +917,22 @@ export type ProjectJob = {
   waiting: number;
 };
 
-export type ChangedFile = { path: string; before: string | null; after: string | null; cannot_show: 'too large' | 'not text' | null };
+export type ChangedFile = { path: string; before: string | null; after: string | null; cannot_show: 'too large' | 'not text' | null; seen: string };  // seen names what the file held when it was read, and goes back with a block to be put back
+
+// The lines of a file an agent changed that still wait for the owner. lines are runs of added or changed lines, first and
+// last. removed_after are the lines after which the agent took something out
+export type FileMarks = { job_id: string; agent: string; working: boolean; lines: [number, number][]; removed_after: number[] };
+
+// One thing a job did. A tool step carries what it was given and what came back, whole
+export type JobStep =
+  | { kind: 'say'; seq: number; text: string }
+  | {
+      kind: 'tool'; seq: number; id: string; tool: string; detail: string | null; arguments: Record<string, unknown>;
+      result: string | null; cut: boolean; status: 'running' | 'ok' | 'failed' | 'exited'; note: string | null;
+    };
+
+// One block of a changed file: its lines before the job and now, each first and last, with last 0 for none
+export type Block = { was: [number, number]; now: [number, number] };
 
 export async function getProjectJobs(id: string): Promise<ProjectJob[]> {
   const response = await fetch(`/api/projects/${id}/jobs`);
@@ -942,6 +957,29 @@ async function reviewJob(id: string, jobId: string, what: 'accept' | 'reject' | 
   const data = await response.json();
 
   return what === 'accept' ? data : data.job;
+}
+
+export async function getFileMarks(id: string, path: string): Promise<FileMarks | null> {
+  const response = await fetch(`/api/projects/${id}/marks?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not load what the agents changed');
+  return response.json();
+}
+
+export async function getJobSteps(id: string, jobId: string): Promise<JobStep[]> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/steps`);
+  if (!response.ok) throw await readError(response, 'Could not load the steps of that job');
+  return response.json();
+}
+
+// Puts one block of a changed file back as it was before the job. The rest of the file is left as it is
+export async function rejectJobBlock(id: string, jobId: string, path: string, seen: string, block: Block): Promise<ProjectJob> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/reject-block`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, seen, was: block.was, now: block.now }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not put that block back');
+  return response.json();
 }
 
 // Accepting only notes that the owner has seen the files as they are. Nothing on disk changes

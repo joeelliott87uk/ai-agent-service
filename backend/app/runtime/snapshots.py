@@ -22,6 +22,7 @@ GC_EVERY = 25  # snapshots between tidy-ups of the store
 MAX_LISTED_FILES = 60  # the most files an approval card lists for one phase
 LISTED = 20
 SUBJECT = re.compile(r"^seq=(\d+|-) \| (.*)$")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)  # where a change begins on the new side, and how many lines it is there
 END_OF_JOB = "the end of the job"  # the label of the snapshot taken when a run stops working, so what it changed has an end as well as a start
 ABSENT = "0" * 40  # what git calls a file that is not there
 BUSY = {}  # one lock for each store: an agent's step and the owner's review use the same store, and must not do so at once
@@ -353,6 +354,22 @@ class Snapshots:
                 found[path] = (int(added), int(removed)) if added.isdigit() and removed.isdigit() else (None, None)
 
         return found
+
+    def changed_ranges(self, old, new, path):
+        """Where one file differs between two saved states, as the new side has it: the runs of lines that were added or
+        changed, each as (first, last), and the lines after which something was taken out."""
+        text = self.git("diff", "-U0", "--no-renames", "--no-color", old, new, "--", path).stdout.decode("utf-8", "replace")
+        added, removed_after = [], []
+
+        for at in HUNK.finditer(text):
+            first, count = int(at.group(1)), int(at.group(2)) if at.group(2) is not None else 1
+
+            if count:
+                added.append((first, first + count - 1))
+            else:
+                removed_after.append(first)
+
+        return added, removed_after
 
     def size(self, name):
         return int(self.text("cat-file", "-s", name))

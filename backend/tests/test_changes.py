@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.persistence.database import get_session
-from app.persistence.models import Agent, RunRecord
+from app.persistence.models import Agent, RunMessage, RunRecord
 from app.providers import registry
 from app.providers.fake_provider import FakeProvider
 from app.runtime import changes, folders, locks, projects
@@ -140,9 +140,15 @@ def test_a_job_that_changed_nothing_lists_nothing(session, project, agent):
 def test_a_file_is_shown_as_it_was_before_the_job_and_as_it_is_now(session, project, agent):
     job = Job(session, project, agent).writes("src/app.py", "PORT = 9000\n").writes("src/new.py", "print('new')\n").deletes("src/old.py").stops()
 
-    assert changes.file(project, job.record, "src/app.py") == {"path": "src/app.py", "before": "PORT = 8000\nDEBUG = False\n", "after": "PORT = 9000\n", "cannot_show": None}
-    assert changes.file(project, job.record, "src/new.py") == {"path": "src/new.py", "before": None, "after": "print('new')\n", "cannot_show": None}
-    assert changes.file(project, job.record, "src/old.py") == {"path": "src/old.py", "before": "print('old')\n", "after": None, "cannot_show": None}
+    def shown(path):
+        found = changes.file(project, job.record, path)
+
+        return found["before"], found["after"], found["cannot_show"]
+
+    assert shown("src/app.py") == ("PORT = 8000\nDEBUG = False\n", "PORT = 9000\n", None)
+    assert shown("src/new.py") == (None, "print('new')\n", None)
+    assert shown("src/old.py") == ("print('old')\n", None, None)
+    assert changes.file(project, job.record, "src/old.py")["seen"] == "" and len(changes.file(project, job.record, "src/app.py")["seen"]) == 40  # what the file holds now, by name
 
     with pytest.raises(changes.Refused, match="did not change README.md"):
         changes.file(project, job.record, "README.md")
@@ -354,3 +360,141 @@ def test_a_job_is_only_found_in_its_own_project(session, project, agent, folder,
     assert client.get(f"/projects/{project.id}/jobs/{uuid.uuid4()}/file", params={"path": "src/app.py"}).status_code == 404
     assert client.post(f"/projects/{project.id}/jobs/{job.record.id}/accept", json={"paths": []}).status_code == 422
     assert (folder / "src" / "app.py").read_text(encoding="utf-8") == "PORT = 9000\n"
+
+
+# The lines an agent changed, for the editor to mark.
+
+TEN = "".join(f"line {number}\n" for number in range(1, 11))
+
+
+def test_the_lines_a_job_added_or_changed_are_marked_and_where_it_took_lines_out(session, project, agent, folder):
+    (folder / "ten.txt").write_text(TEN, encoding="utf-8")
+    changed = TEN.replace("line 2\n", "line two\n").replace("line 5\nline 6\n", "").replace("line 9\n", "line 9\nnew a\nnew b\n")
+    job = Job(session, project, agent, status="running").writes("ten.txt", changed)
+
+    found = changes.marks(session, project, "ten.txt")
+
+    assert found == {"job_id": str(job.record.id), "agent": "Atlas", "working": True, "lines": [[2, 2], [8, 9]], "removed_after": [4]}
+    assert changes.marks(session, project, "src/app.py") is None  # no job touched it
+
+
+def test_a_file_stops_being_marked_once_it_is_accepted_or_put_back(session, project, agent):
+    job = Job(session, project, agent).writes("src/app.py", "PORT = 9000\nDEBUG = False\n").stops()
+
+    assert changes.marks(session, project, "src/app.py")["lines"] == [[1, 1]]
+
+    changes.accept(session, project, job.record, ["src/app.py"])
+
+    assert changes.marks(session, project, "src/app.py") is None
+
+
+def test_the_marks_are_those_of_the_newest_job_that_has_the_file_waiting(session, project, agent):
+    Job(session, project, agent).writes("src/app.py", "PORT = 9000\nDEBUG = False\n").stops()
+    second = Job(session, project, agent).writes("src/app.py", "PORT = 9000\nDEBUG = True\n").stops()
+
+    assert changes.marks(session, project, "src/app.py") == {"job_id": str(second.record.id), "agent": "Atlas", "working": False, "lines": [[2, 2]], "removed_after": []}
+
+
+# Putting back one block.
+
+def block(session, project, job, path, was, now):
+    changes.put_back_block(session, project, job.record, path, changes.file(project, job.record, path)["seen"], was, now)
+
+
+def test_one_changed_block_is_put_back_and_the_rest_of_the_file_is_left(session, project, agent, folder):
+    (folder / "ten.txt").write_text(TEN, encoding="utf-8")
+    job = Job(session, project, agent).writes("ten.txt", TEN.replace("line 2\n", "line two\n").replace("line 9\n", "line nine\n")).stops()
+
+    block(session, project, job, "ten.txt", (2, 2), (2, 2))
+
+    assert (folder / "ten.txt").read_text(encoding="utf-8") == TEN.replace("line 9\n", "line nine\n")
+    assert job.files()["ten.txt"]["state"] == "changed"  # the other block is still the job's
+
+
+def test_a_block_the_job_added_is_taken_out_and_one_it_removed_is_brought_back(session, project, agent, folder):
+    (folder / "ten.txt").write_text(TEN, encoding="utf-8")
+    job = Job(session, project, agent).writes("ten.txt", TEN.replace("line 3\n", "line 3\nextra a\nextra b\n").replace("line 7\nline 8\n", "")).stops()
+
+    block(session, project, job, "ten.txt", (3, 0), (4, 5))  # added after line 3 of before: lines 4 and 5 now
+
+    assert "extra" not in (folder / "ten.txt").read_text(encoding="utf-8")
+
+    block(session, project, job, "ten.txt", (7, 8), (6, 0))  # lines 7 and 8 of before, gone after line 6 now
+
+    assert (folder / "ten.txt").read_text(encoding="utf-8") == TEN and job.files()["ten.txt"]["state"] == "put back"
+
+
+def test_a_block_is_not_put_back_into_a_file_that_changed_since_it_was_shown_or_is_locked(session, project, agent, folder):
+    job = Job(session, project, agent).writes("src/app.py", "PORT = 9000\nDEBUG = False\n").stops()
+    seen = changes.file(project, job.record, "src/app.py")["seen"]
+    (folder / "src" / "app.py").write_text("PORT = 9001\nDEBUG = False\n", encoding="utf-8")
+
+    with pytest.raises(changes.Refused, match="changed since it was shown"):
+        changes.put_back_block(session, project, job.record, "src/app.py", seen, (1, 1), (1, 1))
+
+    projects.lock(session, project, ["src"])
+
+    with pytest.raises(changes.Refused, match="locked"):
+        block(session, project, job, "src/app.py", (1, 1), (1, 1))
+
+    with pytest.raises(changes.Refused, match="did not change README.md"):
+        changes.put_back_block(session, project, job.record, "README.md", "", (1, 1), (1, 1))
+
+    assert (folder / "src" / "app.py").read_text(encoding="utf-8") == "PORT = 9001\nDEBUG = False\n"
+
+
+def test_putting_back_a_block_can_be_undone_and_keeps_windows_line_endings(session, project, agent, folder):
+    (folder / "win.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    job = Job(session, project, agent).writes("win.txt", b"one\r\nTWO\r\nthree\r\nfour\r\n").stops()
+
+    block(session, project, job, "win.txt", (2, 2), (2, 2))
+
+    assert (folder / "win.txt").read_bytes() == b"one\r\ntwo\r\nthree\r\nfour\r\n"
+
+    job.snapshots.revert(job.snapshots.numbers()[-1]["number"])
+
+    assert (folder / "win.txt").read_bytes() == b"one\r\nTWO\r\nthree\r\nfour\r\n"
+
+
+# Every step of a job.
+
+def test_the_steps_of_a_job_say_what_it_used_what_it_was_given_and_what_came_back(session, project, agent):
+    job = Job(session, project, agent)
+    said = [
+        {"role": "user", "content": "Move to port 9000."},
+        {"role": "assistant", "content": "I will read it first.", "tool_calls": [{"id": "a", "name": "read_file", "arguments": {"path": "src/app.py"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": "PORT = 8000"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "b", "name": "run_command", "arguments": {"command": "pytest -q"}}, {"id": "c", "name": "write_file", "arguments": {"path": "x.py", "content": "x"}}]},
+        {"role": "tool", "tool_call_id": "b", "content": "Exit code 1.\n1 failed"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    session.add_all(RunMessage(run_id=job.record.id, seq=number, data=data) for number, data in enumerate(said))
+    session.commit()
+
+    found = changes.steps(session, job.record)
+
+    assert [(step["kind"], step.get("tool"), step.get("status")) for step in found] == [
+        ("say", None, None), ("tool", "read_file", "ok"), ("tool", "run_command", "exited"), ("tool", "write_file", "running"), ("say", None, None),
+    ]
+    assert (found[1]["detail"], found[1]["arguments"], found[1]["result"]) == ("src/app.py", {"path": "src/app.py"}, "PORT = 8000")
+    assert (found[2]["note"], found[2]["result"]) == ("exit 1", "Exit code 1.\n1 failed") and found[3]["result"] is None
+
+
+def test_marks_blocks_and_steps_through_the_api(session, project, agent, folder, provider):
+    job = Job(session, project, agent).writes("src/app.py", "PORT = 9000\nDEBUG = False\n").stops()
+    session.add(RunMessage(run_id=job.record.id, seq=0, data={"role": "assistant", "content": "Done."}))
+    session.commit()
+    client = TestClient(app)
+    path = f"/projects/{project.id}"
+
+    assert client.get(f"{path}/marks", params={"path": "src/app.py"}).json()["lines"] == [[1, 1]]
+    assert client.get(f"{path}/marks", params={"path": "README.md"}).json() is None
+    assert client.get(f"{path}/jobs/{job.record.id}/steps").json() == [{"kind": "say", "seq": 0, "text": "Done."}]
+
+    seen = client.get(f"{path}/jobs/{job.record.id}/file", params={"path": "src/app.py"}).json()["seen"]
+
+    assert client.post(f"{path}/jobs/{job.record.id}/reject-block", json={"path": "src/app.py", "seen": "stale", "was": [1, 1], "now": [1, 1]}).status_code == 422
+
+    after = client.post(f"{path}/jobs/{job.record.id}/reject-block", json={"path": "src/app.py", "seen": seen, "was": [1, 1], "now": [1, 1]}).json()
+
+    assert after["files"][0]["state"] == "put back" and (folder / "src" / "app.py").read_text(encoding="utf-8") == "PORT = 8000\nDEBUG = False\n"
