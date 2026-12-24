@@ -108,15 +108,26 @@ def resize(project_id: uuid.UUID, terminal_id: str, body: SizeRequest, session: 
 
 async def follow(terminal, after, gone, look=LOOK_SECONDS):
     """Yields what the terminal prints as it prints it, starting after the first `after` bytes. Each message says how far
-    it goes, so a page that lost the connection asks again from there and misses nothing. The last message says the
-    shell ended. gone is asked before each look and ends the stream once the page has left."""
+    it goes, so a page that lost the connection asks again from there and misses nothing. What a page was already sent
+    before this one joined is marked old. The last message says the shell ended. gone is asked before each look and ends the stream once the page has left."""
     quiet = 0.0
+    shown_before = terminal.shown_upto  # up to here a page has had it already, and answered whatever the shell asked in it
 
     while not leaving.is_set() and not await gone():
         data, upto = terminal.since(after)
 
         if data:
-            yield f"data: {json.dumps({'at': upto, 'data': base64.b64encode(data).decode()})}\n\n"
+            start = upto - len(data)
+
+            if start < shown_before < upto:  # stop where the old part ends, so a message is all old or all new
+                data, upto = data[:shown_before - start], shown_before
+
+            # Old output is marked, so the page draws it and does not answer it. A shell asks its terminal questions as
+            # it starts, and an answer given again on every reload would land in the shell as typed text
+            old = {"old": True} if upto <= shown_before else {}
+            terminal.shown_upto = max(terminal.shown_upto, upto)
+
+            yield f"data: {json.dumps({'at': upto, 'data': base64.b64encode(data).decode(), **old})}\n\n"
             after, quiet = upto, 0.0
             continue  # there may be more straight away
 

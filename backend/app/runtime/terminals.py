@@ -318,6 +318,7 @@ class Terminal:
         self.is_kept = kept  # it stays, with what it printed, after its command has ended
         self.kept = bytearray(before)  # what the shell this one stands in for had printed, when it is put back after a restart
         self.begins = 0  # how many bytes were printed before the first one still kept
+        self.shown_upto = len(before)  # how far some page has already been sent what it printed. A page that comes back is sent that part again, as old
         self.ended = False
         self.code = None
         self.lock = threading.Lock()

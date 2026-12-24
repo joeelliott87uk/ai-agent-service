@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { joinTerminal, readRan } from './terminal';
+import { joinTerminal, readRan, replayGuard } from './terminal';
 import { recall, remember } from './history';
 import * as api from './api';
 
@@ -42,7 +42,54 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('answers a terminal gives to what the shell asks', () => {
+  // A drawn terminal, as far as this goes: it answers "what are you?" by typing, and says when it has drawn a piece
+  function drawn(typed: (text: string) => void) {
+    const waiting: (() => void)[] = [];
+
+    return {
+      write(bytes: Uint8Array, done?: () => void) {
+        if (text(bytes).includes('\x1b[c')) typed('\x1b[?1;2c');
+        if (done) waiting.push(done);
+      },
+      finish: () => waiting.splice(0).forEach(done => done()),
+    };
+  }
+
+  it('are passed on for new output, and held back while old output is drawn again', () => {
+    const sent: string[] = [];
+    const guard = replayGuard(said => sent.push(said));
+    const terminal = drawn(guard.typed);
+    const asks = new TextEncoder().encode('\x1b[cPS> ');
+
+    guard.print(terminal, asks, false);  // the shell has just started
+
+    expect(sent).toEqual(['\x1b[?1;2c']);
+
+    guard.print(terminal, asks, true);  // the page was reloaded, and the same output is drawn again
+    guard.typed('x');  // nothing typed lands in the shell until the old part is drawn
+
+    expect(sent).toEqual(['\x1b[?1;2c']);
+
+    terminal.finish();
+    guard.typed('ls');
+
+    expect(sent).toEqual(['\x1b[?1;2c', 'ls']);
+  });
+});
+
 describe('joinTerminal', () => {
+  it('says which output is old, as the server marks it', () => {
+    const printed: [string, boolean][] = [];
+    joinTerminal('p-1', 't-1', (bytes, old) => printed.push([text(bytes), old]), () => {});
+
+    FakeSource.made[0].say({ at: 4, data: btoa('PS> '), old: true });
+    FakeSource.made[0].say({ at: 6, data: btoa('ls') });
+
+    expect(printed).toEqual([['PS> ', true], ['ls', false]]);
+  });
+
+
   it('hands on what the terminal prints, byte for byte', () => {
     const printed: string[] = [];
     joinTerminal('p-1', 't-1', bytes => printed.push(text(bytes)), () => {});

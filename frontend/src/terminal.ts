@@ -51,8 +51,32 @@ function keepFor(name: string, value: string) {
   }
 }
 
+type Draws = { write: (bytes: Uint8Array, done?: () => void) => void };
+
+// Stands between a drawn terminal and its shell. A shell asks its terminal questions in what it prints, and the terminal
+// answers by "typing". That is right the first time, but when old output is drawn again after a reload the same answers
+// would be typed into the shell as text. So while old output is being drawn, nothing is passed on
+export function replayGuard(send: (text: string) => void) {
+  let replaying = 0;
+
+  return {
+    print(terminal: Draws, bytes: Uint8Array, old: boolean) {
+      if (!old) {
+        terminal.write(bytes);
+        return;
+      }
+
+      replaying += 1;
+      terminal.write(bytes, () => { replaying -= 1; });
+    },
+    typed(text: string) {
+      if (replaying === 0) send(text);
+    },
+  };
+}
+
 export function joinTerminal(
-  projectId: string, id: string, onData: (bytes: Uint8Array) => void, onEnded: (code: number | null, gone: boolean) => void, onRan?: (ran: Ran) => void,
+  projectId: string, id: string, onData: (bytes: Uint8Array, old: boolean) => void, onEnded: (code: number | null, gone: boolean) => void, onRan?: (ran: Ran) => void,
 ): Joined {
   const base = `/api/projects/${projectId}/terminals/${id}`;
   let at = 0;
@@ -89,7 +113,7 @@ export function joinTerminal(
       const bytes = Uint8Array.from(atob(message.data), letter => letter.charCodeAt(0));
 
       at = message.at;
-      onData(bytes);
+      onData(bytes, message.old === true);  // old: a page was sent this before, so it is drawn and not answered
 
       if (onRan && at > told) {
         const found = readRan(carry, reader.decode(bytes, { stream: true }));

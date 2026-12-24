@@ -61,7 +61,9 @@ FOLDER_NOTE = (
 LOOKING_NOTE = (
     "Right now the user has the file {path} open in their editor, with the cursor on line {line}.{selected}{unsaved} "
     "When they say \"this file\", \"here\" or a line number without naming a file, this is the file and these are the lines they mean. "
-    "Read it before you answer about it."
+    "Read it before you answer about it. It is where they are looking, not the edge of the question: when what they ask "
+    "reaches past this one file, such as whether it is needed, what uses it or how it fits the rest, look at the files "
+    "around it and at how the project uses it before you answer, and answer for the project, not for the file alone."
 )
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
 

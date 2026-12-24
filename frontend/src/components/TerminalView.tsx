@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { remember } from '../history';
-import { joinTerminal, type Joined } from '../terminal';
+import { joinTerminal, replayGuard, type Joined } from '../terminal';
 
 // What draws a terminal is xterm.js, the same as in VS Code. It is loaded from this app's own files, and only when a
 // terminal is first shown.
@@ -44,11 +44,12 @@ export default function TerminalView({ projectId, id, dark, fontSize, put, kept,
             allowProposedApi: true,  // for the lines drawn between one command and the next
         });
         const fitter = new FitAddon();
-        const joined = joinTerminal(projectId, id, bytes => terminal.write(bytes), (code, gone) => {
+        const joined = joinTerminal(projectId, id, (bytes, old) => guard.print(terminal, bytes, old), (code, gone) => {
             if (kept && !gone) terminal.write(`\r\n\x1b[2m[ended${code ? ` with code ${code}` : ''}]\x1b[0m\r\n`);
 
             ended.current(gone);
         }, ran => remember(projectId, ran));
+        const guard = replayGuard(text => joined.send(text));  // so answers to old output are not typed into the shell
         let ended_with: number | null = null;  // how the command before this prompt ended, once one has
 
         // A shell that marks its prompts gets a line drawn above each one, so every command and what it printed stand
@@ -82,7 +83,7 @@ export default function TerminalView({ projectId, id, dark, fontSize, put, kept,
 
         terminal.loadAddon(fitter);
         terminal.open(host.current!);
-        terminal.onData(joined.send);
+        terminal.onData(guard.typed);
         terminal.attachCustomKeyEventHandler(e => {
             if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey)) return true;
 
