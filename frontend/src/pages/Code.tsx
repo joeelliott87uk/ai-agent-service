@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Folder, FolderOpen, Plus } from 'lucide-react';
+import { ArrowLeft, Folder, FolderOpen, Plus, GitBranch } from 'lucide-react';
 import { closeProject, getAgents, getProjects, openProject } from '../api';
 import type { Agent, FolderBrowse, Project } from '../api';
 import FolderBrowser from '../components/FolderBrowser';
 import CodeWindow from '../components/CodeWindow';
 import NewProjectModal from '../components/NewProjectModal';
+import CloneModal from '../components/CloneModal';
 
 function count(number: number, word: string) {
     return `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -23,6 +24,7 @@ export default function Code() {
     const [agents, setAgents] = useState<Agent[]>([]);
     const [picking, setPicking] = useState(false);
     const [making, setMaking] = useState(false);
+    const [cloning, setCloning] = useState(false);  // picking a repository to bring down from GitHub
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -74,6 +76,10 @@ export default function Code() {
                         <FolderOpen size={16} />
                         Open a folder
                     </button>
+                    <button type="button" className="secondaryButton" onClick={() => setCloning(true)}>
+                        <GitBranch size={16} />
+                        Clone from GitHub
+                    </button>
                     <button type="button" className="primaryButton" onClick={() => setMaking(true)}>
                         <Plus size={16} />
                         New project
@@ -98,6 +104,7 @@ export default function Code() {
                 {projects.length === 0 && <div className="agentEmpty">No projects yet. Start a new one, or open a folder you already have.</div>}
             </div>
 
+            {cloning && <CloneModal onClose={() => setCloning(false)} onMade={id => { setCloning(false); navigate(`/code/${id}`); window.location.reload(); }} />}
             {making && (
                 <NewProjectModal
                     onClose={() => setMaking(false)}

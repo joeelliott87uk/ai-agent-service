@@ -1248,3 +1248,64 @@ export async function applyIntel(projectId: string, files: { path: string; edits
   if (!response.ok) throw await readError(response, 'Could not make that change');
   return (await response.json()).changed;
 }
+
+// Whether the owner is signed in to GitHub in this app. installed says GitHub's own program is on this computer, which
+// the sign-in is done through, and install is the command that puts it there
+export type GitHubStatus = { host: string; title: string; installed: boolean; signed_in: boolean; login: string; install: string };
+
+// Where a project lives on GitHub, when it does
+export type ProjectRemote = { is_repository: boolean; remote: string; name: string; address?: string; private?: boolean; kept_out?: string[] };
+export type Repository = { name: string; private: boolean; about: string; updated: string; address: string };
+
+export async function getGitHub(fresh = false): Promise<GitHubStatus> {
+  const response = await fetch(`/api/github${fresh ? '?fresh=true' : ''}`);
+  if (!response.ok) throw new Error('Could not check the GitHub sign-in');
+  return response.json();
+}
+
+// Begins GitHub's own sign-in: the short code to approve on GitHub, and where
+export async function signInGitHub(): Promise<{ code: string; address: string }> {
+  const response = await fetch('/api/github/sign-in', { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not start the sign-in');
+  return response.json();
+}
+
+export async function signOutGitHub(): Promise<GitHubStatus> {
+  const response = await fetch('/api/github/sign-out', { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not sign out');
+  return response.json();
+}
+
+export async function getRepositories(): Promise<Repository[]> {
+  const response = await fetch('/api/github/repositories');
+  if (!response.ok) throw await readError(response, 'Could not list your repositories');
+  return response.json();
+}
+
+export async function getProjectRemote(projectId: string): Promise<ProjectRemote> {
+  const response = await fetch(`/api/projects/${projectId}/github`);
+  if (!response.ok) throw new Error('Could not check where the project is');
+  return response.json();
+}
+
+// Puts a project on GitHub as a new repository, private unless asked otherwise
+export async function publishProject(projectId: string, name: string, isPrivate = true): Promise<ProjectRemote> {
+  const response = await fetch(`/api/projects/${projectId}/github`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, private: isPrivate }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not put the project on GitHub');
+  return response.json();
+}
+
+// Brings a repository down into a folder of its own under `where`, and opens it as a project
+export async function cloneRepository(repo: string, where: string): Promise<{ id: string; name: string; path: string }> {
+  const response = await fetch('/api/github/clone', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repo, where }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not bring that repository down');
+  return response.json();
+}

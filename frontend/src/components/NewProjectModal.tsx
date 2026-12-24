@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { getStacks, newProject, setOwnStacks, type FolderBrowse, type Project, type Stacks } from '../api';
+import { getStacks, newProject, setOwnStacks, type FolderBrowse, type Project, type Stacks, publishProject } from '../api';
 import FolderBrowser from './FolderBrowser';
 
 type NewProjectModalProps = {
@@ -20,6 +20,7 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
     const [stack, setStack] = useState('');
     const [where, setWhere] = useState('');
     const [git, setGit] = useState(true);
+    const [onGitHub, setOnGitHub] = useState(false);  // make a private repository on GitHub for it as well
     const [choosing, setChoosing] = useState(false);  // looking for the folder projects go in
     const [place, setPlace] = useState<FolderBrowse | null>(null);
     const [adding, setAdding] = useState<{ name: string; steps: string } | null>(null);
@@ -63,7 +64,14 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
 
     function make(e: React.FormEvent) {
         e.preventDefault();
-        act(() => newProject(name.trim(), stack, where, git), 'Could not make the project', made => onMade(made.project));
+        act(async () => {
+            const made = await newProject(name.trim(), stack, where, git);
+
+            // The project is made either way. If GitHub says no, it opens and says why, and can be published from its Git panel
+            if (git && onGitHub) await publishProject(made.project.id, name.trim().replace(/[^A-Za-z0-9._-]+/g, '-'), true).catch(problem => window.alert(`The project was made, but it is not on GitHub yet: ${problem instanceof Error ? problem.message : 'GitHub said no'} You can publish it from the Git panel.`));
+
+            return made;
+        }, 'Could not make the project', made => onMade(made.project));
     }
 
     return (
@@ -134,6 +142,10 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
                 <label className="newCheck">
                     <input type="checkbox" checked={git} onChange={e => setGit(e.target.checked)} />
                     Start a git repository in it
+                </label>
+                <label className="newCheck" title="Needs you to be signed in to GitHub in this app: the Git panel of any project, or Clone from GitHub, has the sign-in">
+                    <input type="checkbox" checked={git && onGitHub} disabled={!git} onChange={e => setOnGitHub(e.target.checked)} />
+                    Make a private repository on GitHub for it too
                 </label>
 
                 {error && <div className="agentError" role="alert">{error}</div>}
