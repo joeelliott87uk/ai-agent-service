@@ -1,21 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
-import { setProjectAgent, type Agent, type Project } from '../api';
+import { askAddress, setProjectAgent, type Agent, type Pointed, type Project } from '../api';
+import { SEND_TO_CHAT } from '../sendToChat';
+import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
+import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
+import AgentCommands from './AgentCommands';
+import ChangesView from './ChangesView';
 import type { Command } from './CommandPalette';
+import LoadGuard from './LoadGuard';
 import LiveView from './LiveView';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import ServerControl from './ServerControl';
 import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
+import StepsView from './StepsView';
 import TerminalPanel from './TerminalPanel';
+import ToolLibrary from './ToolLibrary';
+
+// The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
+const DiffView = lazy(() => import('./DiffView'));
 
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
+    { id: 'changes', name: 'Changes', icon: GitCompare },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -150,6 +162,10 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Start the servers, or start them again', run: () => { run.startAll(); } },
         { name: 'Stop the servers', run: () => { run.stopAll(); } },
         { name: 'Show the live view', run: () => showLive() },
+        { name: 'Open the MCP library', run: () => setLibrary(true) },
+        { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
+        { name: 'Ask an agent to review my changes', run: () => reviewMine() },
+        { name: 'Run the tests', run: () => tests.run() },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
         ...PAGES.filter(page => page.to !== '/code').map(page => ({ name: `Go to ${page.name}`, run: () => leave(page.to) })),
@@ -159,7 +175,61 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const [live, setLive] = useState(false);  // whether the live view has a tab
     const run = useServers(project.id, started => (started ? showTerminal(started.id) : setTerminal({ id: '' })));
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
-    const files = useProjectFiles(project, onChange, more, live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} />, close: () => setLive(false) }] : []);
+    const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
+    const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
+    const pointing = usePointing(project.id);
+    const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
+    const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
+    // A block sent to the chat, from the editor or a terminal: it goes with the next message, the agents panel is
+    // shown, and the cursor is put in the message box ready to say what to do with it
+    const toChat = (item: Pointed) => {
+        pointing.add(item);
+        reshape({ right: true });
+        window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('.ideRight textarea')?.focus(), 50);
+    };
+    const sending = useRef(toChat);
+
+    sending.current = toChat;
+
+    useEffect(() => {
+        const heard = (event: Event) => sending.current((event as CustomEvent<Pointed>).detail);
+
+        window.addEventListener(SEND_TO_CHAT, heard);
+
+        return () => window.removeEventListener(SEND_TO_CHAT, heard);
+    }, []);
+
+    const [ask, setAsk] = useState<{ id: number; text: string; context?: typeof pointing.items } | null>(null);  // a message for the agents panel to send
+    const [library, setLibrary] = useState(false);  // the MCP library is open
+    const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
+    const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
+    const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
+    const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
+    const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
+    const files = useProjectFiles(project, onChange, more, [
+        ...(live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} ask={address => askAddress(project.id, address)} />, close: () => setLive(false) }] : []),
+        ...(diff ? [{
+            id: 'diff', name: `${nameOf(diff.path)} (changes)`, close: () => setDiff(null),
+            body: (
+                <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
+                    <Suspense fallback={<div className="editEmpty">Loading the change…</div>}>
+                        <DiffView
+                            key={`${diff.jobId} ${diff.path}`} projectId={project.id} jobId={diff.jobId} path={diff.path} file={diffFile} theme={look.current.theme} fontSize={look.current.fontSize}
+                            moved={changes.moved} busy={changes.busy} left={changes.waiting} onAccept={() => settle('accept')} onReject={() => settle('reject')}
+                            onSkip={following(changes.jobs, diff) ? () => setDiff(following(changes.jobs, diff)) : null}
+                            onRejectBlock={(seen, block) => rejectBlock(seen, block)}
+                        />
+                    </Suspense>
+                </LoadGuard>
+            ),
+        }] : []),
+        ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
+    ], {
+        touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
+        onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
+    });
+
+    look.current = { theme: files.theme, fontSize: files.fontSize };
 
     function showTerminal(id: string) {
         setTerminal({ id });
@@ -169,6 +239,42 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showLive() {
         setLive(true);
         files.view('live');
+    }
+
+    function showDiff(jobId: string, path: string) {
+        setDiff({ jobId, path });
+        files.view('diff');
+    }
+
+    // Asks the agent in the panel to review what the owner changed and has not committed. Its comments land on the lines
+    function reviewMine() {
+        reshape({ right: true });
+        setAsk({ id: Date.now(), text: REVIEW_MINE, context: [MY_CHANGES] });
+    }
+
+    function showSteps(jobId: string) {
+        setStepsOf(jobId);
+        files.view('steps');
+    }
+
+    // Puts one block back. A file with nothing of the job left in it no longer waits, so the next one is shown
+    async function rejectBlock(seen: string, block: Parameters<typeof changes.rejectBlock>[3]) {
+        if (!diff) return;
+
+        const after = await changes.rejectBlock(diff.jobId, diff.path, seen, block);
+        const still = after?.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path);
+
+        if (after && still?.state === 'put back') setDiff(queue(after)[0] ?? null);
+    }
+
+    // Accepts the change that is shown or puts it back, then moves on to the next one that waits, so a job is worked
+    // through without going back to the list. With nothing left, the tab closes
+    async function settle(how: 'accept' | 'reject') {
+        if (!diff) return;
+
+        const after = await changes[how](diff.jobId, [diff.path]);
+
+        if (after) setDiff(queue(after)[0] ?? null);
     }
 
     // The page of a server that has just come up is shown without being asked for
@@ -246,9 +352,11 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     {SIDES.map(found => (
                         <button key={found.id} type="button" className="ideButton" aria-label={found.name} aria-pressed={shape.side === found.id} title={found.name} onClick={() => show(found.id)}>
                             <found.icon size={18} />
+                            {found.id === 'changes' && changes.waiting > 0 && <span className="ideCount" aria-label={`${changes.waiting} to review`}>{changes.waiting > 99 ? '99+' : changes.waiting}</span>}
                         </button>
                     ))}
                     <span className="ideRailSpace" />
+                    <button type="button" className="ideButton" aria-label="MCP library" title="MCP library: the tool servers your agents can use" onClick={() => setLibrary(true)}><Plug size={18} /></button>
                     <button type="button" className="ideButton" aria-label="Editor settings" title="Editor settings" onClick={files.set}><Settings size={18} /></button>
                 </nav>
 
@@ -257,6 +365,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
+                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}
@@ -273,7 +382,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} />
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
                             </section>
                         </>
                     )}
@@ -288,7 +397,10 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                                     projectId: project.id,
                                     projectName: project.name,
                                     agentIds: project.agents.map(agent => agent.id),
-                                    looking: files.looking,
+                                    point: pointing,
+                                    onReview: () => reshape({ side: 'changes', lastSide: 'changes' }),
+                                    ask,
+                                    looking: files.viewing === 'diff' && diff ? { path: diff.path, line: 1, selected: null, unsaved: false } : files.looking,  // a change being reviewed is the open file too
                                     onWorkHere: agentId => setProjectAgent(project.id, agentId, true).then(onChange),
                                     empty: (
                                         <div className="ideNone">
@@ -310,6 +422,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
             </footer>
 
             {files.extras}
+            {library && <ToolLibrary onClose={() => setLibrary(false)} />}
         </div>
     );
 }

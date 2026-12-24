@@ -387,8 +387,13 @@ class WorkflowRun:
             return problem
 
         if current.get("gate") == "approval" and self.approve is not None:  # asked last, so the user is only shown a phase whose checks have passed
-            if not await self.approve(TOOL_NAME, {"phase": phase, "summary": summary}):
-                return f"The user did not approve phase \"{current['name']}\", so it is not complete. Ask what they want changed, do it, and call {TOOL_NAME} again."
+            answer = await self.approve(TOOL_NAME, {"phase": phase, "summary": summary})
+
+            if not answer:
+                why = getattr(answer, "reason", "")  # a no can come with what the user wants changed
+                asked = f"They said: {why} Change that, then call {TOOL_NAME} again." if why else f"Ask what they want changed, do it, and call {TOOL_NAME} again."
+
+                return f"The user did not approve phase \"{current['name']}\", so it is not complete. {asked}"
 
         self.phase += 1
         self.moved()

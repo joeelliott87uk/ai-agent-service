@@ -254,8 +254,33 @@ export function restoreToProject(id: string, deleted: string) {
 }
 
 // How the owner likes the editor. The same in every window
-export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean };
-export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false };
+// assist_model is the model that suggests and rewrites in the editor, from any provider; with none chosen neither is
+// offered. suggest turns on suggestions while typing, each of which is a paid question to that model
+export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; assist_model: string; suggest: boolean };
+export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, assist_model: '', suggest: false };
+
+// What the chosen model would write next at the cursor. Empty when it has nothing to add
+export async function suggestCode(projectId: string, path: string, before: string, after: string, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`/api/projects/${projectId}/suggest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, before: before.slice(-20_000), after: after.slice(0, 5_000) }),
+    signal,
+  });
+  if (!response.ok) throw await readError(response, 'Could not get a suggestion');
+  return (await response.json()).text;
+}
+
+// The selected text rewritten by the chosen model as asked
+export async function rewriteCode(projectId: string, path: string, before: string, selected: string, after: string, instruction: string): Promise<string> {
+  const response = await fetch(`/api/projects/${projectId}/rewrite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, before: before.slice(-20_000), selected, after: after.slice(0, 5_000), instruction }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not rewrite that');
+  return (await response.json()).text;
+}
 
 export async function getCodeSettings(): Promise<CodeSettings> {
   const response = await fetch('/api/settings/code');
@@ -310,6 +335,18 @@ export async function deleteWorkflow(id: string): Promise<void> {
 
 // What the owner has in front of them in Code: the file, the line the cursor is on, the lines selected if any, and
 // whether what they see has not been saved yet
+// One thing the user points at with a message in Code: a file, a folder, lines they selected, the end of what a
+// terminal printed, or their own changes that are not committed. label is how it reads on its chip
+export type Pointed = {
+  kind: 'file' | 'folder' | 'selection' | 'terminal' | 'changes';
+  label: string;
+  path?: string;
+  first?: number;
+  last?: number;
+  text?: string;
+  terminal?: string;
+};
+
 export type LookingAt = { path: string; line: number; selected: [number, number] | null; unsaved: boolean };
 
 export async function getChat(
@@ -322,6 +359,8 @@ export async function getChat(
   documents: { name: string; data: string }[] = [],
   budget: number | null = null,  // the most this job may spend, in dollars. null for the amount in the settings
   lookingAt: LookingAt | null = null,  // the file open in Code as this is sent, and where in it
+  context: Pointed[] = [],  // what the user points at with this message
+  planFirst = false,  // the agent must have a workflow approved before it changes anything
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[]; helpers?: Helper[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
@@ -336,6 +375,8 @@ export async function getChat(
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
       looking_at: lookingAt ?? undefined,
+      plan_first: planFirst || undefined,
+      context: context.length ? context.map(({ label: _label, ...item }) => item) : undefined,  // the label is only how it reads on the page
     }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
@@ -378,11 +419,74 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
   return response.json();
 }
 
-export async function decideApproval(id: string, approved: boolean, remember = false): Promise<void> {
+// An outside coding tool that can be run in a project's terminal, such as Claude Code or Codex. asks_first says it checks
+// with this app before it changes a file, so a locked file is refused before it is touched
+// where is where it was found, said is where the owner said it is, install is the command that installs it when there
+// is one, and own marks a tool the owner added themselves
+export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean };
+export type ToolChoices = { tools: OutsideTool[]; paths: Record<string, string>; added: { title: string; line: string }[] };
+
+export async function getToolChoices(): Promise<ToolChoices> {
+  const response = await fetch('/api/settings/coding-tools');
+  if (!response.ok) throw new Error('Could not load the coding tools');
+  return response.json();
+}
+
+export async function saveToolChoices(paths: Record<string, string>, added: { title: string; line: string }[]): Promise<ToolChoices> {
+  const response = await fetch('/api/settings/coding-tools', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths, added }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save that');
+  return response.json();
+}
+
+// Runs a tool's install command in a terminal in the project
+export async function installOutside(projectId: string, tool: string): Promise<{ terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/outside/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start the install');
+  return response.json();
+}
+
+// A lock an outside tool ran into: the change was refused before it was made, or made and put back
+export type OutsideFlag = { path: string; what: 'refused' | 'put back'; at: string };
+
+// One tool running in the project now, in the terminal named, with what it is waiting for the owner to answer
+export type Sitting = {
+  id: string; tool: string; title: string; terminal: string; asks_first: boolean; approvals: Approval[]; flags: OutsideFlag[];
+  plan: { name: string; phase: number; phases: { name: string; instructions: string; review: boolean }[] } | null;
+};
+
+export async function getOutside(projectId: string): Promise<{ tools: OutsideTool[]; sittings: Sitting[] }> {
+  const response = await fetch(`/api/projects/${projectId}/outside`);
+  if (!response.ok) throw new Error('Could not load the coding tools');
+  return response.json();
+}
+
+export async function startOutside(projectId: string, tool: string): Promise<{ id: string; terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/outside`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start that tool');
+  return response.json();
+}
+
+// A change to one phase of a proposed workflow, made as it is approved. review is whether the job stops there for the user
+export type PhaseEdit = { index: number; name?: string; instructions?: string; review?: boolean; remove?: boolean };
+
+// more: why not, which the agent is told, or changes to a proposed workflow's phases, made as it is approved
+export async function decideApproval(id: string, approved: boolean, remember = false, more: { reason?: string; edits?: PhaseEdit[] } = {}): Promise<void> {
   const response = await fetch(`/api/approvals/${id}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ approved, remember }),
+    body: JSON.stringify({ approved, remember, reason: more.reason || undefined, edits: more.edits?.length ? more.edits : undefined }),
   });
   if (!response.ok) throw new Error('That request is no longer waiting');
 }
@@ -670,7 +774,45 @@ export async function generateHeadshot(request: HeadshotRequest): Promise<{ url:
 }
 
 // A tool server the user has connected, such as their hosting company's. Its tools are offered to every agent
-export type ToolServer = { name: string; command: string; secrets: string[] };
+// url is set for a server at an address on the internet, and command for one that is a program on this computer.
+// signed_in says whether the owner has signed in to a server at an address, and is null for a program.
+// enabled false keeps it connected and offers none of its tools to agents
+export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null };
+
+// A service known to run a tool server of its own, to connect with one press. connected_as is its name here once it is
+export type CatalogEntry = { name: string; title: string; url: string; about: string; connected_as: string | null };
+
+// How connecting a server at an address went: connected, with what it offers, or the address of the service's own sign-in page
+// needs_key says the service has no sign-in an app can use, and wants a key made there; key_at is where to make one, when known
+export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null };
+
+export async function getToolCatalog(): Promise<CatalogEntry[]> {
+  const response = await fetch('/api/mcp/catalog');
+  if (!response.ok) throw new Error('Could not load the services');
+  return response.json();
+}
+
+// Saves a server by its address and connects it in the same go. secret is the name of the secret that holds its key,
+// for a service that is connected with a pasted key and not by signing in
+export async function connectToolServer(url: string, name: string | null = null, secret: string | null = null, key: string | null = null): Promise<RemoteConnect> {
+  const response = await fetch('/api/mcp/remote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, name: name ?? undefined, secret: secret ?? undefined, key: key ?? undefined }),  // a pasted key is kept as a secret on the server and never sent back
+  });
+  if (!response.ok) throw await readError(response, 'Could not connect that server');
+  return response.json();
+}
+
+export async function switchToolServer(name: string, enabled: boolean): Promise<ToolServer[]> {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(name)}/enabled`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change that server');
+  return response.json();
+}
 export type ServerTool = { name: string; kind: 'read' | 'change' | 'destroy' };
 
 export async function getToolServers(): Promise<ToolServer[]> {
@@ -831,7 +973,11 @@ export type ProjectServer = {
   code: number | null;
   terminal: string | null;
   address: string | null;
+  answers: boolean | null;  // whether anything answers at its address while it runs. null until it has said where it is
+  proof: ServerProof | null;  // what was found the last time it was proved to start
 };
+// Whether a server started and answered when it was tried, and what it printed last if it did not
+export type ServerProof = { answered: boolean; address: string | null; why: string | null };
 export type OwnServer = { name: string; folder: string; command: string };
 
 async function sendServers<T>(projectId: string, what: string, method: string, body: object, fallback: string): Promise<T> {
@@ -846,8 +992,19 @@ export async function getServers(projectId: string): Promise<ProjectServer[]> {
   return response.json();
 }
 
+// How an address on this computer answers: whether anything is there, with what, and whether it lets itself be shown inside another page
+export type AddressAnswer = { answers: boolean; status: number | null; shows_inside: boolean };
+
+export async function askAddress(projectId: string, address: string): Promise<AddressAnswer> {
+  const response = await fetch(`/api/projects/${projectId}/servers/answering?address=${encodeURIComponent(address)}`);
+  if (!response.ok) throw await readError(response, 'Could not look at that address');
+  return response.json();
+}
+
 // Starts a server, or starts it again if it is running. Answers with the terminal it runs in
 export const startServer = (projectId: string, key: string) => sendServers<TerminalInfo>(projectId, '/start', 'POST', { key }, 'Could not start the server');
+// Starts each server that is not running, waits for it to answer, and stops it again
+export const proveServers = (projectId: string) => sendServers<unknown>(projectId, '/prove', 'POST', {}, 'Could not check the servers');
 export const stopServer = (projectId: string, key: string) => sendServers<void>(projectId, '/stop', 'POST', { key }, 'Could not stop the server');
 export const fixServer = (projectId: string, key: string, need: string) => sendServers<TerminalInfo>(projectId, '/fix', 'POST', { key, need }, 'Could not run that');
 export const setOwnServers = (projectId: string, servers: OwnServer[]) => sendServers<ProjectServer[]>(projectId, '/own', 'PUT', { servers }, 'Could not save your servers');
@@ -875,4 +1032,145 @@ export async function newProject(name: string, stack: string, where: string, git
   const response = await fetch('/api/projects/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, stack, where, git }) });
   if (!response.ok) throw await readError(response, 'Could not make the project');
   return response.json();
+}
+
+// One file a job touched, and how it stands now against how it was before the job
+export type JobFile = {
+  path: string;
+  state: 'added' | 'changed' | 'deleted' | 'put back';
+  added: number | null;  // lines. null for a file that is not text
+  removed: number | null;
+  text: boolean;
+  accepted: boolean;
+  changed_since: boolean;  // changed again after the job stopped, by the owner or a later job
+  locked_by: string | null;
+};
+
+// A job an agent or an outside coding tool did in a project, with the files it changed. waiting is how many the owner has neither accepted nor put back
+export type ProjectJob = {
+  id: string;
+  agent_id: string | null;  // none for a job an outside tool did
+  agent: string;
+  outside?: boolean;  // done by an outside coding tool, such as Claude Code, and not by one of this app's agents
+  goal: string;
+  status: string;
+  working: boolean;
+  started_at: string;
+  files: JobFile[];
+  waiting: number;
+};
+
+export type ChangedFile = { path: string; before: string | null; after: string | null; cannot_show: 'too large' | 'not text' | null; seen: string };  // seen names what the file held when it was read, and goes back with a block to be put back
+
+// The lines of a file an agent changed that still wait for the owner. lines are runs of added or changed lines, first and
+// last. removed_after are the lines after which the agent took something out
+export type FileMarks = { job_id: string; agent: string; working: boolean; lines: [number, number][]; removed_after: number[] };
+
+// One thing a job did. A tool step carries what it was given and what came back, whole
+export type JobStep =
+  | { kind: 'say'; seq: number; text: string }
+  | {
+      kind: 'tool'; seq: number; id: string; tool: string; detail: string | null; arguments: Record<string, unknown>;
+      result: string | null; cut: boolean; status: 'running' | 'ok' | 'failed' | 'exited'; note: string | null;
+    };
+
+// One block of a changed file: its lines before the job and now, each first and last, with last 0 for none
+export type Block = { was: [number, number]; now: [number, number] };
+
+export async function getProjectJobs(id: string): Promise<ProjectJob[]> {
+  const response = await fetch(`/api/projects/${id}/jobs`);
+  if (!response.ok) throw await readError(response, 'Could not load what the agents changed');
+  return response.json();
+}
+
+export async function getChangedFile(id: string, jobId: string, path: string): Promise<ChangedFile> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/file?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not show that change');
+  return response.json();
+}
+
+async function reviewJob(id: string, jobId: string, what: 'accept' | 'reject' | 'undo', paths?: string[]): Promise<ProjectJob> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/${what}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: paths ? JSON.stringify({ paths }) : undefined,
+  });
+  if (!response.ok) throw await readError(response, 'That could not be done');
+
+  const data = await response.json();
+
+  return what === 'accept' ? data : data.job;
+}
+
+export async function getFileMarks(id: string, path: string): Promise<FileMarks | null> {
+  const response = await fetch(`/api/projects/${id}/marks?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not load what the agents changed');
+  return response.json();
+}
+
+export async function getJobSteps(id: string, jobId: string): Promise<JobStep[]> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/steps`);
+  if (!response.ok) throw await readError(response, 'Could not load the steps of that job');
+  return response.json();
+}
+
+// Puts one block of a changed file back as it was before the job. The rest of the file is left as it is
+export async function rejectJobBlock(id: string, jobId: string, path: string, seen: string, block: Block): Promise<ProjectJob> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/reject-block`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, seen, was: block.was, now: block.now }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not put that block back');
+  return response.json();
+}
+
+// Accepting only notes that the owner has seen the files as they are. Nothing on disk changes
+export const acceptJobFiles = (id: string, jobId: string, paths: string[]) => reviewJob(id, jobId, 'accept', paths);
+
+// Puts the files back as they were before the job. The present is saved first, so it can be undone
+export const rejectJobFiles = (id: string, jobId: string, paths: string[]) => reviewJob(id, jobId, 'reject', paths);
+
+// Puts every file the job touched back as it was before the job
+export const undoProjectJob = (id: string, jobId: string) => reviewJob(id, jobId, 'undo');
+
+// A set of the project's tests, with how its last run ended and whether that run was on the files as they are now
+export type ProjectTests = {
+  key: string;
+  name: string;
+  folder: string;
+  command: string;
+  needs: ServerNeed[];
+  ready: boolean;
+  state: 'never' | 'running' | 'passed' | 'failed';
+  code: number | null;
+  terminal: string | null;
+  covers_now: boolean;
+};
+
+export async function getProjectTests(id: string): Promise<ProjectTests[]> {
+  const response = await fetch(`/api/projects/${id}/tests`);
+  if (!response.ok) throw await readError(response, 'Could not load the tests');
+  return response.json();
+}
+
+// Runs the project's tests, or one set of them, in terminals the owner can read
+export async function runProjectTests(id: string, key: string | null = null): Promise<TerminalInfo[]> {
+  const response = await fetch(`/api/projects/${id}/tests/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!response.ok) throw await readError(response, 'Could not run the tests');
+  return response.json();
+}
+
+// A comment an agent left on lines of a file, when asked to review the owner's code
+export type CodeNote = { id: string; path: string; line: number; end_line: number; text: string; author: string; created_at: string };
+
+export async function getCodeNotes(id: string): Promise<CodeNote[]> {
+  const response = await fetch(`/api/projects/${id}/comments`);
+  if (!response.ok) throw await readError(response, 'Could not load the comments');
+  return response.json();
+}
+
+export async function resolveCodeNote(id: string, noteId: string): Promise<void> {
+  const response = await fetch(`/api/projects/${id}/comments/${noteId}/resolve`, { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not resolve that comment');
 }

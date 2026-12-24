@@ -937,3 +937,105 @@ describe('inside a project, with a file open', () => {
     expect(screen.queryByText('src/train.py')).not.toBeInTheDocument();
   });
 });
+
+describe('inside a project, pointing at things', () => {
+  const lab = { projectId: 'p-1', projectName: 'lab', empty: null, agentIds: ['1'], onWorkHere: vi.fn() };
+  const file = { kind: 'file' as const, label: 'src/train.py', path: 'src/train.py' };
+  const changes = { kind: 'changes' as const, label: 'My changes' };
+
+  function pointing(items: typeof file[] = []) {
+    return { items, add: vi.fn(), remove: vi.fn(), clear: vi.fn(), find: vi.fn().mockResolvedValue([file, changes]) };
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.getFolders).mockResolvedValue({ folders: [{ id: 'f-2', path: 'C:\\Work\\lab', name: 'lab', missing: false, project_id: 'p-1', in_use: true }], max_folders: 1 });
+    vi.mocked(api.getChat).mockResolvedValue({ text: 'It is needed.', image: null, conversationId: 'c-1' });
+  });
+
+  it('offers what matches an @ as it is typed, and points at the one picked', async () => {
+    const user = userEvent.setup();
+    const point = pointing();
+    render(<MemoryRouter><Home place={{ ...lab, point }} /></MemoryRouter>);
+
+    await user.type(await screen.findByPlaceholderText('Message Luna...'), 'is this needed @tra');
+
+    expect(await screen.findByRole('option', { name: /src\/train\.py/ })).toBeInTheDocument();
+    expect(point.find).toHaveBeenLastCalledWith('tra');
+
+    await user.click(screen.getByRole('option', { name: /My changes/ }));
+
+    expect(point.add).toHaveBeenCalledWith(changes);
+    expect(screen.getByPlaceholderText('Message Luna...')).toHaveValue('is this needed ');  // the @ is taken out of the message
+    expect(screen.queryByRole('listbox', { name: 'Point at' })).not.toBeInTheDocument();
+  });
+
+  it('takes the first one offered when Enter is pressed, and does not send the message', async () => {
+    const user = userEvent.setup();
+    const point = pointing();
+    render(<MemoryRouter><Home place={{ ...lab, point }} /></MemoryRouter>);
+
+    await user.type(await screen.findByPlaceholderText('Message Luna...'), '@tr');
+    await screen.findByRole('option', { name: /src\/train\.py/ });
+    await user.keyboard('{Enter}');
+
+    expect(point.add).toHaveBeenCalledWith(file);
+    expect(api.getChat).not.toHaveBeenCalled();
+  });
+
+  it('shows what is pointed at, sends it with the message and then lets it go', async () => {
+    const user = userEvent.setup();
+    const point = pointing([file]);
+    render(<MemoryRouter><Home place={{ ...lab, point }} /></MemoryRouter>);
+
+    expect(await screen.findByRole('listitem')).toHaveTextContent('src/train.py');
+
+    await user.click(screen.getByRole('button', { name: 'Stop pointing at src/train.py' }));
+
+    expect(point.remove).toHaveBeenCalledWith(0);
+
+    await send(user, 'Luna', 'is this needed?');
+
+    expect(vi.mocked(api.getChat).mock.calls[0][9]).toEqual([file]);
+    expect(point.clear).toHaveBeenCalled();
+  });
+
+  it('sends a message the window asks for, once, with what it points at', async () => {
+    const point = pointing();
+    const ask = { id: 7, text: 'Review my changes.', context: [changes] };
+    const shown = render(<MemoryRouter><Home place={{ ...lab, point, ask }} /></MemoryRouter>);
+
+    await vi.waitFor(() => expect(api.getChat).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.getChat).mock.calls[0][0]).toBe('Review my changes.');
+    expect(vi.mocked(api.getChat).mock.calls[0][9]).toEqual([changes]);
+    expect(await screen.findByText('Review my changes.')).toBeInTheDocument();
+
+    shown.rerender(<MemoryRouter><Home place={{ ...lab, point, ask }} /></MemoryRouter>);
+    await screen.findByText('It is needed.');
+
+    expect(api.getChat).toHaveBeenCalledTimes(1);  // the same request is not sent twice
+  });
+
+  it('asks for a plan first when that is ticked, and remembers the choice', async () => {
+    const user = userEvent.setup();
+    const shown = render(<MemoryRouter><Home place={{ ...lab }} /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Plan first' }));
+    await send(user, 'Luna', 'build the whole site');
+
+    expect(vi.mocked(api.getChat).mock.calls[0][10]).toBe(true);
+
+    shown.unmount();
+    render(<MemoryRouter><Home place={{ ...lab }} /></MemoryRouter>);
+
+    expect(await screen.findByRole('checkbox', { name: 'Plan first' })).toBeChecked();
+    window.localStorage.removeItem('code-plan-first');
+  });
+
+  it('has no plan first outside a project', async () => {
+    render(<MemoryRouter><Home /></MemoryRouter>);
+
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByRole('checkbox', { name: 'Plan first' })).not.toBeInTheDocument();
+  });
+});

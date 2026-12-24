@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, X } from 'lucide-react';
 import {
-    CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
-    saveCodeSettings, saveProjectFile, type CodeSettings, type Project, type ProjectEntry, type ProjectFolder,
+    CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getFileMarks, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
+    saveCodeSettings, saveProjectFile, type CodeSettings, type CodeNote, type FileMarks, type Project, type ProjectEntry, type ProjectFolder,
 } from '../api';
 import { askEditor } from './editorActions';
 import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
@@ -60,11 +60,24 @@ export type View = { id: string; name: string; body: ReactNode; close: () => voi
 // Where the cursor is in the file being shown, and what kind of file the editor takes it for
 type Place = { line: number; column: number; language: string; selected: [number, number] | null };
 
+// What agents have changed that the owner has not settled: each file by its path and how it stands, and a few characters that
+// differ whenever any of that moves, so what is drawn from it is read again
+export type AgentsWork = {
+    touched: Record<string, string>;
+    tick: string;
+    notes?: CodeNote[];  // comments agents left on the project's code
+    onResolveNote?: (id: string) => void;
+    onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // lines the owner wants an agent pointed at
+};
+
+const NO_WORK: AgentsWork = { touched: {}, tick: '' };
+const TOUCH: Record<string, string> = { added: 'A', changed: 'M', deleted: 'D' };
+
 // The working parts of a project, for the window to lay out: the files, the open ones in their tabs, and one line that
 // says how the file being shown stands. onProject is told when something done here changed the project itself, such as
 // a lock moving with a renamed folder. more is what else the window can do, offered in the same list of commands, and
 // views are what else has a tab
-export function useProjectFiles(project: Project, onProject?: (project: Project) => void, more: Command[] = [], views: View[] = []) {
+export function useProjectFiles(project: Project, onProject?: (project: Project) => void, more: Command[] = [], views: View[] = [], agents: AgentsWork = NO_WORK) {
     const [folders, setFolders] = useState<Record<string, ProjectFolder>>({});
     const [expanded, setExpanded] = useState<string[]>([]);
     const [files, setFiles] = useState<OpenFile[]>([]);
@@ -79,6 +92,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [place, setPlace] = useState<Place | null>(null);
+    const [marks, setMarks] = useState<FileMarks | null>(null);  // the lines of the file being shown that an agent changed
+    const [go, setGo] = useState<{ path: string; line: number; turn: number } | null>(null);  // a line to go to once its file is shown
     const [viewing, setViewing] = useState<string | null>(null);  // the view on top of the files, when one is
     const state = useRef({ files, active, expanded });
     const typed = useRef<Record<string, string>>({});  // what is in the editor for each file, the instant it is typed. A save straight after a keystroke must not miss it
@@ -176,6 +191,43 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         setSettings(next);
         saveCodeSettings(next).catch(problem => setError(reason(problem, 'Could not save the editor settings')));
     }
+
+    // A file being shown that has nothing typed into it follows the disk: when an agent or a command changes it, the new
+    // text shows by itself. One with something typed is left alone, and says so when it is saved
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const file = state.current.files.find(found => found.path === state.current.active);
+
+            if (document.hidden || !file || file.current !== file.saved || busy.current) return;
+
+            getProjectFile(project.id, file.path)
+                .then(found => {
+                    const still = state.current.files.find(other => other.path === found.path);
+
+                    if (still && still.current === still.saved && found.version !== still.version) {
+                        delete typed.current[found.path];
+                        update(found.path, { ...found, saved: found.content, current: found.content, revision: still.revision + 1, changed: false });
+                    }
+                })
+                .catch(() => {});  // gone or unreadable for a moment: the next look tries again
+        }, LOOK_MS);
+
+        return () => clearInterval(timer);
+    }, [project.id]);
+
+    // The lines an agent changed in the file being shown, read again whenever the file or the agents' work moves
+    useEffect(() => {
+        let wanted = true;
+
+        if (!shown || !(shown.path in agents.touched)) {
+            setMarks(null);
+            return;
+        }
+
+        getFileMarks(project.id, shown.path).then(found => { if (wanted) setMarks(found); }).catch(() => { if (wanted) setMarks(null); });
+
+        return () => { wanted = false; };
+    }, [project.id, shown?.path, shown?.version, agents.tick]);
 
     function toggle(path: string) {
         if (expanded.includes(path)) {
@@ -452,6 +504,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                                     {entry.kind === 'folder' ? (isOpen ? <FolderOpen size={15} /> : <Folder size={15} />) : <File size={15} />}
                                     <span className="treeName">{entry.name}</span>
                                     {entry.locked_by && <span className="treeLock" title={note} aria-label={note}><Lock size={12} /></span>}
+                                    {entry.kind === 'file' && TOUCH[agents.touched[entry.path]] && <span className={`treeTouch ${agents.touched[entry.path]}`} title="Changed by an agent, waiting for your review" aria-label="Changed by an agent">{TOUCH[agents.touched[entry.path]]}</span>}
+                                    {entry.kind === 'folder' && Object.keys(agents.touched).some(path => path.startsWith(`${entry.path}/`)) && <span className="treeTouch inside" title="An agent changed something in here" aria-label="An agent changed something in here">•</span>}
                                 </button>
                                 <button
                                     type="button" className="treeMore" aria-label={`More for ${entry.name}`} title="Rename, delete and more"
@@ -543,7 +597,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                 <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
-                            projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings}
+                            projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings} marks={marks}
+                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote}
                             onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
@@ -589,10 +644,14 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         tree, editor, status, extras,
         unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
         fontSize: settings.font_size,
+        theme: settings.theme,
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
         // The file in front of the owner and where they are in it, for an agent to be told
         looking: shown && !view ? { path: shown.path, line: place?.line ?? 1, selected: place?.selected ?? null, unsaved: shown.current !== shown.saved } : null,
         view: setViewing,  // puts a view on top, by its id
+        // Opens a file, at a line when one is given
+        open: (path: string, line?: number) => open(path).then(() => { if (line) setGo({ path, line, turn: Date.now() }); }),
+        viewing: view?.id ?? null,  // the view that is on top of the files, when one is
         find: () => setFinding(true),
         command: () => setCommanding(true),
         set: () => setSetting(true),

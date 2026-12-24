@@ -12,10 +12,13 @@ import shlex
 import shutil
 import subprocess
 import threading
+import time
+import urllib.parse
 
 from sqlalchemy import select
 
-from app.runtime import vault
+from app.runtime import mcp_remote, vault
+from app.runtime.mcp_remote import NeedsSignIn, Refused  # one kind of no for both kinds of server
 from app.runtime.types import Tool
 
 LOG = logging.getLogger("uvicorn.error")
@@ -23,7 +26,7 @@ PROTOCOL = "2025-06-18"
 START_SECONDS = 45
 CALL_SECONDS = 180
 NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
-MOST_SERVERS = 8
+MOST_SERVERS = 16
 MOST_TOOLS = 80  # from one server. A server with hundreds of tools would crowd out everything else the agent is told
 SCHEMA_CHARS = 2500
 DESCRIPTION_CHARS = 1200
@@ -40,8 +43,18 @@ def table():
     return McpServer
 
 
-class Refused(Exception):
-    """A server could not be started, did not answer, or answered with an error."""
+REMOTES = {}  # the servers at an address this process is speaking to, by whose they are and their name
+CATALOG = (  # services known to run a tool server of their own, to connect with one press. Any other is added by its address
+    {"name": "hostinger", "title": "Hostinger", "url": "https://mcp.hostinger.com", "about": "Hosting, domains, DNS and servers."},
+    {"name": "github", "title": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "about": "Repositories, issues and pull requests.", "key_at": "https://github.com/settings/personal-access-tokens"},
+    {"name": "cloudflare", "title": "Cloudflare", "url": "https://mcp.cloudflare.com/mcp", "about": "Workers, storage, DNS and the rest of an account."},
+    {"name": "stripe", "title": "Stripe", "url": "https://mcp.stripe.com", "about": "Payments, customers and invoices."},
+    {"name": "notion", "title": "Notion", "url": "https://mcp.notion.com/mcp", "about": "Pages and databases."},
+    {"name": "linear", "title": "Linear", "url": "https://mcp.linear.app/mcp", "about": "Issues and projects."},
+    {"name": "sentry", "title": "Sentry", "url": "https://mcp.sentry.dev/mcp", "about": "Errors and performance of running apps."},
+    {"name": "supabase", "title": "Supabase", "url": "https://mcp.supabase.com/mcp", "about": "Databases, sign-in and storage."},
+    {"name": "vercel", "title": "Vercel", "url": "https://mcp.vercel.com", "about": "Deployments and projects."},
+)
 
 
 class Server:
@@ -171,9 +184,76 @@ def words(command):
     return ["cmd.exe", "/c", found, *parts[1:]] if found.lower().endswith((".cmd", ".bat")) else [found, *parts[1:]]
 
 
+def keep_auth(owner_id, name, auth):
+    """Saves what a sign-in or a renewal left for a server, in a session of its own: a key is renewed in the middle of
+    whatever was using it."""
+    from app.persistence.database import SessionLocal  # imported late: the database is not there when this file is first read
+
+    with SessionLocal() as own:
+        row = find(own, owner_id, name)
+
+        if row is not None:
+            row.auth = auth
+            own.commit()
+
+
+class Signed(mcp_remote.Remote):
+    """A server at an address that the owner has signed in to. Its key is renewed just before it runs out, and once more
+    if the server says it is no longer good, and the new one is kept. A key the owner pasted is used as it is."""
+
+    def __init__(self, row, secrets, client=None):
+        self.owner_id, self.name, self.auth = row.owner_id, row.name, dict(row.auth or {})
+        self.pasted = secrets.get((row.secrets or [None])[0]) if row.secrets else None
+        super().__init__(row.url, self.current_key, client)
+
+    def renew(self):
+        self.auth = mcp_remote.renewed(self.auth)
+        keep_auth(self.owner_id, self.name, self.auth)
+
+    def current_key(self):
+        if self.pasted:
+            return self.pasted
+
+        if self.auth.get("expires_at") and self.auth["expires_at"] - time.time() < mcp_remote.RENEW_BEFORE and self.auth.get("refresh_token"):
+            self.renew()
+
+        return self.auth.get("access_token")
+
+    def post(self, message, seconds):
+        try:
+            return super().post(message, seconds)
+        except NeedsSignIn:
+            if self.pasted or not self.auth.get("refresh_token"):
+                raise
+
+            self.renew()  # raises the same again when it cannot be renewed
+
+            return super().post(message, seconds)
+
+
+def remote(row, secrets):
+    """The server at an address for a saved one. One is kept for each, for as long as its settings stay the same."""
+    key = (row.owner_id, row.name)
+    settings = (row.url, tuple(row.secrets or []), hashlib.sha256(json.dumps([secrets.get(name) for name in row.secrets or []]).encode()).hexdigest(), (row.auth or {}).get("access_token"))
+
+    with OPENING:
+        kept = REMOTES.get(key)
+
+        if kept is None or kept[0] != settings:
+            if kept is not None:
+                kept[1].stop()
+
+            kept = REMOTES[key] = (settings, Signed(row, secrets))
+
+        return kept[1]
+
+
 def running(row, secrets):
     """The live server for a saved one, started if it is not running. One is kept per set of settings, for as long as
     this process lives."""
+    if row.url:
+        return remote(row, secrets)
+
     missing = [name for name in row.secrets or [] if not secrets.get(name)]
 
     if missing:
@@ -311,6 +391,9 @@ def tools(session, owner_id):
     secrets, made = vault.load(session, owner_id), []
 
     for row in rows:
+        if row.enabled is False:
+            continue  # connected, and kept out of the agents' way
+
         try:
             made += offered(row, running(row, secrets))
         except Refused as error:
@@ -326,10 +409,125 @@ def checked(session, owner_id, row):
     return [{"name": str(tool.get("name")), "kind": kind_of(tool)} for tool in server.listed()]
 
 
+def shown(row):
+    """What may be shown of a server: never a key, or anything a sign-in left."""
+    return {
+        "name": row.name, "command": row.command, "secrets": list(row.secrets or []), "url": row.url, "enabled": row.enabled is not False,
+        "signed_in": bool((row.auth or {}).get("access_token")) if row.url else None,
+    }
+
+
 def saved(session, owner_id):
     owned = table().owner_id.is_(None) if owner_id is None else table().owner_id == owner_id
 
-    return [{"name": row.name, "command": row.command, "secrets": list(row.secrets or [])} for row in session.scalars(select(table()).where(owned).order_by(table().name)).all()]
+    return [shown(row) for row in session.scalars(select(table()).where(owned).order_by(table().name)).all()]
+
+
+def catalog(session, owner_id):
+    """The services that can be connected with one press, each with whether the owner has it connected already."""
+    mine = {row["url"]: row["name"] for row in saved(session, owner_id) if row["url"]}
+
+    return [{**entry, "connected_as": mine.get(entry["url"])} for entry in CATALOG]
+
+
+def name_for(address, taken):
+    """A name for a server from its address: the part of it that says whose it is, such as hostinger for
+    mcp.hostinger.com. A number is added when the owner has one of that name already."""
+    host = (urllib.parse.urlsplit(address).hostname or "server").lower().split(".")
+    plain = [part for part in host[:-1] if part not in ("mcp", "api", "www", "app")] or host[:1]
+    base = re.sub(r"[^a-z0-9_]", "_", plain[-1])[:20].strip("_") or "server"
+    base = base if base[0].isalpha() else f"s{base}"[:20]
+    name, number = base, 2
+
+    while name in taken:
+        name, number = f"{base[:20]}{number}", number + 1
+
+    return name
+
+
+def save_remote(session, owner_id, address, name=None, secret=None):
+    """Saves a server that is at an address. With no name it is named from the address. secret is the name of the secret
+    that holds its key, for a service that is connected with a pasted key and not by signing in."""
+    try:
+        address = mcp_remote.checked_address(address)
+    except Refused as error:
+        raise ValueError(str(error).capitalize() + ".")
+
+    mine = saved(session, owner_id)
+    name = (name or "").strip().lower() or next((row["name"] for row in mine if row["url"] == address), None) or name_for(address, {row["name"] for row in mine})
+
+    if not NAME.fullmatch(name):
+        raise ValueError("Name the server in small letters, digits and underscores, starting with a letter, such as hostinger.")
+
+    if secret and not vault.NAME.fullmatch(secret):
+        raise ValueError("Name the secret that holds its key, such as GITHUB_TOKEN.")
+
+    row = find(session, owner_id, name)
+
+    if row is None:
+        if len(mine) >= MOST_SERVERS:
+            raise ValueError(f"There can be at most {MOST_SERVERS} servers.")
+
+        row = table()(owner_id=owner_id, name=name, command="")
+        session.add(row)
+    elif row.url != address:
+        row.auth = None  # a sign-in is for one address, never carried to another
+
+    row.url, row.command, row.secrets = address, "", [secret] if secret else []
+    session.commit()
+
+    return row
+
+
+def key_name(name):
+    """What the secret that holds a server's pasted key is called."""
+    return f"{name.upper()}_MCP_KEY"
+
+
+def key_at(address):
+    """Where the owner makes a key for a service, when that is known."""
+    return next((entry.get("key_at") for entry in CATALOG if entry["url"] == address), None)
+
+
+def connect(session, owner_id, row, redirect):
+    """Connects a server at an address in one go. When it answers, what it offers is returned. When it wants the owner
+    signed in first, a sign-in is begun and the address of the service's own sign-in page is returned for their browser."""
+    try:
+        return {"connected": True, "tools": checked(session, owner_id, row)}
+    except NeedsSignIn as asked:
+        if row.secrets:
+            raise Refused("it did not accept the key. Check that the key is right and has not run out, and paste it again")
+
+        try:
+            return {"connected": False, "sign_in": mcp_remote.begin(owner_id, row.name, row.url, redirect, asked.header)}
+        except mcp_remote.NeedsKey:
+            return {"connected": False, "needs_key": True, "key_at": key_at(row.url)}  # the page asks for the key there and then
+
+
+def signed_in(session, word, code):
+    """Ends a sign-in the owner has come back from, and keeps what it left with the server it was for. Returns the server's name."""
+    owner_id, name, auth = mcp_remote.finish(word, code)
+    row = find(session, owner_id, name)
+
+    if row is None:
+        raise Refused("the server that sign-in was for is no longer saved")
+
+    row.auth = auth
+    session.commit()
+
+    return name
+
+
+def set_enabled(session, owner_id, name, enabled):
+    row = find(session, owner_id, name)
+
+    if row is None:
+        return False
+
+    row.enabled = bool(enabled)
+    session.commit()
+
+    return True
 
 
 def find(session, owner_id, name):
@@ -360,7 +558,7 @@ def save(session, owner_id, name, command, secrets):
         row = table()(owner_id=owner_id, name=name)
         session.add(row)
 
-    row.command, row.secrets = command, secrets
+    row.command, row.secrets, row.url, row.auth = command, secrets, None, None  # a program now, whatever it was before
     session.commit()
 
     return row
@@ -374,6 +572,9 @@ def remove(session, owner_id, name):
 
     for key in [key for key in SERVERS if key[:2] == (owner_id, name)]:
         SERVERS.pop(key).stop()
+
+    if (owner_id, name) in REMOTES:
+        REMOTES.pop((owner_id, name))[1].stop()
 
     session.delete(row)
     session.commit()

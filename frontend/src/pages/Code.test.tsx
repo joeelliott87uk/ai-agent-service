@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import Code from './Code';
 import * as api from '../api';
-import type { Agent, FolderBrowse, Project, ProjectFolder } from '../api';
+import type { Agent, FolderBrowse, Project, ProjectFolder, ProjectJob } from '../api';
 
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -18,6 +18,10 @@ vi.mock('../api', async importOriginal => ({
   getProjectFile: vi.fn(),
   getTerminals: vi.fn(),
   getServers: vi.fn(),
+  getProjectJobs: vi.fn(),
+  getFileMarks: vi.fn(),
+  getJobSteps: vi.fn(),
+  acceptJobFiles: vi.fn(),
   startTerminal: vi.fn(),
   browseFolders: vi.fn(),
 }));
@@ -53,19 +57,37 @@ const shopFolder: FolderBrowse = { path: 'C:\\Work\\shop', name: 'shop', parent:
 
 // The editor itself is the browser's business. Here it is enough that the page reaches it
 vi.mock('../components/CodeEditor', () => ({
-  default: ({ file, onChange }: { file: { path: string; content: string }; onChange: (path: string, content: string) => void }) => (
-    <textarea aria-label="Editor text" data-testid="codeEditor" value={file.content} onChange={e => onChange(file.path, e.target.value)} />
+  default: ({ file, marks, onChange }: { file: { path: string; content: string }; marks?: { lines: [number, number][] } | null; onChange: (path: string, content: string) => void }) => (
+    <textarea aria-label="Editor text" data-testid="codeEditor" data-marks={JSON.stringify(marks?.lines ?? null)} value={file.content} onChange={e => onChange(file.path, e.target.value)} />
   ),
 }));
+
+// The side-by-side view is the editor's too. Here it is enough that the window opens it on the right file
+vi.mock('../components/DiffView', () => ({
+  default: ({ path, onAccept, onSkip }: { path: string; onAccept: () => void; onSkip: (() => void) | null }) => (
+    <div data-testid="diff" data-path={path}>
+      <button type="button" onClick={onAccept}>Accept in the view</button>
+      {onSkip && <button type="button" onClick={onSkip}>Skip in the view</button>}
+    </div>
+  ),
+}));
+
+const job: ProjectJob = {
+  id: 'j-1', agent_id: '1', agent: 'Luna', goal: 'Move to port 9000', status: 'finished', working: false, started_at: '2026-12-24T09:00:00+00:00', waiting: 2,
+  files: [
+    { path: 'src/app.py', state: 'changed', added: 2, removed: 1, text: true, accepted: false, changed_since: false, locked_by: null },
+    { path: 'src/routes.py', state: 'added', added: 12, removed: 0, text: true, accepted: false, changed_since: false, locked_by: null },
+  ],
+};
 
 // A terminal is drawn by the browser. Here it is enough that the window puts one in its panel
 vi.mock('../components/TerminalView', () => ({ default: ({ id }: { id: string }) => <div data-testid="terminal" data-id={id} /> }));
 
 // The chat with an agent is Home's own, and is tested there. Here it is enough that the window puts it in its panel
-vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[] } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} /> }));
+vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[]; looking: { path: string } | null } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} data-looking={place.looking?.path ?? ''} /> }));
 
 // A project opens on its files. Who is let in and what is locked are views in the same panel, opened from the strip
-async function view(user: ReturnType<typeof userEvent.setup>, name: 'Files' | 'Locked files' | 'Agents in this project') {
+async function view(user: ReturnType<typeof userEvent.setup>, name: 'Files' | 'Changes' | 'Locked files' | 'Agents in this project') {
   await user.click(await screen.findByRole('button', { name }));
 }
 
@@ -85,6 +107,10 @@ beforeEach(() => {
   vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [{ id: 't-1', name: 'PowerShell', number: 1, kept: false, ended: false }], shells: ['PowerShell'] });
   vi.mocked(api.startTerminal).mockReset();
   vi.mocked(api.getServers).mockReset().mockResolvedValue([]);
+  vi.mocked(api.getProjectJobs).mockReset().mockResolvedValue([]);
+  vi.mocked(api.getFileMarks).mockReset().mockResolvedValue(null);
+  vi.mocked(api.getJobSteps).mockReset().mockResolvedValue([]);
+  vi.mocked(api.acceptJobFiles).mockReset();
   vi.mocked(api.getProjects).mockReset().mockResolvedValue([lab, site]);
   vi.mocked(api.getAgents).mockReset().mockResolvedValue([luna, miles]);
   vi.mocked(api.browseFolders).mockReset().mockImplementation(async path => (path === shopFolder.path ? shopFolder : work));
@@ -418,6 +444,109 @@ describe('Code', () => {
     expect(ask).toHaveBeenCalledWith('Leave lab? What you changed in notes.md and have not saved will be lost.');
     expect(screen.getByRole('tree', { name: 'Files in lab' })).toBeInTheDocument();
     ask.mockRestore();
+  });
+
+  it('counts what waits to be reviewed on the Changes icon, and moves on to the next file once one is accepted', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectJobs).mockResolvedValue([job]);
+    vi.mocked(api.acceptJobFiles)
+      .mockResolvedValueOnce({ ...job, waiting: 1, files: [{ ...job.files[0], accepted: true }, job.files[1]] })
+      .mockResolvedValueOnce({ ...job, waiting: 0, files: job.files.map(file => ({ ...file, accepted: true })) });
+    renderCode('/code/p-1');
+
+    expect(await screen.findByLabelText('2 to review')).toBeInTheDocument();
+
+    await view(user, 'Changes');
+    await user.click(screen.getByRole('button', { name: 'Review next' }));
+
+    expect(await screen.findByRole('tab', { name: 'app.py (changes)', selected: true })).toBeInTheDocument();
+    expect(await screen.findByTestId('diff')).toHaveAttribute('data-path', 'src/app.py');
+
+    await user.click(screen.getByRole('button', { name: 'Accept in the view' }));
+
+    expect(api.acceptJobFiles).toHaveBeenCalledWith('p-1', 'j-1', ['src/app.py']);
+    expect(await screen.findByRole('tab', { name: 'routes.py (changes)', selected: true })).toBeInTheDocument();
+    expect(screen.getByTestId('diff')).toHaveAttribute('data-path', 'src/routes.py');
+    expect(screen.getByLabelText('1 to review')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Accept in the view' }));
+
+    await vi.waitFor(() => expect(screen.queryByTestId('diff')).not.toBeInTheDocument());  // nothing left, so the tab closes
+    expect(screen.queryByLabelText(/to review$/)).not.toBeInTheDocument();
+    expect(screen.getByText('Nothing to review. When an agent finishes a job, what it changed shows here.')).toBeInTheDocument();
+  });
+
+  it('skips a change without deciding, and counts a change being reviewed as the open file for an agent', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectJobs).mockResolvedValue([job]);
+    renderCode('/code/p-1');
+
+    await view(user, 'Changes');
+    await user.click(await screen.findByRole('button', { name: 'Show src/app.py, changed' }));
+    await user.click(await screen.findByRole('button', { name: 'Skip in the view' }));
+
+    expect(await screen.findByTestId('diff')).toHaveAttribute('data-path', 'src/routes.py');
+    expect(api.acceptJobFiles).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(screen.getByTestId('chat')).toHaveAttribute('data-looking', 'src/routes.py'));
+  });
+
+  it('marks what an agent changed in the tree and down the side of the editor, and shows its commands and steps', async () => {
+    const user = userEvent.setup();
+    const working: ProjectJob = { ...job, status: 'running', working: true, files: [{ ...job.files[0], path: 'notes.md' }, job.files[1]] };
+    vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'src'
+      ? { path: 'src', more: false, entries: [{ name: 'routes.py', path: 'src/routes.py', kind: 'file', size: 2, locked_by: null }] }
+      : { path: '', more: false, entries: [{ name: 'src', path: 'src', kind: 'folder', size: null, locked_by: null }, { name: 'notes.md', path: 'notes.md', kind: 'file', size: 2, locked_by: null }] }));
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'a\nb\n', version: 'v1', bom: false, locked_by: null });
+    vi.mocked(api.getProjectJobs).mockResolvedValue([working]);
+    vi.mocked(api.getFileMarks).mockResolvedValue({ job_id: 'j-1', agent: 'Luna', working: true, lines: [[2, 2]], removed_after: [] });
+    vi.mocked(api.getJobSteps).mockResolvedValue([{ kind: 'tool', seq: 1, id: 'a', tool: 'run_command', detail: 'pytest -q', arguments: { command: 'pytest -q' }, result: '3 passed', cut: false, status: 'ok', note: null }]);
+    renderCode('/code/p-1');
+
+    const file = await screen.findByRole('treeitem', { name: /notes\.md/ });
+
+    expect(await within(file).findByLabelText('Changed by an agent')).toHaveTextContent('M');
+    expect(within(screen.getByRole('treeitem', { name: /^src/ })).getByLabelText('An agent changed something in here')).toBeInTheDocument();
+
+    await user.click(file);
+
+    await vi.waitFor(() => expect(screen.getByLabelText('Editor text')).toHaveAttribute('data-marks', '[[2,2]]'));
+    expect(api.getFileMarks).toHaveBeenCalledWith('p-1', 'notes.md');
+
+    await user.click(screen.getByRole('tab', { name: 'Luna (working)' }));  // in the terminal panel, read only
+
+    expect(await screen.findByRole('log', { name: 'Commands Luna ran' })).toHaveTextContent('pytest -q');
+    expect(screen.getByRole('log', { name: 'Commands Luna ran' })).toHaveTextContent('3 passed');
+
+    await view(user, 'Changes');
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    await user.click(screen.getByRole('button', { name: 'Show the steps of this job' }));
+
+    expect(await screen.findByRole('tab', { name: 'Steps: Luna', selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole('list', { name: 'Steps of the job' })).toHaveTextContent('Ran');
+  });
+
+  it('shows what is on disk again when a file with nothing typed in it changes there, and leaves one being typed in alone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    vi.mocked(api.getProjectFiles).mockResolvedValue({ path: '', more: false, entries: [{ name: 'notes.md', path: 'notes.md', kind: 'file', size: 2, locked_by: null }] });
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'first\n', version: 'v1', bom: false, locked_by: null });
+    renderCode('/code/p-1');
+
+    await user.click(await screen.findByRole('treeitem', { name: 'notes.md' }));
+
+    expect(await screen.findByLabelText('Editor text')).toHaveValue('first\n');
+
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'by an agent\n', version: 'v2', bom: false, locked_by: null });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+
+    expect(screen.getByLabelText('Editor text')).toHaveValue('by an agent\n');
+
+    await user.type(screen.getByLabelText('Editor text'), 'mine');
+    vi.mocked(api.getProjectFile).mockResolvedValue({ path: 'notes.md', name: 'notes.md', content: 'again\n', version: 'v3', bom: false, locked_by: null });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+
+    expect((screen.getByLabelText('Editor text') as HTMLTextAreaElement).value).toContain('mine');  // what is being typed is never replaced
+    vi.useRealTimers();
   });
 
   it('says so when the address is of a project that is no longer open', async () => {

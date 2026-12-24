@@ -111,7 +111,7 @@ async def describe_appearance(provider, portrait):
 async def run_agent(
     message, history=None, provider=None, system=None, allowed_tools=None, notebook=None, images=None, portrait=None,
     approve=None, max_steps=None, deadline_seconds=None, progress=None, stop=None, checkin_every=None,
-    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None, adopt=None, interject=None,
+    workspace=None, trusted=False, checkpoint=None, resume=None, snapshots=None, budget=None, extra_tools=None, workflow=None, swarm=None, team=None, adopt=None, interject=None, hold=None,
 ):
     provider = provider or default_provider()
 
@@ -212,7 +212,7 @@ async def run_agent(
         return await run_loop(
             provider, messages, tools_now, system=system_now, permissions=permissions, approve=approve,
             deadline_seconds=deadline_seconds, progress=progress, stop=stop, checkin_every=checkin_every, checkpoint=checkpoint,
-            before_tool=snapshots.before if snapshots is not None else None, budget=budget, interject=interject, **limits,
+            before_tool=snapshots.before if snapshots is not None else None, budget=budget, interject=interject, hold=hold, **limits,
         )
 
     try:

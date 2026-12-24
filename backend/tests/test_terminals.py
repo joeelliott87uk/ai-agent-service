@@ -207,9 +207,10 @@ def test_with_sign_in_on_a_terminal_is_only_its_projects_owners(client, project,
 class Printing:
     """Stands in for a terminal: what it has printed, and whether its shell has ended."""
 
-    def __init__(self, text=b""):
+    def __init__(self, text=b"", shown=0):
         self.real = terminals.Terminal.__new__(terminals.Terminal)
         self.real.kept, self.real.begins, self.real.ended, self.real.code = bytearray(text), 0, False, None
+        self.real.shown_upto = shown  # how much of it a page has been sent before
         self.real.lock = __import__("threading").Lock()
 
 
@@ -256,8 +257,39 @@ def test_a_page_that_comes_back_carries_on_from_where_it_was_and_misses_nothing(
     monkeypatch.setattr(terminals, "KEPT_BYTES", 4)  # only the last of it is kept
     shell.begins, shell.kept = 6, bytearray(b"6789")
 
-    assert messages(shell, 2, [lambda: None])[0] == {"at": 10, "data": base64.b64encode(b"6789").decode()}  # what it asked for has gone, so it gets what is kept
+    assert messages(shell, 2, [lambda: None])[0] == {"at": 10, "data": base64.b64encode(b"6789").decode(), "old": True}  # what it asked for has gone, so it gets what is kept
     assert messages(shell, 10, [lambda: None]) == []  # nothing new
+
+
+def test_what_a_page_was_already_sent_is_marked_old_when_a_page_joins_again_and_what_is_new_is_not(client):
+    shell = Printing(b"\x1b[casked at the start").real  # a shell asks its terminal what it is as it starts
+
+    def more():
+        shell.kept += b" and more"
+
+    first = messages(shell, 0, [lambda: None])
+    again = messages(shell, 0, [lambda: None, more, lambda: None])  # the page was reloaded, and the shell printed more meanwhile
+
+    assert "old" not in first[0]  # the first page to see it answers it
+    assert [(base64.b64decode(message["data"]), message.get("old", False)) for message in again] == [(b"\x1b[casked at the start", True), (b" and more", False)]
+
+
+def test_a_message_never_mixes_old_output_with_new(client):
+    shell = Printing(b"old part").real
+    messages(shell, 0, [lambda: None])
+    shell.kept += b", new part"  # printed while no page was looking
+
+    sent = messages(shell, 0, [lambda: None, lambda: None])
+
+    assert [(base64.b64decode(message["data"]), message.get("old", False)) for message in sent] == [(b"old part", True), (b", new part", False)]
+
+
+def test_a_shell_put_back_after_a_restart_shows_what_the_earlier_one_printed_as_old(client):
+    shell = Printing(b"from before now", shown=len(b"from before")).real  # as a terminal is made with what the earlier shell printed
+
+    sent = messages(shell, 0, [lambda: None, lambda: None])
+
+    assert [(base64.b64decode(message["data"]), message.get("old", False)) for message in sent] == [(b"from before", True), (b" now", False)]
 
 
 def test_after_the_server_restarts_the_shells_that_were_open_are_put_back_with_what_they_had_printed(client, project):

@@ -11,9 +11,15 @@ import json
 import os
 import re
 import shutil
+import logging
 import socket
 import subprocess
+import threading
 import time
+from types import SimpleNamespace
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from app.runtime import terminals
@@ -22,6 +28,12 @@ from app.runtime.projects import NOT_SEARCHED
 MOST_FOLDERS = 40  # folders under the project that are looked in
 MOST_OWN = 20
 CHECK_SECONDS = 15  # the longest a check that has to run something may take
+ANSWER_SECONDS = 2  # how long an address on this computer is given to answer
+ANSWERS_KEPT_SECONDS = 3  # a running server is not asked whether it answers sooner than this
+SET_UP_SECONDS = 900  # how long a new project's set-up is waited for before its servers are proved
+PROVE_NEW_PROJECTS = True  # a new project's servers are proved once it is set up
+PROVE_SECONDS = 45  # how long a server is given to start and answer when it is being proved
+LAST_LINES = 12  # how much of what a server printed is kept with a proof that failed
 CHECKS_KEPT_SECONDS = 5  # a check that ran something is not run again sooner than this
 ADDRESS = re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s\x1b\"'<>)]*")
 DRAWING = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")  # what a terminal is told about colour and position, which is not text
@@ -42,9 +54,13 @@ PYTHON_KINDS = (
     {"name": "Django", "made_by": re.compile(r"(DJANGO_SETTINGS_MODULE)"), "needs": ("django",), "start": "{python} manage.py runserver {port}"},
 )
 PYTHON_HOMES = (".venv", "venv", "env")  # folders a project keeps its own Python in
+PROGRAM_ENDINGS = (".cmd", ".exe", ".ps1", ".bat") if os.name == "nt" else ("",)  # how a package's program is named where this computer can start it. On Windows one with no ending was put there for another system
+
+LOG = logging.getLogger("uvicorn.error")
 
 running = {}  # (project id, server key) -> (the id of the terminal it has, whether that is the server itself or something being set up for it)
 checked = {}  # (python, modules) -> (when, whether they could all be imported)
+proved = {}  # (project id, server key) -> what was found the last time it was proved: whether it started and answered, and what it printed if not
 
 
 class Refused(Exception):
@@ -61,6 +77,51 @@ def free_port():
         probe.bind(("127.0.0.1", 0))
 
         return probe.getsockname()[1]
+
+
+def programs_of(package, name):
+    """The programs a package gives a project to run, by the names they are run by."""
+    offered = package.get("bin") or {}
+
+    return {name.rsplit("/", 1)[-1]} if isinstance(offered, str) else set(offered) if isinstance(offered, dict) else set()
+
+
+def node_packages_usable(folder, uses, line):
+    """Whether a Node project's packages are there to be used, not only whether the folder for them is. Each package it
+    names has to be in it, and when its script starts with a program one of those packages gives, that program has to be
+    one this computer can start. Packages installed on another system, as inside a container, fail that: they are all
+    there, and nothing in them runs here."""
+    home = folder / "node_modules"
+
+    try:
+        if not home.is_dir():
+            return False
+
+        offered = set()
+
+        for name in uses:
+            offered |= programs_of(json.loads((home / name / "package.json").read_text(encoding="utf-8")), name)
+
+        program = (line.split() or [""])[0]
+
+        return program not in offered or any((home / ".bin" / f"{program}{ending}").exists() for ending in PROGRAM_ENDINGS)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False  # a package that is named and cannot be read is not installed
+
+
+def node_packages(folder, uses, line, clock=time.monotonic):
+    """node_packages_usable, asked at most once in a while for each project, since the page looks every few seconds."""
+    if not uses:
+        return True
+
+    key = ("node", str(folder), line)
+    when, answer = checked.get(key, (None, None))
+
+    if when is None or clock() - when > CHECKS_KEPT_SECONDS:
+        answer = node_packages_usable(folder, uses, line)
+        checked[key] = (clock(), answer)
+
+    return answer
 
 
 def node_server(folder):
@@ -82,19 +143,19 @@ def node_server(folder):
         "command": f"{manager} run {script}",
         "needs": [
             need(f"{manager} is installed", shutil.which(manager)),
-            need("Its packages are installed", (folder / "node_modules").is_dir() or not uses, f"{manager} install"),
+            need("Its packages are installed", node_packages(folder, uses, str(scripts[script])), f"{manager} install"),
         ],
     }
 
 
-def own_python(folder, project):
-    """The Python a project keeps for itself, in this folder or at the top of the project, as a path from this folder.
-    Without one it is the Python on this computer."""
+def own_python(folder, project, run_from=None):
+    """The Python a project keeps for itself, in this folder or at the top of the project, as a path from the folder its
+    command runs in, which is this folder unless another is given. Without one it is the Python on this computer."""
     for home in (folder, project):
         for kept in PYTHON_HOMES:
             for inside in ("Scripts/python.exe", "bin/python"):
                 if (home / kept / inside).is_file():
-                    found = os.path.relpath(home / kept / inside, folder)
+                    found = os.path.relpath(home / kept / inside, run_from or folder)
 
                     return (f'"{found}"' if " " in found else found), str(home / kept / inside)
 
@@ -135,10 +196,18 @@ def python_server(folder, project):
             python, real = own_python(folder, project)
             listed = (folder / "requirements.txt").is_file()
             install = f"{python} -m pip install -r requirements.txt" if listed else f"{python} -m pip install {' '.join(kind['needs'])}"
+            module = file[:-3].replace("/", ".")
+            # A file that imports its own folder by name, as in "from backend.config import settings", only runs from
+            # the folder above, as backend.main. Started from inside its folder it stops at that import
+            rooted = folder != project and re.search(rf"^\s*(?:from|import)\s+{re.escape(folder.name)}(?:[.\s,]|$)", text, re.M)
+
+            if rooted:
+                python, module = own_python(folder, project, run_from=project)[0], f"{folder.name}.{module}"
 
             return {
                 "name": kind["name"],
-                "command": kind["start"].format(python=python, module=file[:-3].replace("/", "."), app=made.group(1), port="{port}"),
+                "command": kind["start"].format(python=python, module=module, app=made.group(1), port="{port}"),
+                **({"runs_in": ""} if rooted else {}),  # the folder the command is run in, when it is not the one the server was found in
                 "needs": [
                     need("Python is installed", real),
                     need("Its packages are installed", real and can_import(real, kind["needs"]), install if real else None),
@@ -189,6 +258,44 @@ def address_in(text):
     return found.group(0).rstrip(".,").replace("0.0.0.0", "localhost") if found else None
 
 
+class NoFollowing(urllib.request.HTTPRedirectHandler):
+    """A page that sends its visitor elsewhere is not followed there: only this computer is ever asked."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+ASKER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoFollowing)  # straight to this computer, through nothing set up for the internet
+THIS_COMPUTER = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+NEVER_INSIDE = ("deny", "sameorigin")  # what a page says when it will not be shown inside another site's page
+
+
+def answering(address, seconds=ANSWER_SECONDS):
+    """How an address on this computer answers, so the live view can say why it shows nothing: whether anything answers
+    there at all, what it answered, and whether the page lets itself be shown inside another page. A browser says the
+    same few words for all three."""
+    try:
+        asked = urllib.parse.urlsplit(address)
+        here = asked.scheme in ("http", "https") and asked.hostname in THIS_COMPUTER and asked.username is None and asked.port != 0
+    except ValueError:
+        here = False
+
+    if not here:  # the name is read the way the request will read it, so a name that only starts like this computer's does not pass
+        raise Refused("Only an address on this computer can be looked at.")
+
+    try:
+        with ASKER.open(urllib.request.Request(address.replace("//localhost", "//127.0.0.1", 1), method="GET"), timeout=seconds) as reply:
+            status, said = reply.status, reply.headers
+    except urllib.error.HTTPError as error:  # it answered, with something other than a page
+        status, said = error.code, error.headers
+    except (OSError, ValueError):
+        return {"answers": False, "status": None, "shows_inside": False}
+
+    inside = (said.get("X-Frame-Options") or "").strip().lower() not in NEVER_INSIDE and "frame-ancestors" not in (said.get("Content-Security-Policy") or "").lower()
+
+    return {"answers": True, "status": status, "shows_inside": inside}
+
+
 def terminal_of(project, key):
     terminal_id, doing = running.get((project.id, key), (None, None))
 
@@ -200,12 +307,29 @@ def terminal_of(project, key):
         return None, None
 
 
-def light(server, state, code):
+def answers_now(address, clock=time.monotonic):
+    """Whether a running server's address answers, asked at most once in a while. A server can be up with nothing in it:
+    one that reloads on a change keeps running after the code it loads has failed, and only this tells the two apart."""
+    key = ("answers", address)
+    when, answer = checked.get(key, (None, None))
+
+    if when is None or clock() - when > ANSWERS_KEPT_SECONDS:
+        try:
+            answer = answering(address, seconds=1)["answers"]
+        except Refused:
+            answer = True  # not an address that can be asked, so nothing is claimed about it
+
+        checked[key] = (clock(), answer)
+
+    return answer
+
+
+def light(server, state, code, answers=None):
     """One colour for a server, the way a traffic light says it: green for ready or running, amber when something it
-    needs can be put right with one command or is being put right now, red when it cannot start or it stopped with an
-    error."""
+    needs can be put right with one command or is being put right now, or when it is running and nothing answers at its
+    address, red when it cannot start or it stopped with an error."""
     if state in ("running", "setting up"):
-        return "green" if state == "running" else "amber"
+        return "green" if state == "running" and answers is not False else "amber"
 
     if state == "ended" and code not in (0, None):
         return "red"
@@ -225,10 +349,13 @@ def listing(project):
         state = "stopped" if terminal is None else "ended" if terminal.ended else doing
         code = terminal.code if terminal is not None and terminal.ended else None
 
+        address = address_in(terminal.text()) if state == "running" else None
+        answers = answers_now(address) if address else None  # None until it has said where it is
+
         shown.append({
             **server, "state": state, "code": code, "terminal": terminal.id if terminal else None,
-            "address": address_in(terminal.text()) if state == "running" else None,
-            "ready": all(item["met"] for item in server["needs"]), "light": light(server, state, code),
+            "address": address, "answers": answers, "proof": proved.get((project.id, server["key"])),
+            "ready": all(item["met"] for item in server["needs"]), "light": light(server, state, code, answers),
         })
 
     return shown
@@ -252,11 +379,11 @@ def stop(project, key):
     running.pop((project.id, key), None)
 
 
-def run(project, key, command, name, doing="running"):
+def run(project, key, command, name, doing="running", inside=None):
     stop(project, key)  # one of each at a time: starting again is how it is restarted
 
     try:
-        terminal = terminals.start(project, run=command, inside=one(project, key)["folder"], name=name)
+        terminal = terminals.start(project, run=command, inside=one(project, key)["folder"] if inside is None else inside, name=name)
     except terminals.Refused as error:
         raise Refused(str(error))
 
@@ -272,7 +399,72 @@ def start(project, key):
     if not all(item["met"] for item in server["needs"]):
         raise Refused(f"{server['name']} is not ready to start: {next(item['name'] for item in server['needs'] if not item['met']).lower()} is not so yet.")
 
-    return run(project, key, server["command"].replace("{port}", str(free_port())), label(server))
+    return run(project, key, server["command"].replace("{port}", str(free_port())), label(server), inside=server.get("runs_in"))
+
+
+def last_lines(terminal):
+    """The last of what a terminal printed, as plain lines, which is where a server says why it failed."""
+    lines = [line.rstrip() for line in DRAWING.sub("", terminal.text()).replace("\r", "").split("\n")]
+
+    return "\n".join([line for line in lines if line][-LAST_LINES:])
+
+
+def prove(project, seconds=None, pause=0.5, clock=time.monotonic, wait=time.sleep):
+    """Starts every server of the project that is not running, waits for each to answer at its address, and stops the
+    ones it started. What it found is kept for each and returned: the point is to learn that a project does not start
+    when it is made or opened, and not later, in the middle of other work. A server that is not ready is not started,
+    and is told with what it lacks."""
+    seconds = PROVE_SECONDS if seconds is None else seconds
+    found = []
+
+    for server in listing(project):
+        key, proof = server["key"], None
+
+        if server["state"] == "running":
+            proof = {"answered": server["answers"] is True, "address": server["address"], "why": None if server["answers"] else "It is running, and nothing answers at its address."}
+        elif not server["ready"]:
+            proof = {"answered": False, "address": None, "why": f"Not started: {next(item['name'] for item in server['needs'] if not item['met']).lower()} is not so yet."}
+        else:
+            terminal = start(project, key)
+            until, address, answered = clock() + seconds, None, False
+
+            while clock() < until and not terminal.ended and not answered:
+                wait(pause)
+                address = address or address_in(terminal.text())
+                answered = bool(address) and answering(address, seconds=1)["answers"]
+
+            why = None if answered else last_lines(terminal) or ("It stopped without printing anything." if terminal.ended else f"It printed nothing in {seconds} seconds.")
+            proof = {"answered": answered, "address": address, "why": why}
+            stop(project, key)
+
+        proved[(project.id, key)] = proof
+        found.append({"key": key, "name": label(server), **proof})
+
+    return found
+
+
+def prove_once_set_up(project, terminal, seconds=SET_UP_SECONDS, pause=1.0):
+    """Proves a project's servers as soon as the terminal that sets the project up has finished well, without anyone
+    waiting on it. This is what makes a project that does not start known the moment it is made. What it finds shows
+    with each server."""
+    made = SimpleNamespace(id=project.id, path=project.path, servers=list(project.servers or []))  # the session the project came from will be gone by then
+
+    def work():
+        until = time.monotonic() + seconds
+
+        while terminal is not None and not terminal.ended and time.monotonic() < until:
+            time.sleep(pause)
+
+        try:
+            if terminal is None or (terminal.ended and terminal.code == 0):
+                prove(made)
+        except Exception:
+            LOG.exception("Could not prove the servers of a new project")
+
+    worker = threading.Thread(target=work, daemon=True, name="prove-new-project")
+    worker.start()
+
+    return worker
 
 
 def fix(project, key, name):

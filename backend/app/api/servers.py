@@ -10,7 +10,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import projects, servers, stacks
+from app.runtime import checks, projects, servers, stacks
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -75,12 +75,28 @@ def list_servers(project_id: uuid.UUID, session: Session = Depends(get_session),
     return servers.listing(project_for(session, project_id, user))
 
 
+@router.get("/projects/{project_id}/servers/answering")
+def look_at_address(project_id: uuid.UUID, address: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """How an address on this computer answers: whether anything is there, and whether it can be shown in the live view."""
+    project_for(session, project_id, user)
+
+    return done(lambda: servers.answering(address))
+
+
 @router.post("/projects/{project_id}/servers/start")
 def start_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
     """Starts a server, or starts it again if it is running. Answers with the terminal it runs in."""
     project = project_for(session, project_id, user)
 
     return done(lambda: servers.start(project, body.key).shown())
+
+
+@router.post("/projects/{project_id}/servers/prove")
+def prove_servers(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Starts each server that is not running, waits for it to answer, and stops it again. Says for each whether it did."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: servers.prove(project))
 
 
 @router.post("/projects/{project_id}/servers/stop", status_code=204)
@@ -124,4 +140,25 @@ def new_project(body: NewProject, session: Session = Depends(get_session), user=
     set-up runs in when it has one."""
     project, terminal = done(lambda: stacks.create(session, owner_of(user), body.name, body.stack, body.where, body.git))
 
+    if servers.PROVE_NEW_PROJECTS:
+        servers.prove_once_set_up(project, terminal)  # so a project that does not start is known now, not in the middle of work
+
     return {"project": projects.shown(session, project), "terminal": terminal.shown() if terminal else None}
+
+
+@router.get("/projects/{project_id}/tests")
+def list_tests(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The project's tests, with how the last run of each ended and whether it was on the files as they are now."""
+    return checks.listing(project_for(session, project_id, user))
+
+
+class TestsRequest(BaseModel):
+    key: str | None = None  # one set of tests, or every one when left out
+
+
+@router.post("/projects/{project_id}/tests/run")
+def run_tests(project_id: uuid.UUID, body: TestsRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs the project's tests in terminals the owner can read. Answers with the terminals."""
+    project = project_for(session, project_id, user)
+
+    return [terminal.shown() for terminal in done(lambda: checks.run(project, body.key))]

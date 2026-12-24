@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react';
-import type { CodeSettings } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { rewriteCode, suggestCode, type CodeNote, type FileMarks, type CodeSettings } from '../api';
+import { suggester } from '../assist';
+import RewriteBar from './RewriteBar';
 import { EDITOR_ACTION } from './editorActions';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -49,6 +51,11 @@ type CodeEditorProps = {
     onSave: () => void;
     onQuickOpen: () => void;
     onCommands: () => void;
+    notes?: CodeNote[];  // comments agents left on lines of this file, shown under those lines
+    go?: { line: number; turn: number } | null;  // a line to bring into view and put the cursor on. A new turn goes there again
+    onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // the selected lines, to point an agent at
+    onResolveNote?: (id: string) => void;
+    marks?: FileMarks | null;  // the lines an agent changed that still wait to be reviewed, marked down the side
     onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
 
@@ -60,13 +67,15 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, onChange, onSave, onQuickOpen, onCommands, onPlace }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
-    const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace });
+    const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+    const [rewriting, setRewriting] = useState<{ range: monaco.Range; lines: [number, number] } | null>(null);  // the selection a model is being asked to rewrite
+    const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path });
 
-    calls.current = { onChange, onSave, onQuickOpen, onCommands, onPlace };
+    calls.current = { onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path };
 
     // Says where the cursor is, with the kind of file by the name people know it by
     function tell() {
@@ -94,6 +103,47 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => calls.current.onSave());
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => calls.current.onQuickOpen());
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, () => calls.current.onCommands());
+        // Two things to do from the keyboard or the menu on a right click: point an agent at what is selected, and
+        // resolve the comment an agent left on the line the cursor is on
+        made.addAction({
+            id: 'point-at-selection', label: 'Send to chat', contextMenuGroupId: 'navigation', contextMenuOrder: 0,
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyL],
+            run: shown => {
+                const chosen = shown.getSelection();
+                const model = shown.getModel();
+
+                if (!chosen || !model) return;
+
+                const whole = chosen.isEmpty() ? new monaco.Range(chosen.startLineNumber, 1, chosen.startLineNumber, model.getLineMaxColumn(chosen.startLineNumber)) : chosen;
+                const last = whole.endColumn === 1 && whole.endLineNumber > whole.startLineNumber ? whole.endLineNumber - 1 : whole.endLineNumber;
+
+                calls.current.onSelection?.({ path: calls.current.path, first: whole.startLineNumber, last, text: model.getValueInRange(whole) });
+            },
+        });
+        // A model rewrites what is selected, where it stands. With nothing selected it is the line the cursor is on
+        made.addAction({
+            id: 'rewrite-selection', label: 'Rewrite the selection with a model', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], contextMenuGroupId: 'navigation', contextMenuOrder: 0.5,
+            run: shown => {
+                const chosen = shown.getSelection();
+                const model = shown.getModel();
+
+                if (!chosen || !model) return;
+
+                const last = chosen.endColumn === 1 && chosen.endLineNumber > chosen.startLineNumber ? chosen.endLineNumber - 1 : chosen.endLineNumber;
+                const range = chosen.isEmpty() ? new monaco.Range(chosen.startLineNumber, 1, chosen.startLineNumber, model.getLineMaxColumn(chosen.startLineNumber)) : monaco.Range.lift(chosen);
+
+                setRewriting({ range, lines: [range.startLineNumber, last] });
+            },
+        });
+        made.addAction({
+            id: 'resolve-comment', label: 'Resolve the comment on this line', contextMenuGroupId: 'navigation', contextMenuOrder: 1,
+            run: shown => {
+                const line = shown.getPosition()?.lineNumber ?? 0;
+                const found = (calls.current.notes ?? []).find(note => note.line <= line && line <= note.end_line);
+
+                if (found) calls.current.onResolveNote?.(found.id);
+            },
+        });
         editor.current = made;
         made.onDidChangeCursorPosition(tell);
         made.onDidChangeCursorSelection(tell);
@@ -139,6 +189,68 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         tell();
     }, [projectId, file.path, file.revision]);
 
+    // Comes after the file is shown, so the lines it marks are there to be marked.
+    // What an agent changed in this file and the owner has not settled yet, as a bar down the side of those lines: green
+    // for lines it added or changed, and a red tick where it took lines out
+    useEffect(() => {
+        const said = marks ? `${marks.working ? 'Being changed' : 'Changed'} by ${marks.agent}, waiting for your review` : '';
+        const last = editor.current?.getModel()?.getLineCount() ?? 0;
+        const shown = (marks?.lines ?? []).filter(([first]) => first <= last).map(([first, end]) => ({
+            range: new monaco.Range(first, 1, Math.min(end, last), 1),
+            options: { isWholeLine: true, linesDecorationsClassName: `agentMark${marks?.working ? ' working' : ''}`, linesDecorationsTooltip: said, overviewRuler: { color: '#1a7f3780', position: monaco.editor.OverviewRulerLane.Left } },
+        }));
+        const gone = (marks?.removed_after ?? []).filter(line => line <= last).map(line => ({
+            range: new monaco.Range(Math.max(line, 1), 1, Math.max(line, 1), 1),
+            options: { linesDecorationsClassName: line < 1 ? 'agentGone above' : 'agentGone', linesDecorationsTooltip: `${marks?.agent} took lines out here` },
+        }));
+
+        marked.current?.clear();
+        marked.current = editor.current?.createDecorationsCollection([...shown, ...gone]) ?? null;
+    }, [marks, file.path, file.revision]);
+
+    // What agents said about lines of this file, each under the lines it is about, with those lines tinted. A comment is
+    // text beside the code and never part of it
+    useEffect(() => {
+        const shown = editor.current;
+        const last = shown?.getModel()?.getLineCount() ?? 0;
+        const mine = (notes ?? []).filter(note => note.line <= last);
+
+        if (!shown || mine.length === 0) return;
+
+        const zones: string[] = [];
+        const tinted = shown.createDecorationsCollection(mine.map(note => ({
+            range: new monaco.Range(note.line, 1, Math.min(note.end_line, last), 1), options: { isWholeLine: true, className: 'codeNoteLines' },
+        })));
+
+        shown.changeViewZones(places => {
+            for (const note of mine) {
+                const box = document.createElement('div');
+                const who = document.createElement('strong');
+                const said = document.createElement('span');
+
+                box.className = 'codeNote';
+                who.textContent = `${note.author}: `;
+                said.textContent = note.text;
+                box.append(who, said);
+                zones.push(places.addZone({ afterLineNumber: Math.min(note.end_line, last), heightInLines: Math.ceil(note.text.length / 80) + 1, domNode: box }));
+            }
+        });
+
+        return () => {
+            tinted.clear();
+            shown.changeViewZones(places => zones.forEach(zone => places.removeZone(zone)));
+        };
+    }, [notes, file.path, file.revision]);
+
+    // Go to a line when asked to, such as the line a comment is on
+    useEffect(() => {
+        if (!go || !editor.current) return;
+
+        editor.current.revealLineInCenter(go.line);
+        editor.current.setPosition({ lineNumber: go.line, column: 1 });
+        editor.current.focus();
+    }, [go?.turn, file.path]);
+
     // A file whose tab was closed is let go of
     useEffect(() => {
         const kept = new Set(open.map(path => address(projectId, path).toString()));
@@ -151,5 +263,53 @@ export default function CodeEditor({ projectId, file, open, settings, onChange, 
         }
     }, [projectId, open.join('\n')]);
 
-    return <div ref={host} className="codeEditorHost" data-testid="codeEditor" />;
+    // Suggestions while typing, when the owner has turned them on and chosen a model. They show greyed out at the
+    // cursor: Tab takes one, and typing on ignores it
+    useEffect(() => {
+        if (!settings.suggest || !settings.assist_model) return;
+
+        const next = suggester((before, after, signal) => suggestCode(projectId, calls.current.path, before, after, signal));
+        const provider = monaco.languages.registerInlineCompletionsProvider('*', {
+            provideInlineCompletions: async (model, position, _context, token) => {
+                if (model !== editor.current?.getModel()) return { items: [] };
+
+                const text = model.getValue();
+                const at = model.getOffsetAt(position);
+                const found = await next(text.slice(0, at), text.slice(at), token);
+
+                return { items: found ? [{ insertText: found, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] : [] };
+            },
+            disposeInlineCompletions() {},
+            freeInlineCompletions() {},
+        } as monaco.languages.InlineCompletionsProvider);
+
+        editor.current?.updateOptions({ inlineSuggest: { enabled: true } });
+
+        return () => provider.dispose();
+    }, [settings.suggest, settings.assist_model, projectId]);
+
+    async function rewrite(instruction: string) {
+        const shown = editor.current;
+        const model = shown?.getModel();
+
+        if (!shown || !model || !rewriting) return;
+
+        const text = model.getValue();
+        const [from, to] = [model.getOffsetAt(rewriting.range.getStartPosition()), model.getOffsetAt(rewriting.range.getEndPosition())];
+        const made = await rewriteCode(projectId, calls.current.path, text.slice(0, from), text.slice(from, to), text.slice(to), instruction);
+
+        if (model.isDisposed() || model.getValue() !== text) throw new Error('The file changed while the model was writing, so nothing was replaced. Ask again.');
+
+        shown.pushUndoStop();
+        shown.executeEdits('rewrite', [{ range: rewriting.range, text: made }]);  // one step, so Ctrl+Z takes it back
+        shown.pushUndoStop();
+        shown.focus();
+    }
+
+    return (
+        <>
+            {rewriting && <RewriteBar lines={rewriting.lines} onAsk={rewrite} onClose={() => { setRewriting(null); editor.current?.focus(); }} />}
+            <div ref={host} className="codeEditorHost" data-testid="codeEditor" />
+        </>
+    );
 }

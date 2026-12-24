@@ -318,6 +318,7 @@ class Terminal:
         self.is_kept = kept  # it stays, with what it printed, after its command has ended
         self.kept = bytearray(before)  # what the shell this one stands in for had printed, when it is put back after a restart
         self.begins = 0  # how many bytes were printed before the first one still kept
+        self.shown_upto = len(before)  # how far some page has already been sent what it printed. A page that comes back is sent that part again, as old
         self.ended = False
         self.code = None
         self.lock = threading.Lock()
@@ -435,10 +436,10 @@ def restore(project):
             continue
 
 
-def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None, before=b""):
+def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None, before=b"", settings=None):
     """Starts a shell in the project's folder. shell is one of the names from shells(), or None for the first of them.
     With run, it runs that one command instead, in the folder `inside` the project, under the name given, and is kept
-    after the command ends."""
+    after the command ends. settings are set for what it runs, over what it would be started with anyway."""
     folder = (Path(project.path) / inside).resolve()
 
     if not Path(project.path).is_dir():
@@ -470,7 +471,7 @@ def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None,
         number = max((terminal.number for terminal in mine), default=0) + 1
 
         try:
-            terminal = Terminal(project.id, number, name, command, str(folder), cols, rows, kept=run is not None, environment=clean_environment(project.path, folder), before=before)
+            terminal = Terminal(project.id, number, name, command, str(folder), cols, rows, kept=run is not None, environment={**clean_environment(project.path, folder), **(settings or {})}, before=before)
         except OSError as error:
             raise Refused(f"{name} could not be started: {error}")
 

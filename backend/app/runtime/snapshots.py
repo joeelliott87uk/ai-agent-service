@@ -1,10 +1,12 @@
 import asyncio
+import functools
 import logging
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from app.runtime import locks
@@ -20,6 +22,20 @@ GC_EVERY = 25  # snapshots between tidy-ups of the store
 MAX_LISTED_FILES = 60  # the most files an approval card lists for one phase
 LISTED = 20
 SUBJECT = re.compile(r"^seq=(\d+|-) \| (.*)$")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)  # where a change begins on the new side, and how many lines it is there
+END_OF_JOB = "the end of the job"  # the label of the snapshot taken when a run stops working, so what it changed has an end as well as a start
+ABSENT = "0" * 40  # what git calls a file that is not there
+BUSY = {}  # one lock for each store: an agent's step and the owner's review use the same store, and must not do so at once
+
+
+def one_at_a_time(method):
+    """Keeps two uses of one store apart. The same thread may come back in, since going back first saves the present."""
+    @functools.wraps(method)
+    def held(self, *args, **kwargs):
+        with BUSY.setdefault(str(self.git_dir), threading.RLock()):
+            return method(self, *args, **kwargs)
+
+    return held
 
 
 def locked_note(done):
@@ -211,6 +227,7 @@ class Snapshots:
 
         return sorted(found, key=lambda item: item["number"])
 
+    @one_at_a_time
     def take(self, label, seq=None):
         """Saves the workspace as it is now. Returns the snapshot's number, or None if it could not be saved.
         A failure here is logged and never stops the run."""
@@ -244,6 +261,7 @@ class Snapshots:
             LOG.exception("Could not save a workspace snapshot")
             return None
 
+    @one_at_a_time
     def tree(self):
         """The workspace as it is at this moment, as a name that changed_files can measure from. None when it cannot be taken."""
         try:
@@ -286,6 +304,7 @@ class Snapshots:
             LOG.exception("Could not list what a run has changed")
             return []
 
+    @one_at_a_time
     def changed_lines(self):
         """How many lines this run has added and removed so far, counted against the workspace as it was before the run's
         first change. 0 when the run has changed nothing, and None when it cannot be worked out (git is missing, say)."""
@@ -311,14 +330,64 @@ class Snapshots:
             LOG.exception("Could not measure how much a run has changed")
             return None
 
+    def between(self, old, new):
+        """What differs between two saved states, by path: what each side holds of that file, or None where it has none.
+        The two are names git gives a file's contents, so the same name means the same contents."""
+        raw = self.git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", old, new).stdout.decode("utf-8", "replace").split("\0")
+        found = {}
+
+        for at in range(0, len(raw) - 1, 2):
+            before, after = raw[at].split()[2:4]
+            found[raw[at + 1]] = (None if before == ABSENT else before, None if after == ABSENT else after)
+
+        return found
+
+    def line_counts(self, old, new):
+        """Lines added and removed between two saved states, by path. A file that is not text has None for both."""
+        raw = self.git("diff", "--numstat", "-z", "--no-renames", old, new).stdout.decode("utf-8", "replace").split("\0")
+        found = {}
+
+        for line in raw:
+            added, removed, path = (line.split("\t", 2) + ["", ""])[:3]
+
+            if path:
+                found[path] = (int(added), int(removed)) if added.isdigit() and removed.isdigit() else (None, None)
+
+        return found
+
+    def changed_ranges(self, old, new, path):
+        """Where one file differs between two saved states, as the new side has it: the runs of lines that were added or
+        changed, each as (first, last), and the lines after which something was taken out."""
+        text = self.git("diff", "-U0", "--no-renames", "--no-color", old, new, "--", path).stdout.decode("utf-8", "replace")
+        added, removed_after = [], []
+
+        for at in HUNK.finditer(text):
+            first, count = int(at.group(1)), int(at.group(2)) if at.group(2) is not None else 1
+
+            if count:
+                added.append((first, first + count - 1))
+            else:
+                removed_after.append(first)
+
+        return added, removed_after
+
+    def size(self, name):
+        return int(self.text("cat-file", "-s", name))
+
+    def contents(self, name):
+        return self.git("cat-file", "blob", name).stdout
+
     async def before(self, call, messages):
         """Called just before each tool runs: saves the workspace first if the tool can change it."""
         if call.name in MUTATING and not (call.name == "run_command" and read_only(getattr(call, "arguments", {}).get("command"))):
             await asyncio.to_thread(self.take, describe(call), last_assistant(messages))
 
-    def revert(self, number):
+    @one_at_a_time
+    def revert(self, number, only=None, locked_too=False):
         """Puts the workspace's files back as they were at a snapshot. Files made since are removed, changed files are
-        restored. A snapshot of the present is taken first, so the revert can itself be undone."""
+        restored. A snapshot of the present is taken first, so the revert can itself be undone. With only, a set of
+        paths, nothing but those files is put back. Locked files are left alone, except with locked_too, which is for undoing a
+        change to a locked file that should never have been made."""
         known = {item["number"]: item for item in self.numbers(every_run=True)}
 
         if number not in known:
@@ -336,7 +405,8 @@ class Snapshots:
         raw = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", now["tree"], target["tree"]).stdout.decode("utf-8", "replace")
         parts = raw.split("\0")
         changes = [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
-        kept = [path for _, path in changes if locks.covering(self.workspace, path)]  # locked by the owner: going back never touches these
+        changes = [(status, path) for status, path in changes if only is None or path in only]
+        kept = [] if locked_too else [path for _, path in changes if locks.covering(self.workspace, path)]  # locked by the owner: going back never touches these
         changes = [(status, path) for status, path in changes if path not in kept]
         removed = [path for status, path in changes if status in ("D", "T")]
         restored = [path for status, path in changes if status in ("A", "M", "T")]
@@ -375,6 +445,7 @@ class Snapshots:
 
             folder = folder.parent
 
+    @one_at_a_time
     def forget(self):
         """Drops this run's snapshots once the run is gone. The files they held are cleared at the next tidy-up."""
         refs = self.text("for-each-ref", "--format=%(refname)", self.prefix + "/", check=False).split()

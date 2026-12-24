@@ -21,7 +21,55 @@ APPROVAL_TIMEOUT_SECONDS = env_int("APPROVAL_TIMEOUT_SECONDS", 0)
 PREVIEW_CHARS = 5_000
 # These are decisions, not kinds of action, so each one is always asked: opening a pull request, spending past an
 # amount, closing a phase, and agreeing a plan or a number of images. Everything else can be allowed for a whole job
-ALWAYS_ASKED = {"close_with_findings", "open_pull_request", "pull_request_from_workspace", SPEND_CHECK, "complete_phase", "propose_workflow", "propose_images"}
+ALWAYS_ASKED = {"ask_owner", "close_with_findings", "open_pull_request", "pull_request_from_workspace", SPEND_CHECK, "complete_phase", "propose_workflow", "propose_images"}
+
+
+REASON_CHARS = 1000
+
+
+class Declined:
+    """A no, with the user's reason for it when they gave one. It counts as false wherever a yes or a no is asked for, so
+    nothing that only wants to know which it was needs to change, and whoever tells the agent can tell it why."""
+
+    def __init__(self, reason=""):
+        self.reason = " ".join(str(reason or "").split())[:REASON_CHARS]
+
+    def __bool__(self):
+        return False
+
+
+def reason_of(answer):
+    return getattr(answer, "reason", "")
+
+
+def edited(phases, edits):
+    """A proposed workflow's phases with the user's changes made to them before they said yes: a phase renamed, given
+    other instructions, made to stop for their review or not, or taken out. Only those four things can be changed, and
+    only on phases that are there. Everything else about a phase stays as the agent proposed it."""
+    if not isinstance(phases, list):
+        return phases
+
+    changed = [dict(phase) if isinstance(phase, dict) else phase for phase in phases]
+    gone = set()
+
+    for edit in edits or []:
+        at = edit.get("index")
+
+        if not isinstance(at, int) or not 0 <= at < len(changed) or not isinstance(changed[at], dict):
+            continue
+
+        if edit.get("remove"):
+            gone.add(at)
+
+        for key in ("name", "instructions"):
+            if isinstance(edit.get(key), str) and edit[key].strip():
+                changed[at][key] = edit[key].strip()
+
+        if isinstance(edit.get("review"), bool):
+            was = (changed[at].get("gate") or "none")
+            changed[at]["gate"] = "approval" if edit["review"] else ("none" if was == "approval" else was)
+
+    return [phase for at, phase in enumerate(changed) if at not in gone]
 
 
 @dataclass
@@ -34,6 +82,7 @@ class Pending:
     remember: bool = False
     run_id: uuid.UUID | None = None
     worker: str | None = None
+    reason: str = ""  # why the user said no, when they said
     asked: float = field(default_factory=time.monotonic)
 
 
@@ -197,6 +246,7 @@ class Approvals:
                     session.add(row)
 
                 row.status = status
+                row.reason = item.reason or None
                 row.remember = bool(item.remember and status == "approved" and can_remember(item.tool, item.arguments))
                 row.decided_at = None if status == "waiting" else now()
                 session.commit()
@@ -222,14 +272,20 @@ class Approvals:
             if item.agent_id == agent_id and not item.answer.done():
                 item.answer.set_result(False)
 
-    def decide(self, approval_id, approved, remember=False):
+    def decide(self, approval_id, approved, remember=False, reason=None, edits=None):
+        """Answers a question. A no can carry the reason, which the agent is told. A yes to a proposed workflow can carry
+        changes to its phases, which are made to the proposal itself before it comes into force."""
         item = self.items.get(approval_id)
 
         if item is None or item.answer.done():
             return False
 
+        if approved and edits and item.tool == "propose_workflow" and "phases" in item.arguments:
+            item.arguments["phases"] = edited(item.arguments["phases"], edits)  # the same arguments the tool is then run with
+
         item.remember = bool(remember)
-        item.answer.set_result(approved)
+        item.reason = Declined(reason).reason if not approved else ""
+        item.answer.set_result(True if approved else Declined(reason) if reason else False)
 
         return True
 

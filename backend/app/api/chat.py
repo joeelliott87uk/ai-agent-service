@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
-from app.api.run_service import adopt_workflow, finish_run, give_up, image_count, start_run, team_board, team_notes, workflow_run
+from app.api.run_service import adopt_workflow, close_job, finish_run, give_up, image_count, start_run, team_board, team_notes, workflow_run
 from app.auth.deps import current_user
 from app.auth.owners import agent_for, workflow_for
 from app.media.headshots import load_portrait, save_chat_image
@@ -22,7 +22,7 @@ from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, content, folders, job_costs, locks, panel, swarm, vault, workflows
+from app.runtime import abilities, code_notes, content, folders, job_costs, locks, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
@@ -35,6 +35,7 @@ from app.tools import dev_server
 from app.runtime.recall import recall_output_tool
 from app.runtime import reasoning
 from app.runtime.runs import detail_for, heard, runs
+from app.runtime.snapshots import MUTATING, read_only
 from app.runtime.swarm import Swarm
 from app.runtime.team import Team
 from app.tools.share_tools import share_file_tool
@@ -61,7 +62,18 @@ FOLDER_NOTE = (
 LOOKING_NOTE = (
     "Right now the user has the file {path} open in their editor, with the cursor on line {line}.{selected}{unsaved} "
     "When they say \"this file\", \"here\" or a line number without naming a file, this is the file and these are the lines they mean. "
-    "Read it before you answer about it."
+    "Read it before you answer about it. It is where they are looking, not the edge of the question: when what they ask "
+    "reaches past this one file, such as whether it is needed, what uses it or how it fits the rest, look at the files "
+    "around it and at how the project uses it before you answer, and answer for the project, not for the file alone."
+)
+PLAN_FIRST_NOTE = (
+    "The user wants a plan before anything is changed in this job. Read what you need to, then call propose_workflow: lay the work out in phases, say what each one produces, "
+    "and put an approval gate after every phase whose result the user should look at before you go on. Until they have approved it, every step that would change a file is refused. "
+    "If they send it back with a reason, change the plan and propose it again."
+)
+PLAN_FIRST_HELD = (
+    "Error: this job needs a plan first and none has been approved yet, so nothing was changed. "
+    "Call propose_workflow with the phases of the work, and carry on once the user has approved it."
 )
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
 
@@ -120,6 +132,17 @@ def looking_note(workspace, looking):
     return LOOKING_NOTE.format(path=file.relative_to(Path(workspace).resolve()).as_posix(), line=looking.line, selected=selected, unsaved=unsaved)
 
 
+class Pointed(BaseModel):
+    """One thing the user points at with a message in Code. What it names is looked up again here before the agent is told."""
+
+    kind: Literal["file", "folder", "selection", "terminal", "changes"]
+    path: str | None = Field(default=None, max_length=1000)  # a file or folder in the project, or the file a selection is in
+    first: int | None = Field(default=None, ge=1)  # the lines of a selection
+    last: int | None = Field(default=None, ge=1)
+    text: str | None = Field(default=None, max_length=code_notes.SELECTION_CHARS)  # the selected text
+    terminal: str | None = Field(default=None, max_length=80)  # the id of one of the project's terminals
+
+
 class ChatRequest(BaseModel):
     message: str = Field(max_length=MAX_MESSAGE_CHARS)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
@@ -132,6 +155,8 @@ class ChatRequest(BaseModel):
     workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
     looking_at: LookingAt | None = None  # the file the user has open in Code, so "line 10" needs no explaining
+    context: list[Pointed] = Field(default_factory=list, max_length=code_notes.MOST_POINTED)  # what the user points at with this message
+    plan_first: bool = False  # the agent must have a workflow approved before it changes anything in this job
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -310,6 +335,14 @@ async def chat(request: ChatRequest, session):
     if in_their_folder and (note := looking_note(workspace, request.looking_at)):
         system = f"{system}\n\n{note}"
 
+    if in_their_folder and (note := code_notes.pointed_note(session, workspace, request.context)):
+        system = f"{system}\n\n{note}"
+
+    project = code_notes.project_at(session, workspace) if in_their_folder else None
+
+    if request.plan_first and resume is None:
+        system = f"{system}\n\n{PLAN_FIRST_NOTE}"
+
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 
     engine = session.get_bind()
@@ -402,6 +435,15 @@ async def chat(request: ChatRequest, session):
 
         return run.workflow
 
+    def hold(call):
+        """With plan first, a step that would change a file is refused until a workflow is in force for the job."""
+        if flow is not None or run.workflow is not None:
+            return None
+
+        changes = call.name in MUTATING and not (call.name == "run_command" and read_only((call.arguments or {}).get("command")))
+
+        return PLAN_FIRST_HELD if changes else None
+
     try:
         # Said once, with the message it arrived with, and not in the standing instructions: there it would still be
         # telling the agent to read a document long after it had, and the agent would read it over and over
@@ -421,14 +463,17 @@ async def chat(request: ChatRequest, session):
                 recall_output_tool(session.get_bind(), run_id),
                 *([] if in_their_folder else [share_file_tool(workspace, agent.id)]),  # in the user's own folder there is nothing to hand over: they have the files
                 *(pictures.tools(workspace) if pictures else []),
+                *(code_notes.tools(engine, project.id, agent.name, run_id) if project is not None else []),  # in a project: comments on the owner's code, and the project's tests
             ],
-            workflow=flow, swarm=helpers, team=team, adopt=adopt if agent.autonomous and flow is None else None,
+            workflow=flow, swarm=helpers, team=team, adopt=adopt if (agent.autonomous or request.plan_first) and flow is None else None,
+            hold=hold if request.plan_first else None,
         )
     except BaseException:
         give_up(session, run_id)
         raise
     finally:
         runs.finish(agent.id, run); approvals.forget(allowed_for)
+        await asyncio.to_thread(close_job, snapshots)
 
     run.report(agent.name, result)
     budget.report(agent.name)

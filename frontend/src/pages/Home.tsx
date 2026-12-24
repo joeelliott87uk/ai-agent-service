@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, Eye, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
+import { ArrowUp, AtSign, Eye, FileText, Folder, FolderPlus, GitBranch, ImagePlus, KeyRound, PanelRight, Paperclip, Plus, X } from 'lucide-react';
 import AgentPicker from '../components/AgentPicker';
 import ActivityLine, { WorkList, WorkSummary, plainTool } from '../components/ActivityLine';
 import ApprovalCard from '../components/ApprovalCard';
@@ -71,6 +71,8 @@ import {
     type WorkLog,
     type Workflow,
     type WorkflowState,
+    type Pointed,
+    type PhaseEdit,
 } from '../api';
 import { watchAgent } from '../live';
 import { ACCEPTED, MAX_DOCUMENTS, MAX_IMAGES, fileProblem, readImage, withoutDocuments, type Attached } from '../images';
@@ -112,7 +114,23 @@ export type ChatPlace = {
     empty: ReactNode;  // shown in place of the chat while no agent is in the project
     onWorkHere: (agentId: string) => Promise<unknown>;
     looking?: LookingAt | null;  // the file open in the editor and where the cursor is, which goes with each message
+    onReview?: () => void;  // opens what the agents changed, from a card that asks for a phase's work to be approved
+    point?: Pointing;  // what the user points at with the next message, and how more is found to point at
+    ask?: { id: number; text: string; context?: Pointed[] } | null;  // a message the window wants sent now, such as a request to review. A new id is a new request
 };
+
+// The things pointed at for the next message. The window holds them, since it is the editor and the terminals that add
+// most of them. find is asked for what matches a few typed letters
+export type Pointing = {
+    items: Pointed[];
+    add: (item: Pointed) => void;
+    remove: (index: number) => void;
+    clear: () => void;
+    find: (query: string) => Promise<Pointed[]>;
+};
+
+const PLAN_FIRST = 'code-plan-first';  // where the choice is kept between visits
+const AT = /(?:^|\s)@([^\s@]*)$/;  // an @ and what was typed after it, at the end of the message being written
 
 export default function Home({ place }: { place?: ChatPlace }) {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -124,6 +142,9 @@ export default function Home({ place }: { place?: ChatPlace }) {
     const [chats, setChats] = useState<ChatSummary[]>([]);
     const [conversationId, setConversationId] = useState<string | null>(null);
     const [input, setInput] = useState('');
+    const [planFirst, setPlanFirst] = useState(() => { try { return window.localStorage.getItem(PLAN_FIRST) === 'yes'; } catch { return false; } });  // in Code: no change to a file until a plan is approved
+    const [offered, setOffered] = useState<Pointed[]>([]);  // what can be pointed at for the @ being typed
+    const asked = useRef(0);
     const [attached, setAttached] = useState<Attached[]>([]);
     const [attachError, setAttachError] = useState('');
     const [dragging, setDragging] = useState(false);
@@ -510,12 +531,12 @@ export default function Home({ place }: { place?: ChatPlace }) {
         }
     }
 
-    async function answerApproval(approval: Approval, approved: boolean, remember = false) {
+    async function answerApproval(approval: Approval, approved: boolean, remember = false, more: { reason?: string; edits?: PhaseEdit[] } = {}) {
         answered.current.add(approval.id);
         setApprovals(prev => prev.filter(item => item.id !== approval.id));
 
         try {
-            if (remember) { await decideApproval(approval.id, approved, true); } else { await decideApproval(approval.id, approved); }
+            if (more.reason || more.edits?.length) { await decideApproval(approval.id, approved, remember, more); } else if (remember) { await decideApproval(approval.id, approved, true); } else { await decideApproval(approval.id, approved); }
         } catch {
             // It already timed out or was answered elsewhere
         }
@@ -610,7 +631,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
         }
     }
 
-    async function send(text: string, sent: Attached[], fromBox = true) {
+    async function send(text: string, sent: Attached[], fromBox = true, more: Pointed[] = []) {
         if ((!text && sent.length === 0) || loading || !agent) return;
 
         const agentId = agent.id;
@@ -633,8 +654,13 @@ export default function Home({ place }: { place?: ChatPlace }) {
             const images = pictures.map(a => a.data);
             const cap = Number(budget) > 0 ? Number(budget) : null;
             const looking = place?.looking && !elsewhere ? place.looking : null;
-            const reply = looking
-                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap, looking)
+            const context = place?.point && !elsewhere ? [...(fromBox ? place.point.items : []), ...more] : [];
+
+            if (fromBox) place?.point?.clear();
+
+            const plan = Boolean(place) && !elsewhere && planFirst && !chosen;  // a workflow that was picked is the plan already
+            const reply = looking || context.length || plan
+                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap, looking, context, plan)
                 : documents.length || cap !== null
                 ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap)
                 : chosen && limit !== ''
@@ -731,14 +757,54 @@ export default function Home({ place }: { place?: ChatPlace }) {
         }
     }
 
+    const elsewhere = place && agent && foldersOf === agent.id && !folders.folders.some(folder => folder.project_id === place.projectId && folder.in_use);
+    const typedAt = place?.point && !elsewhere ? AT.exec(input) : null;
+    const atQuery = typedAt ? typedAt[1] : null;
+
+    // What matches the @ being typed is found as it is typed
+    useEffect(() => {
+        if (atQuery === null || !place?.point) {
+            setOffered([]);
+            return;
+        }
+
+        let wanted = true;
+
+        place.point.find(atQuery).then(found => { if (wanted) setOffered(found); }).catch(() => { if (wanted) setOffered([]); });
+
+        return () => { wanted = false; };
+    }, [atQuery, place?.projectId]);
+
+    // Points at one of the things offered, and takes the @ and what was typed after it out of the message
+    function pointAt(item: Pointed) {
+        if (!typedAt || !place?.point) return;
+
+        setInput(input.slice(0, typedAt.index + (typedAt[0].startsWith('@') ? 0 : 1)));
+        setOffered([]);
+        place.point.add(item);
+        inputRef.current?.focus();
+    }
+
+    // A message the window asks for is sent as if it had been typed, once the agent is free to take it
+    useEffect(() => {
+        if (!place?.ask || place.ask.id === asked.current || !agent || loading) return;
+
+        asked.current = place.ask.id;
+        send(place.ask.text, [], false, place.ask.context ?? []);
+    }, [place?.ask?.id, agent?.id, loading]);
+
     function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+        if (typedAt && offered.length > 0 && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            pointAt(offered[0]);
+            return;
+        }
+
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.currentTarget.form?.requestSubmit();
         }
     }
-
-    const elsewhere = place && agent && foldersOf === agent.id && !folders.folders.some(folder => folder.project_id === place.projectId && folder.in_use);
 
     if (place && agents.length === 0 && (everyAgent.length > 0 || place.agentIds.length === 0)) return <>{place.empty}</>;
 
@@ -862,7 +928,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
 
                 {agent && approvals.slice(0, 1).map(approval => (
                     <div key={approval.id} className="chatRow assistant">
-                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} waiting={approvals.length} />
+                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} onReview={place?.onReview} waiting={approvals.length} />
                     </div>
                 ))}
 
@@ -901,6 +967,27 @@ export default function Home({ place }: { place?: ChatPlace }) {
                         <Eye size={12} />
                         <span>{place.looking.path}</span>
                         {place.looking.selected ? `lines ${place.looking.selected[0]} to ${place.looking.selected[1]}` : `line ${place.looking.line}`}
+                    </div>
+                )}
+                {agent && place?.point && !elsewhere && place.point.items.length > 0 && (
+                    <div className="pointedStrip" role="list" aria-label="Pointed at with this message">
+                        {place.point.items.map((item, index) => (
+                            <span key={`${item.kind} ${item.label}`} role="listitem" className="pointedChip" title={`${agent.name} is given this with your message`}>
+                                <AtSign size={11} />
+                                <span>{item.label}</span>
+                                <button type="button" aria-label={`Stop pointing at ${item.label}`} onClick={() => place.point!.remove(index)}><X size={11} /></button>
+                            </span>
+                        ))}
+                    </div>
+                )}
+                {typedAt && offered.length > 0 && (
+                    <div className="pointMenu" role="listbox" aria-label="Point at">
+                        {offered.map((item, index) => (
+                            <button key={`${item.kind} ${item.label}`} type="button" role="option" aria-selected={index === 0} className={index === 0 ? 'first' : ''} onMouseDown={e => e.preventDefault()} onClick={() => pointAt(item)}>
+                                <span className="pointKind">{item.kind === 'selection' ? 'lines' : item.kind}</span>
+                                <span className="pointLabel">{item.label}</span>
+                            </button>
+                        ))}
                     </div>
                 )}
                 {attached.length > 0 && (
@@ -983,6 +1070,12 @@ export default function Home({ place }: { place?: ChatPlace }) {
                     <ArrowUp size={18} />
                 </button>
                 <div className="composerDock">
+                    {agent && place && !elsewhere && (
+                        <label className="modelPicker planFirst" title={`${agent.name} must lay the job out in steps and have your yes before it changes any file. For long jobs.`}>
+                            <input type="checkbox" checked={planFirst} disabled={loading} onChange={e => { setPlanFirst(e.target.checked); try { window.localStorage.setItem(PLAN_FIRST, e.target.checked ? 'yes' : 'no'); } catch { /* then it is only for this visit */ } }} />
+                            <span>Plan first</span>
+                        </label>
+                    )}
                     {agent && canChangeModel && models.length > 0 && (
                         <ModelPicker models={models} value={agent.model_id} disabled={loading} suggested={suggested} opens="up" onChange={changeModel} />
                     )}

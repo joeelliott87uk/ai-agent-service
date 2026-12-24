@@ -121,6 +121,7 @@ class RunRecord(Base):
     team_notes: Mapped[list | None] = mapped_column(JSON)  # the project notes the lead, the builders and the checker share
     images: Mapped[dict | None] = mapped_column(JSON)  # how many images the job may make and how many it has made
     folder: Mapped[str | None] = mapped_column(Text)  # the trusted folder the run works in. Empty when it works in the agent's own workspace
+    reviewed: Mapped[dict | None] = mapped_column(JSON)  # the files of this job the owner has accepted, each with what it held when they did, so a file changed again is waiting again
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
     messages: Mapped[list["RunMessage"]] = relationship(cascade="all, delete-orphan", order_by="RunMessage.seq")
@@ -172,14 +173,16 @@ class Approval(Base):
     arguments: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(20), default="waiting")  # waiting, approved, denied, or lapsed when the server stopped first
     remember: Mapped[bool] = mapped_column(default=False)  # True when the yes was for the rest of the job
+    reason: Mapped[str | None] = mapped_column(Text)  # why the user said no, when they gave a reason. The agent is told it
     created_at: Mapped[datetime] = mapped_column(default=now)
     decided_at: Mapped[datetime | None]
 
 
 
 class McpServer(Base):
-    """A tool server the owner has connected, such as their hosting company's. It is a program started on this machine
-    whose tools are offered to the owner's agents. The keys it needs are named here and kept with the other secrets."""
+    """A tool server the owner has connected, such as their hosting company's. It is either a program started on this
+    machine or a server at an address on the internet that the owner has signed in to. Its tools are offered to the
+    owner's agents. The keys a program needs are named here and kept with the other secrets."""
 
     __tablename__ = "mcp_servers"
     __table_args__ = (UniqueConstraint("owner_id", "name"),)
@@ -187,8 +190,11 @@ class McpServer(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
     name: Mapped[str] = mapped_column(String(24))
-    command: Mapped[str] = mapped_column(Text)
-    secrets: Mapped[list] = mapped_column(JSON, default=list)  # the names of the secrets handed to it as environment variables
+    command: Mapped[str] = mapped_column(Text)  # empty for a server that is at an address and not a program on this machine
+    secrets: Mapped[list] = mapped_column(JSON, default=list)  # the names of the secrets handed to it as environment variables. For a server at an address: the one secret that is its key, when it is connected with a pasted key
+    url: Mapped[str | None] = mapped_column(Text)  # the address of a server that lives on the internet
+    auth: Mapped[dict | None] = mapped_column(JSON)  # what a sign-in to such a server left: the key, the one that renews it, and where it is renewed. Never shown and never sent to a model
+    enabled: Mapped[bool | None] = mapped_column(default=True)  # False keeps it connected and offers none of its tools to agents
     updated_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -312,3 +318,46 @@ class Project(Base):
     servers: Mapped[list | None] = mapped_column(JSON)  # servers the owner added by hand: a name, a folder in the project and the command that starts it
     created_at: Mapped[datetime] = mapped_column(default=now)
     opened_at: Mapped[datetime] = mapped_column(default=now)  # when the owner last opened it, so the newest comes first
+
+
+class ToolSession(Base):
+    """One sitting of an outside coding tool, such as Claude Code or Codex, run in a project from the Code window. It is
+    a job like an agent's: what it changed is saved for the owner to review, under this id."""
+
+    __tablename__ = "tool_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    folder: Mapped[str] = mapped_column(Text)  # the project's folder when it ran
+    tool: Mapped[str] = mapped_column(String(80))  # which tool, by the short name it is known by here
+    title: Mapped[str] = mapped_column(String(200))  # that tool's name as the owner reads it
+    status: Mapped[str] = mapped_column(index=True, default="running")  # running or finished
+    reviewed: Mapped[dict | None] = mapped_column(JSON)  # the files the owner has accepted, the same as for an agent's job
+    plan: Mapped[dict | None] = mapped_column(JSON)  # the plan it proposed and the owner agreed to, with the phase it has reached
+    steps: Mapped[list | None] = mapped_column(JSON)  # what it did, step by step, for a tool that says before each step
+    flags: Mapped[list | None] = mapped_column(JSON)  # what was put back or refused because the owner had locked it
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+    deleted_at: Mapped[datetime | None]  # removed, and kept so another device can be told it was
+
+
+class CodeComment(Base):
+    """A comment an agent left on lines of a file in a project, when the owner asked it to review their code. It is shown
+    on those lines in the editor until the owner resolves it. Made to be shared between devices one day: its id is
+    unique anywhere, it says when it last changed, it is marked as deleted and not removed, and its path is the one
+    inside the project, never a full path of one computer."""
+
+    __tablename__ = "code_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    path: Mapped[str] = mapped_column(Text)  # inside the project, with forward slashes
+    line: Mapped[int]
+    end_line: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(200))  # the agent that wrote it, by the name it had then
+    run_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    resolved: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+    deleted_at: Mapped[datetime | None]

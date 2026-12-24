@@ -7,7 +7,7 @@ from app.persistence.models import Setting, now
 
 SETTING = "code"
 THEMES = ("vs", "vs-dark", "hc-light", "hc-black")  # the themes the editor comes with: light, dark and the two high-contrast ones
-DEFAULTS = {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False}
+DEFAULTS = {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False}
 
 
 def owned(owner_id):

@@ -365,7 +365,12 @@ async def refusal(approve, call, stop):
     except Exception as error:
         return f"Error: could not ask the user to approve {call.name}: {error}"
 
-    return None if approved else f"Error: the user did not approve this {call.name} call, so it was not run."
+    if approved:
+        return None
+
+    why = getattr(approved, "reason", "")  # a no can come with the user's reason for it
+
+    return f"Error: the user did not approve this {call.name} call, so it was not run.{f' Their reason: {why}' if why else ''}"
 
 
 def batches(calls, tool_map):
@@ -421,6 +426,7 @@ async def run_loop(
     before_tool=None,
     budget=None,
     interject=None,
+    hold=None,
 ):
     permissions = permissions or Permissions()
     # The tools and the system prompt are normally fixed for a run. Either can be given as a function instead, for a run
@@ -599,6 +605,8 @@ async def run_loop(
                 result = f"Error: invalid arguments for {call.name}: {problem}"
             elif repeated:
                 result = REPEAT_TEXT
+            elif hold is not None and (held := hold(call)):  # a rule of this run says this step may not be taken yet, and why
+                result = held
             elif approval_needed(tool, call) and (declined := await refusal(approve, call, stop)):
                 result = declined
             else:

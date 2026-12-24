@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.persistence.models import Agent, RunRecord, Workflow
 from app.runtime import checkpoints, folders
+from app.runtime.snapshots import END_OF_JOB
 from app.runtime.workflows import WorkflowRun, snapshot
 
 log = logging.getLogger(__name__)
@@ -184,3 +185,13 @@ def give_up(session, run_id):
         checkpoints.set_status(session.get_bind(), run_id, "paused", checkpoints.FAILED_TEXT)
     except Exception:
         log.exception("Could not mark a crashed run as paused")
+
+
+def close_job(snapshots):
+    """Saves the folder as a run leaves it, when the run changed anything, so that what it changed has an end as well as
+    a start. That is what lets the owner review one job's changes apart from whatever came after. Never stops anything."""
+    try:
+        if snapshots.available() and snapshots.numbers():
+            snapshots.take(END_OF_JOB)
+    except Exception:
+        log.exception("Could not save the end of a job")

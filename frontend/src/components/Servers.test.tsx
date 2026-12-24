@@ -13,12 +13,13 @@ vi.mock('../api', async importOriginal => ({
   startServer: vi.fn(),
   stopServer: vi.fn(),
   fixServer: vi.fn(),
+  proveServers: vi.fn(),
   setOwnServers: vi.fn(),
 }));
 
 function server(name: string, folder: string, change: Partial<ProjectServer> = {}): ProjectServer {
   return {
-    key: `${name}:${folder}`, name, folder, command: 'npm run dev', own: false, ready: true, light: 'green', state: 'stopped', code: null, terminal: null, address: null,
+    key: `${name}:${folder}`, name, folder, command: 'npm run dev', own: false, ready: true, light: 'green', state: 'stopped', code: null, terminal: null, address: null, answers: null, proof: null,
     needs: [{ name: 'npm is installed', met: true, fix: null }, { name: 'Its packages are installed', met: true, fix: null }],
     ...change,
   };
@@ -157,5 +158,27 @@ describe('a project\'s servers', () => {
 
     expect(details).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Nothing here was recognised as a server. Add the command that starts yours.')).toBeInTheDocument();
+  });
+
+  it('says a server is started but not answering, and shows what the last check found', async () => {
+    vi.mocked(api.getServers).mockResolvedValue([
+      { ...react, state: 'running', light: 'amber', terminal: 't-9', address: 'http://127.0.0.1:49545', answers: false, proof: { answered: false, address: null, why: "ModuleNotFoundError: No module named 'backend'" } },
+      { ...fastapi, proof: { answered: true, address: 'http://127.0.0.1:8000', why: null } },
+    ]);
+    render(<Both />);
+
+    expect(await screen.findByRole('button', { name: 'Started, but nothing is answering at http://127.0.0.1:49545' })).toBeInTheDocument();
+    expect(screen.getByRole('note', { name: 'Last check of React' })).toHaveTextContent("Did not start when checkedModuleNotFoundError: No module named 'backend'");
+    expect(screen.getByRole('note', { name: 'Last check of FastAPI' })).toHaveTextContent('Started and answered when checked');
+  });
+
+  it('checks that every server starts with one press', async () => {
+    vi.mocked(api.proveServers).mockReset().mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Both />);
+
+    await user.click(await screen.findByRole('button', { name: 'Check that they start' }));
+
+    expect(api.proveServers).toHaveBeenCalledWith('p-1');
   });
 });

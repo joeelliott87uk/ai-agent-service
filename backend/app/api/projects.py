@@ -65,6 +65,8 @@ class CodeSettings(BaseModel):
     word_wrap: bool = code_settings.DEFAULTS["word_wrap"]
     minimap: bool = code_settings.DEFAULTS["minimap"]
     autosave: bool = code_settings.DEFAULTS["autosave"]  # save a file a moment after typing in it stops
+    assist_model: str = Field(default=code_settings.DEFAULTS["assist_model"], max_length=200)  # the model that suggests and rewrites in the editor. None chosen, neither is offered
+    suggest: bool = code_settings.DEFAULTS["suggest"]  # suggest what comes next while typing. Each suggestion is a paid question to that model, so it is off until asked for
 
 
 class LockRequest(BaseModel):

@@ -11,6 +11,7 @@ from app.auth.deps import require_user
 from app.auth.sessions import off
 from app.auth.users import prepare_accounts
 from app.api.approvals import router as approvals_router
+from app.api.changes import router as changes_router
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
 from app.api.costs import router as costs_router
@@ -31,6 +32,8 @@ from app.api.panel import router as panel_router
 from app.api.secrets import router as secrets_router
 from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
+from app.api.inline import router as inline_router
+from app.api.outside import router as outside_router
 from app.api.settings import router as settings_router
 from app.api.stream import router as stream_router
 from app.api.terminals import router as terminals_router
@@ -122,6 +125,7 @@ app.include_router(notes_router)
 app.include_router(jobs_router)
 app.include_router(permissions_router)
 app.include_router(projects_router)
+app.include_router(changes_router)
 app.include_router(runs_router)
 app.include_router(panel_router)
 app.include_router(secrets_router)
@@ -129,6 +133,8 @@ app.include_router(servers_router)
 app.include_router(mcp_router)
 app.include_router(settings_router)
 app.include_router(stream_router)
+app.include_router(inline_router)
+app.include_router(outside_router)
 app.include_router(terminals_router)
 app.include_router(tools_router)
 app.include_router(workflows_router)

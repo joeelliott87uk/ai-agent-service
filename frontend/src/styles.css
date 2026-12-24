@@ -5277,3 +5277,1197 @@ body.resizing{
 .ide.dark .ideSide .agentError{
     color: #f48771;
 }
+
+
+/* What agents changed, job by job, in the panel down the left */
+
+.changesView{
+    gap: 0.75rem;
+}
+
+.jobCard{
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--ide-line);
+}
+
+.jobHead{
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    min-height: 2.25rem;
+}
+
+.jobHead .accessText{
+    margin-right: 0.375rem;
+}
+
+.jobFiles{
+    display: flex;
+    flex-direction: column;
+    margin-top: 0.25rem;
+    list-style: none;
+}
+
+/* Every row has the same four columns, so the counts and the buttons line up down the list */
+
+.jobFile{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.5rem 1.5rem 1.5rem;
+    align-items: center;
+    column-gap: 0.125rem;
+    min-height: 1.75rem;
+    border-radius: 0.375rem;
+}
+
+.jobFile:hover{
+    background: var(--ide-hover);
+}
+
+.jobFile.active{
+    background: var(--ide-on);
+}
+
+.jobFileOpen{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    height: 1.75rem;
+    padding: 0 0.25rem;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.jobLetter{
+    flex-shrink: 0;
+    width: 1rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: center;
+    color: #9a6700;
+}
+
+.jobLetter.added,
+.jobCount .plus,
+.jobFile .treeButton[aria-pressed="true"]{
+    color: #1a7f37;
+}
+
+.jobLetter.deleted,
+.jobCount .minus{
+    color: #c62828;
+}
+
+.jobLetter.putback,
+.jobFile.settled .jobFileName{
+    color: var(--ide-dim);
+}
+
+.jobFileName,
+.jobFileFolder{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.jobFileName{
+    flex-shrink: 0;
+    max-width: 100%;
+}
+
+.jobFileFolder{
+    flex: 1;
+    min-width: 0;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.jobCount{
+    padding-right: 0.25rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.changesView .treeButton:disabled{
+    opacity: 0.35;
+    cursor: default;
+}
+
+.changesView .jobFile .treeButton[aria-pressed="true"]{
+    background: none;
+    opacity: 1;
+}
+
+.jobNothing{
+    padding: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+/* How many files wait to be reviewed, on the icon that opens the list */
+
+.ideRail .ideButton{
+    position: relative;
+}
+
+.ideCount{
+    position: absolute;
+    top: -0.125rem;
+    right: -0.25rem;
+    min-width: 1rem;
+    height: 1rem;
+    padding: 0 0.25rem;
+    border-radius: 0.5rem;
+    background: var(--ide-text);
+    color: var(--ide-bg);
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1rem;
+    text-align: center;
+}
+
+/* One changed file, as it was beside as it is */
+
+.diffView{
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.diffBar{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    font-size: 0.8rem;
+}
+
+.diffBar .editPath{
+    flex: 0 1 auto;
+    color: inherit;
+}
+
+.diffBar .primaryButton,
+.diffBar .secondaryButton{
+    flex-shrink: 0;
+    min-width: 5.5rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.diffNote{
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.diffSides{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.diffSides span{
+    padding: 0.25rem 0.75rem;
+}
+
+.ide.dark .diffBar .secondaryButton{
+    border-color: #4a4a4a;
+    background: #2d2d2d;
+    color: #e0e0e0;
+}
+
+.ide.dark .diffBar .primaryButton{
+    background: #e0e0e0;
+    color: #111111;
+}
+
+.ide.dark .jobLetter{
+    color: #d29922;
+}
+
+.ide.dark .jobLetter.added,
+.ide.dark .jobCount .plus,
+.ide.dark .changesView .jobFile .treeButton[aria-pressed="true"]{
+    color: #3fb950;
+}
+
+.ide.dark .jobLetter.deleted,
+.ide.dark .jobCount .minus{
+    color: #f85149;
+}
+
+.ide.dark .jobLetter.putback{
+    color: var(--ide-dim);
+}
+
+/* To review or History, and the two buttons that start a review */
+
+.changesModes{
+    align-self: stretch;
+    border-color: var(--ide-line);
+}
+
+.changesModes button{
+    flex: 1;
+    color: inherit;
+    font-size: 0.8rem;
+}
+
+.changesModes button.active{
+    background-color: var(--ide-on);
+}
+
+.reviewStart{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+}
+
+.reviewStart .primaryButton,
+.reviewStart .secondaryButton{
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.jobWorking{
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--ide-dim);
+}
+
+/* Why the live view has no page to show, in the middle of where the page would be */
+
+.liveWhy{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: 28rem;
+    margin: auto;
+    text-align: center;
+    line-height: 1.5;
+}
+
+.liveWhy strong{
+    font-weight: 500;
+    color: var(--ide-text);
+}
+
+.liveWhy .secondaryButton{
+    margin-top: 0.5rem;
+    padding: 0.375rem 0.875rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.liveNote{
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+/* What was found the last time a server was checked, under what it needs */
+
+.serverProof{
+    margin: 0.375rem 0 0 1.3125rem;
+    font-size: 0.75rem;
+    color: #c62828;
+}
+
+.serverProof.met{
+    color: var(--ide-dim);
+}
+
+.serverProofLine{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+.serverProof pre{
+    max-height: 9rem;
+    margin-top: 0.25rem;
+    padding: 0.375rem 0.5rem;
+    overflow: auto;
+    border-radius: 0.375rem;
+    background: var(--ide-hover);
+    color: var(--ide-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.serverActions{
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.375rem;
+}
+
+.serverActions .secondaryButton{
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.ide.dark .serverProof{
+    color: #f85149;
+}
+
+.ide.dark .serverProof.met{
+    color: var(--ide-dim);
+}
+
+/* Lines an agent changed and the owner has not settled, as a bar down the side of the editor */
+
+.agentMark{
+    width: 3px !important;
+    margin-left: 4px;
+    background: #1a7f37;
+}
+
+.agentMark.working{
+    background: #9a6700;
+}
+
+.agentGone{
+    width: 0 !important;
+    height: 0 !important;
+    margin-left: 2px;
+    border: 4px solid transparent;
+    border-left-color: #c62828;
+    transform: translateY(0.75em);
+}
+
+.agentGone.above{
+    transform: translateY(-0.25em);
+}
+
+/* The same in the tree: a letter after a file an agent changed, a dot after a folder that holds one */
+
+.treeTouch{
+    flex-shrink: 0;
+    width: 1rem;
+    margin-left: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-align: center;
+    color: #9a6700;
+}
+
+.treeTouch.added{
+    color: #1a7f37;
+}
+
+.treeTouch.deleted{
+    color: #c62828;
+}
+
+.treeTouch.inside{
+    color: var(--ide-dim);
+}
+
+.ide.dark .treeTouch{
+    color: #d29922;
+}
+
+.ide.dark .treeTouch.added{
+    color: #3fb950;
+}
+
+.ide.dark .treeTouch.inside{
+    color: var(--ide-dim);
+}
+
+/* One block of a changed file at a time, under the file's own bar */
+
+.diffBlocks{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+}
+
+.diffBlocks .diffNote{
+    margin-right: 0.25rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.diffBlocks .secondaryButton{
+    flex-shrink: 0;
+    min-width: 5.5rem;
+    margin-left: 0.25rem;
+    padding: 0.1875rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.ide.dark .diffBlocks .secondaryButton{
+    border-color: #4a4a4a;
+    background: #2d2d2d;
+    color: #e0e0e0;
+}
+
+/* What an agent runs, in the terminal panel, and every step of a job in a tab of its own */
+
+.editTabName.readOnly{
+    font-style: italic;
+}
+
+.agentCommands,
+.stepsList{
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+}
+
+.agentCommands{
+    padding: 0.5rem 0.75rem;
+}
+
+.agentCommandsHead{
+    margin-bottom: 0.5rem;
+    font-family: inherit;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.agentCommand{
+    margin-bottom: 0.625rem;
+}
+
+.agentCommandLine{
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.agentCommandLine code{
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.agentPrompt{
+    flex-shrink: 0;
+    color: var(--ide-dim);
+}
+
+.agentCommandState{
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.agentCommandState.failed,
+.agentCommandState.exited{
+    color: #c62828;
+}
+
+.ide.dark .agentCommandState.failed,
+.ide.dark .agentCommandState.exited{
+    color: #f85149;
+}
+
+.agentCommand pre,
+.stepPart pre{
+    margin-top: 0.25rem;
+    padding: 0.375rem 0.5rem;
+    max-height: 20rem;
+    overflow: auto;
+    border-radius: 0.375rem;
+    background: var(--ide-hover);
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.stepsView{
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.stepsList{
+    padding: 0.5rem 0.75rem 1rem;
+    list-style: none;
+}
+
+.stepSaid{
+    margin: 0.5rem 0 0.5rem 1.375rem;
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--ide-dim);
+    white-space: pre-wrap;
+}
+
+.stepHead{
+    display: grid;
+    grid-template-columns: 0.875rem 2rem 9rem minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.5rem;
+    width: 100%;
+    min-height: 1.75rem;
+    padding: 0 0.25rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.stepHead:hover{
+    background: var(--ide-hover);
+}
+
+.stepNumber{
+    color: var(--ide-dim);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.stepName{
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+}
+
+.stepDetail{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--ide-dim);
+}
+
+.stepBody{
+    margin: 0.25rem 0 0.75rem 3.875rem;
+}
+
+.stepPart{
+    margin-bottom: 0.5rem;
+}
+
+.stepPartName{
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+/* What is pointed at for the next message, and what can be: chips above the message, and a list for an @ being typed */
+
+.pointedStrip{
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0 0.25rem;
+}
+
+.pointedChip{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    padding: 0.125rem 0.25rem 0.125rem 0.375rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    color: #555555;
+}
+
+.pointedChip span{
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pointedChip button{
+    display: flex;
+    padding: 0.125rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+}
+
+.pointedChip button:hover{
+    background: #f2f2f2;
+}
+
+.pointMenu{
+    flex: 1 0 100%;
+    display: flex;
+    flex-direction: column;
+    max-height: 14rem;
+    overflow: auto;
+    padding: 0.25rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.pointMenu button{
+    display: grid;
+    grid-template-columns: 4rem minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.5rem;
+    min-height: 1.75rem;
+    padding: 0 0.5rem;
+    border: none;
+    border-radius: 0.5rem;
+    background: none;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.pointMenu button:hover,
+.pointMenu button.first{
+    background: #f2f2f2;
+}
+
+.pointKind{
+    font-size: 0.7rem;
+    color: #777777;
+}
+
+.pointLabel{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+}
+
+/* Tests and comments, in the Changes panel under the jobs */
+
+.jobSection{
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.jobCard > .jobSection{
+    min-height: 1.75rem;
+    line-height: 1.75rem;
+}
+
+.testRow,
+.noteRow{
+    display: grid;
+    align-items: center;
+    column-gap: 0.5rem;
+    min-height: 2.25rem;
+}
+
+.testRow{
+    grid-template-columns: 0.5625rem minmax(0, 1fr) 1.5rem;
+}
+
+.noteRow{
+    grid-template-columns: minmax(0, 1fr) 1.5rem;
+    border-radius: 0.375rem;
+}
+
+.noteRow:hover{
+    background: var(--ide-hover);
+}
+
+.light.none{
+    background: var(--ide-line);
+}
+
+.testRow .linkButton{
+    padding: 0;
+    font-size: inherit;
+    text-align: left;
+}
+
+.noteOpen{
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-width: 0;
+    padding: 0.25rem;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.noteWhere{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.noteText{
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+/* A comment in the editor, under the lines it is about */
+
+.codeNoteLines{
+    background: rgba(211, 155, 0, 0.12);
+}
+
+.codeNote{
+    padding: 0.125rem 0.75rem 0.125rem 0.5rem;
+    border-left: 3px solid #d39b00;
+    background: rgba(211, 155, 0, 0.08);
+    font-family: "Open Sans", Arial, Helvetica, sans-serif;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    white-space: normal;
+    overflow: hidden;
+}
+
+/* On an approval card: why not, and changes to a proposed plan */
+
+.approvalReason{
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    font-size: 0.8rem;
+    color: #555555;
+}
+
+.approvalReason textarea,
+.approvalPhaseEdit input,
+.approvalPhaseEdit textarea{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+    resize: vertical;
+}
+
+.approvalPhaseEdit{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.375rem;
+}
+
+.approvalPhaseTools{
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.25rem;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.approvalPhaseTools label{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+}
+
+.approvalPhaseTools .linkButton,
+.approvalPhaseEdit .linkButton,
+.approvalPhaseGone .linkButton,
+.approvalNote .linkButton{
+    padding: 0;
+    font-size: 0.75rem;
+}
+
+.approvalNote .linkButton{
+    margin-left: 0.375rem;
+    font-size: inherit;
+}
+
+.approvalPhaseGone{
+    opacity: 0.6;
+}
+
+.approvalPhaseGone .approvalPhaseName{
+    text-decoration: line-through;
+}
+
+.planFirst{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+}
+
+/* The MCP library: what is connected, and what can be */
+
+.toolLibrary{
+    width: min(44rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 4rem);
+    overflow: auto;
+}
+
+.toolLibrary h3{
+    margin: 1.25rem 0 0.5rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.toolList,
+.toolCatalog{
+    display: grid;
+    gap: 0.5rem;
+    list-style: none;
+}
+
+.toolCatalog{
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+}
+
+.toolRow,
+.toolCard{
+    display: grid;
+    align-items: center;
+    column-gap: 0.75rem;
+    min-height: 3.25rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.toolRow{
+    grid-template-columns: 0.5625rem minmax(0, 1fr) auto 5.5rem 1.5rem;
+}
+
+.toolCard{
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+}
+
+.toolRow .secondaryButton,
+.toolCard .secondaryButton,
+.toolAdd .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolSwitch{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.toolAdd{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
+    align-items: end;
+    gap: 0.75rem;
+}
+
+.toolProgram .toolAdd{
+    grid-template-columns: 8rem minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
+    margin-top: 0.75rem;
+}
+
+.toolAdd label{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.toolAdd input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.toolProgram{
+    margin-top: 1.25rem;
+    font-size: 0.85rem;
+}
+
+.toolProgram summary{
+    cursor: pointer;
+    color: #555555;
+}
+
+.toolWaiting{
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+}
+
+.toolWaiting .linkButton{
+    margin-left: 0.5rem;
+    padding: 0;
+    font-size: inherit;
+}
+
+@media (max-width: 40rem){
+    .toolAdd,
+    .toolProgram .toolAdd{
+        grid-template-columns: 1fr;
+    }
+}
+
+/* An outside coding tool's question to the owner, floating over the window so the code behind it can still be read */
+
+.outsideAsk{
+    position: fixed;
+    left: 50%;
+    bottom: 4rem;
+    z-index: 40;
+    width: min(42rem, calc(100vw - 2rem));
+    max-height: 70vh;
+    overflow: auto;
+    transform: translateX(-50%);
+}
+
+.outsideAsk > *{
+    max-width: none;
+    margin: 0;
+    box-shadow: 0 0.75rem 2.5rem rgba(0, 0, 0, 0.18);
+}
+
+.outsideFlag{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+    font-size: 0.8rem;
+}
+
+.outsideFlag .linkButton{
+    padding: 0;
+    font-size: inherit;
+}
+
+/* Asking a model to rewrite the selected lines, above the editor */
+
+.rewriteBar{
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid #e5e5e5;
+    font-size: 0.8rem;
+}
+
+.rewriteBar input{
+    width: 100%;
+    padding: 0.3125rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+}
+
+.rewriteBar .secondaryButton{
+    padding: 0.3125rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: inherit;
+}
+
+.rewriteBar .linkButton{
+    padding: 0;
+    font-size: inherit;
+}
+
+.rewriteLines{
+    color: #555555;
+    white-space: nowrap;
+}
+
+.rewriteError{
+    grid-column: 1 / -1;
+    margin: 0;
+}
+
+.settingHead{
+    margin: 1.25rem 0 0.5rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.toolKey{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem auto;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-top: 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+}
+
+.toolKeyText{
+    grid-column: 1 / -1;
+    line-height: 1.45;
+}
+
+.toolKey input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+}
+
+.toolKey .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolKey .linkButton{
+    padding: 0;
+    font-size: inherit;
+}
+
+/* The menu on a right click in a terminal */
+
+.contextMenu{
+    position: fixed;
+    z-index: 60;
+    min-width: 13rem;
+    padding: 0.25rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.16);
+}
+
+.contextMenu button{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1.5rem;
+    width: 100%;
+    padding: 0.375rem 0.625rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: none;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.contextMenu button:hover:not(:disabled){
+    background: #f2f2f2;
+}
+
+.contextMenu button:disabled{
+    color: #9a9a9a;
+    cursor: default;
+}
+
+.contextMenu kbd{
+    font: inherit;
+    color: #777777;
+}
+
+/* Setting up the coding tools */
+
+.toolSetupRow{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.toolSetupRow + .toolSetupRow{
+    margin-top: 0.5rem;
+}
+
+.toolSetupRow code{
+    font-size: 0.75rem;
+}
+
+.toolSetupWhere{
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    gap: 0.75rem;
+}
+
+.toolSetupWhere input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.8rem;
+}
+
+.toolSetupRow .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolSetupNote{
+    grid-column: 1 / -1;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.toolLibrary .headshotHint{
+    margin-bottom: 0.75rem;
+}
+
+.toolLibrary .toolAdd{
+    margin-bottom: 1.25rem;
+}
