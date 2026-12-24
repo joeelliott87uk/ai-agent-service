@@ -392,3 +392,75 @@ def steps(session, record):
             })
 
     return listed
+
+
+# ---- what the owner did to the files after an agent last worked on them ----
+
+MOST_TOLD_FILES = 12
+MOST_TOLD_LINES = 40  # of what was removed from one file
+TOLD_CHARS = 6000
+OWNER_NOTE = (
+    "Since you last worked in this project, the user has changed files themselves, or put changes of yours back. Their version is the one that stands. "
+    "What you remember of these files is out of date: read a file again before you change it, and change it from what it holds now, never by writing your older copy over it. "
+    "Do not put back anything listed here as removed, and do not undo their edits, unless they ask for exactly that in this conversation. "
+    "If the job in front of you seems to need something they removed, say so and ask first."
+)
+
+
+def since_agent_worked(session, project, agent_id):
+    """A note for an agent about to work in a project: which files the owner has changed since that agent's last job
+    here ended, with the lines they took out. An agent carries its own copy of a file in what it remembers, and without
+    this it writes that copy back, undoing the owner's work. Empty when nothing has changed or it cannot be known."""
+    try:
+        last = session.scalars(
+            select(RunRecord)
+            .where(RunRecord.folder == project.path, RunRecord.agent_id == agent_id, RunRecord.status.notin_((WORKING, "discarded")))
+            .order_by(RunRecord.created_at.desc())
+            .limit(5)
+        ).all()
+
+        for record in last:
+            snapshots = snapshots_of(project, record)
+
+            if not snapshots.available():
+                return ""
+
+            ends = [item for item in snapshots.numbers() if item["label"] == END_OF_JOB]
+
+            if not ends:
+                continue  # a chat that changed nothing has no end to measure from: the one before it does
+
+            present = snapshots.tree()
+            moved = snapshots.between(ends[-1]["tree"], present) if present else {}
+
+            if not moved:
+                return ""
+
+            told = []
+
+            for path, (before, after) in sorted(moved.items())[:MOST_TOLD_FILES]:
+                if after is None:
+                    told.append(f"- {path}: they deleted this file. Do not make it again.")
+                    continue
+
+                if before is None:
+                    told.append(f"- {path}: they added this file.")
+                    continue
+
+                raw = snapshots.git("diff", "--no-color", "--no-ext-diff", "-U0", ends[-1]["tree"], present, "--", path, check=False).stdout.decode("utf-8", "replace")
+                gone = [line[1:].rstrip() for line in raw.splitlines() if line.startswith("-") and not line.startswith("---") and line[1:].strip()]
+
+                if gone:
+                    more = f"\n    (and {len(gone) - MOST_TOLD_LINES} more lines)" if len(gone) > MOST_TOLD_LINES else ""
+                    told.append(f"- {path}: they changed it, and removed these lines:\n" + "\n".join(f"    {line[:200]}" for line in gone[:MOST_TOLD_LINES]) + more)
+                else:
+                    told.append(f"- {path}: they changed it.")
+
+            if len(moved) > MOST_TOLD_FILES:
+                told.append(f"- and {len(moved) - MOST_TOLD_FILES} more files.")
+
+            return (OWNER_NOTE + "\n" + "\n".join(told))[:TOLD_CHARS]
+    except Exception:
+        LOG.exception("Could not work out what the owner changed since an agent last worked")
+
+    return ""

@@ -498,3 +498,51 @@ def test_marks_blocks_and_steps_through_the_api(session, project, agent, folder,
     after = client.post(f"{path}/jobs/{job.record.id}/reject-block", json={"path": "src/app.py", "seen": seen, "was": [1, 1], "now": [1, 1]}).json()
 
     assert after["files"][0]["state"] == "put back" and (folder / "src" / "app.py").read_text(encoding="utf-8") == "PORT = 8000\nDEBUG = False\n"
+
+
+# ---- an agent is told what the owner removed, so it does not put it back ----
+
+def test_an_agent_is_told_what_the_owner_removed_and_changed_since_it_last_worked(session, project, agent, folder):
+    Job(session, project, agent, status="finished").writes("src/app.py", "PORT = 8000\nDEBUG = False\nTRACKING = True\nBANNER = 'hello'\n").writes("src/extra.py", "x = 1\n").stops()
+
+    assert changes.since_agent_worked(session, project, agent.id) == ""  # nothing has changed since it stopped
+
+    (folder / "src" / "app.py").write_text("PORT = 8000\nDEBUG = False\n", encoding="utf-8")  # the owner takes two lines out
+    (folder / "src" / "extra.py").unlink()
+    (folder / "notes.md").write_text("mine\n", encoding="utf-8")
+
+    note = changes.since_agent_worked(session, project, agent.id)
+
+    assert "Do not put back anything listed here as removed" in note and "read a file again before you change it" in note
+    assert "- src/app.py: they changed it, and removed these lines:\n    TRACKING = True\n    BANNER = 'hello'" in note
+    assert "- src/extra.py: they deleted this file. Do not make it again." in note and "- notes.md: they added this file." in note
+
+
+def test_a_change_of_the_agents_that_the_owner_put_back_is_told_the_same_way(session, project, agent, folder):
+    job = Job(session, project, agent, status="finished").writes("src/app.py", "PORT = 9000\nDEBUG = False\nNEW = 1\n").stops()
+
+    changes.put_back(session, project, job.record, ["src/app.py"])
+
+    note = changes.since_agent_worked(session, project, agent.id)
+
+    assert "- src/app.py: they changed it, and removed these lines:" in note and "    NEW = 1" in note
+
+
+def test_an_agent_that_has_not_worked_here_or_changed_nothing_is_told_nothing(session, project, agent, folder):
+    assert changes.since_agent_worked(session, project, agent.id) == ""
+
+    Job(session, project, agent, status="finished")  # a chat that changed nothing
+    (folder / "README.md").write_text("# Mine\n", encoding="utf-8")
+
+    assert changes.since_agent_worked(session, project, agent.id) == ""
+
+
+def test_the_note_about_what_the_owner_removed_reaches_the_agent_with_its_next_message(session, project, agent, folder, provider):
+    Job(session, project, agent, status="finished").writes("src/app.py", "PORT = 8000\nDEBUG = False\nTRACKING = True\n").stops()
+    (folder / "src" / "app.py").write_text("PORT = 8000\nDEBUG = False\n", encoding="utf-8")
+    provider.replies.append(ModelReply(message="Understood."))
+
+    reply = TestClient(app).post("/chat", json={"message": "Add a health route", "agent_id": str(agent.id), "folder": str(folder)})
+
+    assert reply.status_code == 200
+    assert "they changed it, and removed these lines:\n    TRACKING = True" in provider.systems[0]

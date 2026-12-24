@@ -22,7 +22,7 @@ from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, code_notes, content, folders, job_costs, locks, panel, swarm, vault, workflows
+from app.runtime import abilities, changes, code_notes, content, folders, job_costs, locks, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
@@ -339,6 +339,10 @@ async def chat(request: ChatRequest, session):
         system = f"{system}\n\n{note}"
 
     project = code_notes.project_at(session, workspace) if in_their_folder else None
+
+    # What the user removed or changed themselves since this agent last worked here, so it is not put back
+    if project is not None and resume is None and (note := changes.since_agent_worked(session, project, agent.id)):
+        system = f"{system}\n\n{note}"
 
     if request.plan_first and resume is None:
         system = f"{system}\n\n{PLAN_FIRST_NOTE}"
