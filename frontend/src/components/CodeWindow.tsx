@@ -382,7 +382,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
-                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
+                            {side.id === 'changes' && <ChangesView problems={intel.problems} onProblems={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }} changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}

@@ -299,3 +299,51 @@ def test_changes_to_files_are_all_made_or_none_and_never_to_a_locked_file_or_out
 
     with pytest.raises(intel.Refused, match="not something that can be asked"):
         intel.ask(project, "a.zz", "workspace/executeCommand", {})
+
+
+# ---- the same understanding, for agents ----
+
+@pytest.mark.skipif(not shutil.which("pyright-langserver", path=REAL), reason="the Python language server is not on this computer")
+def test_an_agent_checks_a_file_finds_a_definition_and_uses_and_renames_across_files(tmp_path, monkeypatch, session):
+    from app.persistence.models import Project
+    from app.runtime.loop import check_arguments
+
+    monkeypatch.setattr(intel, "found", lambda language: shutil.which(language["program"], path=REAL) if language["id"] == "python" else None)
+    place = tmp_path / "app" / "workspace"
+    place.mkdir(parents=True)
+    monkeypatch.setattr(file_tools, "WORKSPACE", place)
+    monkeypatch.setattr(folders, "APP", place.parent)
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    (folder / "config.py").write_text("PORT = 8000\n", encoding="utf-8")
+    (folder / "main.py").write_text("from config import PORT\n\nprint(PORT)\nprint(PROT)\n", encoding="utf-8")
+    (folder / "notes.txt").write_text("x\n", encoding="utf-8")
+    project = projects.open_folder(session, None, str(folder))
+    tools = {tool.name: tool for tool in intel.agent_tools(session.get_bind(), project.id)}
+
+    try:
+        problems = tools["code_problems"].function(path="main.py")
+        defined = tools["find_definition"].function(path="main.py", line=3, name="PORT")
+        uses = tools["find_uses"].function(path="main.py", line=3, name="PORT")
+        renamed = tools["rename_symbol"].function(path="main.py", line=3, name="PORT", new_name="LISTEN_PORT")
+        wrong_line = tools["find_uses"].function(path="main.py", line=2, name="PORT")
+        no_server = tools["code_problems"].function(path="notes.txt")
+    finally:
+        intel.stop_all()
+
+    assert 'main.py:4:7 error: "PROT" is not defined' in problems and "main.py:3" not in problems
+    assert defined.startswith("config.py:1  PORT = 8000")
+    assert "config.py:1" in uses and "main.py:1" in uses and "main.py:3  print(PORT)" in uses
+    assert renamed.startswith("Renamed PORT to LISTEN_PORT in 2 files")
+    assert (folder / "config.py").read_text() == "LISTEN_PORT = 8000\n" and "print(LISTEN_PORT)\nprint(PROT)" in (folder / "main.py").read_text()
+    assert wrong_line.startswith("Error: PORT is not on line 2") and "No language server here understands notes.txt" in no_server
+    assert check_arguments(tools["code_problems"], {}) is None and [tools[name].permission for name in ("code_problems", "rename_symbol")] == ["read_file", "write_file"]
+
+
+def test_agents_are_given_these_tools_only_where_a_language_server_is_on_this_computer(project, monkeypatch):
+    assert intel.in_use(project) is True
+
+    monkeypatch.setattr(intel, "found", lambda language: None)
+
+    assert intel.in_use(project) is False
+    assert "code_problems" in intel.AGENT_NOTE and "before you say a piece of work is done" in intel.AGENT_NOTE.lower()

@@ -49,4 +49,14 @@ describe('a model\'s help in the editor, in its settings', () => {
 
     expect(onChange).toHaveBeenLastCalledWith({ ...chosen, assist_model: '', suggest: false });
   });
+
+  it('turns formatting on save on', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<CodeSettingsModal settings={CODE_DEFAULTS} onChange={onChange} onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Format a file when I save it with Ctrl+S' }));
+
+    expect(onChange).toHaveBeenCalledWith({ ...CODE_DEFAULTS, format_on_save: true });
+  });
 });

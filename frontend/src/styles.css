@@ -6603,3 +6603,11 @@ body.resizing{
 .problemsFile .problemsAsk{
     margin-left: auto;
 }
+
+.jobProblems{
+    display: block;
+    padding: 0;
+    font-size: 0.75rem;
+    color: #c62828;
+    text-align: left;
+}

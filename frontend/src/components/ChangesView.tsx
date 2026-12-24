@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import type { Problem } from '../api';
+import { summary } from '../intel';
 import { Check, ListOrdered, Lock, MessageSquare, Play, Undo2 } from 'lucide-react';
 import type { CodeNote, JobFile, ProjectJob } from '../api';
 import { testsState, type Tests } from '../review';
@@ -6,6 +8,8 @@ import { folderOf, nameOf, queue, waits, type Changes } from '../changes';
 
 type ChangesViewProps = {
     changes: Changes;
+    problems?: Problem[];  // what the language servers say is wrong in the project now
+    onProblems?: () => void;  // shows the list of problems
     shown: { jobId: string; path: string } | null;  // the change that has a tab, so its row is marked
     onShow: (jobId: string, path: string) => void;
     onSteps?: (jobId: string) => void;  // opens everything the job did, step by step
@@ -55,7 +59,8 @@ function FileRow({ job, file, changes, active, onShow }: FileRowProps) {
 // What agents have changed in the project. To review is the short list: only what still waits, from jobs that have
 // stopped, the one that finished first on top, so it is worked through as agents finish. History is everything, job by
 // job, newest first. A file opens side by side with how it was before the job, and is accepted or put back
-export default function ChangesView({ changes, shown, onShow, onSteps, tests, onTerminal, notes, onNote, onReviewMine }: ChangesViewProps) {
+export default function ChangesView({ changes, shown, onShow, onSteps, tests, onTerminal, notes, onNote, onReviewMine, problems = [], onProblems }: ChangesViewProps) {
+    const inFilesOf = (job: { files: { path: string }[] }) => problems.filter(problem => job.files.some(file => file.path === problem.path));
     const [history, setHistory] = useState(false);
     const { jobs, busy } = changes;
     const waiting = queue(jobs);
@@ -95,6 +100,11 @@ export default function ChangesView({ changes, shown, onShow, onSteps, tests, on
                             <div className="accessText">
                                 <div className="accessName" title={job.goal}>{job.goal}</div>
                                 <div className="accessNote">{job.agent}, {how(job)}</div>
+                                {inFilesOf(job).length > 0 && (
+                                    <button type="button" className="linkButton jobProblems" title="What the language servers report now in the files this job changed. Open the list to see each one" onClick={() => onProblems?.()}>
+                                        {summary(inFilesOf(job))} in the files it changed
+                                    </button>
+                                )}
                             </div>
                             {onSteps && <button type="button" className="treeButton" aria-label="Show the steps of this job" title="Every step: what it read, what it ran and what came back" onClick={() => onSteps(job.id)}><ListOrdered size={14} /></button>}
                             <button type="button" className="treeButton" disabled={busy || job.working || open.length === 0} aria-label="Accept every file of this job" title={job.working ? 'Review it once the job has stopped' : 'Accept every file'} onClick={() => changes.accept(job.id, open)}><Check size={14} /></button>
