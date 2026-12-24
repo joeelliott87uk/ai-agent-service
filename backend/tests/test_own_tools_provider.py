@@ -1,0 +1,188 @@
+"""A coding tool the owner has, used as the model behind an agent: it thinks, and every tool it uses is one of this
+app's, run by the same loop that runs them for any model."""
+import asyncio
+import json
+import sys
+import threading
+
+import pytest
+import uvicorn
+from fastapi import FastAPI
+
+from app.api.outside import router
+from app.providers import own_tools_provider
+from app.providers.own_tools_provider import OwnToolsProvider, as_one_prompt, last_words
+from app.runtime import outside
+from app.runtime.loop import run_loop
+from app.runtime.types import Tool
+from tests.test_servers import wait_for
+
+# A stand-in for Claude Code or Codex run without its screen. It reads what it is asked, lists the tools of the server
+# it was handed, uses two of them, and says what it found, the way the real ones do.
+STAND_IN = '''
+import json, os, sys, urllib.request
+url, how = sys.argv[1], sys.argv[2]
+asked = sys.stdin.read()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def send(method, params=None, n=1):
+    data = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}).encode()
+    return json.loads(opener.open(urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}), timeout=60).read())["result"]
+if how == "crash":
+    sys.stderr.write("not signed in")
+    sys.exit(3)
+names = [tool["name"] for tool in send("tools/list")["tools"]]
+read = send("tools/call", {"name": "read_note", "arguments": {"name": "todo"}}, 2)["content"][0]["text"]
+wrote = send("tools/call", {"name": "write_note", "arguments": {"name": "done", "text": read.upper()}}, 3)["content"][0]["text"]
+key = os.environ.get("ANTHROPIC_API_KEY", "no-key")
+said = f"tools={names} read={read} wrote={wrote} key={key} asked={asked[-40:]!r}"
+if how == "file":
+    open(sys.argv[3], "w").write(said)
+else:
+    print(json.dumps({"type": "result", "result": said}))
+'''
+
+
+@pytest.fixture
+def served():
+    """The two routes a tool calls, on a real port, in a loop of their own: the loop the agent's run is on too."""
+    app = FastAPI()
+    app.include_router(router)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=lambda: loop.run_until_complete(server.serve()), daemon=True).start()
+    wait_for(lambda: server.started and server.servers)
+    outside.BASE["address"] = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+
+    yield loop
+
+    server.should_exit = True
+    OwnToolsProvider.turns.clear()
+    outside.by_token.clear()
+    outside.BASE["address"] = ""
+
+
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch):
+    script = tmp_path / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+
+    def use(how="json"):
+        words = [str(script), "{mcp_url}", how, "{answer_file}"]
+        tool = {"id": "helper", "title": "Helper", "program": sys.executable, "words": [], "asks_first": False, "own_keys": ("ANTHROPIC_API_KEY",), "headless": {"words": words, "answer": "file" if how == "file" else "json:result"}}
+        monkeypatch.setattr(outside, "tools_for_everyone", lambda: [{**tool, "found": sys.executable, "said": ""}])
+
+        return OwnToolsProvider("your-plan:helper")
+
+    return use
+
+
+def notes():
+    kept = {"todo": "ship it"}
+    ran = []
+
+    def read_note(name):
+        ran.append(("read", name))
+
+        return kept.get(name, "Error: no such note")
+
+    def write_note(name, text):
+        ran.append(("write", name))
+        kept[name] = text
+
+        return f"Saved {name}."
+
+    shape = lambda *names: {"type": "object", "properties": {name: {"type": "string"} for name in names}, "required": list(names)}
+
+    return kept, ran, [Tool(name="read_note", description="Read a note", parameters=shape("name"), function=read_note), Tool(name="write_note", description="Write a note", parameters=shape("name", "text"), function=write_note, needs_approval=True)]
+
+
+def run(loop, provider, tools, approve=None, text="Do the todo"):
+    return asyncio.run_coroutine_threadsafe(run_loop(provider, [{"role": "user", "content": text}], tools, system="Be brief.", approve=approve), loop).result(60)
+
+
+def test_the_tool_thinks_and_this_apps_loop_runs_every_tool_it_uses(served, stand_in, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "this-apps-own-key")
+    kept, ran, tools = notes()
+    asked = []
+
+    async def approve(tool, arguments):
+        asked.append((tool, arguments))
+
+        return True
+
+    result = run(served, stand_in(), tools, approve)
+
+    assert ran == [("read", "todo"), ("write", "done")] and kept["done"] == "SHIP IT"
+    assert asked == [("write_note", {"name": "done", "text": "SHIP IT"})]  # the same approval any model's call would get
+    assert "tools=['read_note', 'write_note']" in result.text and "read=ship it" in result.text and "wrote=Saved done." in result.text
+    assert "key=no-key" in result.text  # on the owner's plan: this app's paid key is never handed over
+    assert "Do the todo" in result.text
+    assert [step["tool"] for step in result.steps] == ["read_note", "write_note"]
+    assert OwnToolsProvider.turns == {} and outside.by_token == {}
+
+
+def test_a_no_from_the_owner_reaches_the_tool_as_the_answer_to_its_call(served, stand_in):
+    kept, ran, tools = notes()
+
+    async def approve(tool, arguments):
+        return False
+
+    result = run(served, stand_in(), tools, approve)
+
+    assert ran == [("read", "todo")] and "done" not in kept
+    assert "wrote=" in result.text and "Saved done." not in result.text
+
+
+def test_a_tool_that_gives_its_last_words_in_a_file_is_read_from_there(served, stand_in):
+    kept, ran, tools = notes()
+
+    result = run(served, stand_in("file"), tools, lambda tool, arguments: asyncio.sleep(0, True))
+
+    assert "read=ship it" in result.text and kept["done"] == "SHIP IT"
+
+
+def test_a_tool_that_stops_without_an_answer_says_what_it_said(served, stand_in):
+    with pytest.raises(Exception, match="Helper stopped without an answer. It said: not signed in"):
+        run(served, stand_in("crash"), notes()[2])
+
+    assert OwnToolsProvider.turns == {}
+
+
+def test_each_tool_that_can_be_run_without_its_screen_is_offered_as_a_model(monkeypatch):
+    found = [{**outside.KNOWN[0], "found": "/usr/bin/claude"}, {**outside.KNOWN[1], "found": None}, {"id": "own-x", "title": "X", "line": "x", "found": "/usr/bin/x"}]
+    monkeypatch.setattr(outside, "tools_for_everyone", lambda: found)
+
+    models = asyncio.run(OwnToolsProvider().list_models())
+
+    assert [(model.id, model.provider, model.kind) for model in models] == [("your-plan:claude", "own-tools", "chat")]
+
+    with pytest.raises(RuntimeError, match="codex was not found on this computer"):
+        OwnToolsProvider("your-plan:codex").tool()
+
+
+def test_the_real_tools_are_run_with_their_own_tools_off_and_only_this_apps_server():
+    claude, codex = outside.KNOWN[0]["headless"], outside.KNOWN[1]["headless"]
+
+    assert claude["words"][claude["words"].index("--tools") + 1] == "" and "--strict-mcp-config" in claude["words"]
+    assert claude["words"][claude["words"].index("--allowedTools") + 1] == "mcp__code_window" and claude["answer"] == "json:result"
+    assert codex["words"][codex["words"].index("--sandbox") + 1] == "read-only" and codex["words"][-1] == "-" and codex["system_in_prompt"] is True
+
+
+def test_the_conversation_is_given_as_one_piece_of_text_with_the_latest_message_last():
+    messages = [{"role": "user", "content": "Add a page"}, {"role": "assistant", "content": "Done."}, {"role": "tool", "content": "x"}, {"role": "user", "content": [{"type": "text", "text": "Now test it"}]}]
+
+    plain = as_one_prompt(messages, "Be brief.", False)
+    with_rules = as_one_prompt(messages, "Be brief.", True)
+
+    assert plain.endswith("Now test it") and "The user said:\nAdd a page" in plain and "You said:\nDone." in plain and "Be brief." not in plain
+    assert with_rules.startswith("<instructions>\nBe brief.") and as_one_prompt([], "x", True) == ""
+    assert last_words({"headless": {"answer": "json:result"}}, ".", 'noise\n{"type":"result","result":" hello "}\n') == "hello"
+
+
+def test_a_tool_on_the_owners_plan_costs_nothing_here_and_is_not_a_guess():
+    from app.runtime import pricing
+
+    budget = pricing.Budget("your-plan:claude")
+    budget.add({"input": 100_000, "output": 50_000})
+
+    assert pricing.ON_A_PLAN == own_tools_provider.PREFIX and budget.spent == 0 and budget.estimated is False

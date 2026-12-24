@@ -60,7 +60,7 @@ describe('the menu on a right click', () => {
 });
 
 const claude = { id: 'claude', title: 'Claude Code', installed: false, asks_first: true, where: '', said: '', install: 'npm install -g @anthropic-ai/claude-code', own: false };
-const codex = { id: 'codex', title: 'Codex', installed: true, asks_first: false, where: 'C:\\Users\\joe\\AppData\\Roaming\\npm\\codex.cmd', said: '', install: 'npm install -g @openai/codex', own: false };
+const codex = { id: 'codex', title: 'Codex', installed: true, asks_first: false, where: 'C:\\Users\\joe\\AppData\\Roaming\\npm\\codex.cmd', said: '', install: 'npm install -g @openai/codex', own: false, can_sign_in: true };
 
 describe('setting up the coding tools', () => {
   beforeEach(() => {
@@ -72,12 +72,16 @@ describe('setting up the coding tools', () => {
     const user = userEvent.setup();
     const onInstall = vi.fn();
     const onRun = vi.fn();
-    render(<ToolSetup onInstall={onInstall} onRun={onRun} onClose={vi.fn()} />);
+    const onSignIn = vi.fn();
+    render(<ToolSetup onInstall={onInstall} onSignIn={onSignIn} onRun={onRun} onClose={vi.fn()} />);
 
     expect(await screen.findByText('Not found on this computer')).toBeInTheDocument();
     expect(screen.getByText('Found at C:\\Users\\joe\\AppData\\Roaming\\npm\\codex.cmd')).toBeInTheDocument();
     expect(screen.getByText('npm install -g @anthropic-ai/claude-code')).toBeInTheDocument();
-    expect(screen.getByText(/The first time you run one it asks you to sign in/)).toBeInTheDocument();
+    expect(screen.getByText(/Press Sign in once for each/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onSignIn).toHaveBeenCalledWith('codex');
 
     await user.click(screen.getByRole('button', { name: 'Install' }));
     expect(onInstall).toHaveBeenCalledWith('claude');
@@ -88,7 +92,7 @@ describe('setting up the coding tools', () => {
 
   it('takes where a tool already is, and then shows it as found', async () => {
     const user = userEvent.setup();
-    render(<ToolSetup onInstall={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />);
+    render(<ToolSetup onInstall={vi.fn()} onSignIn={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />);
 
     await user.type(await screen.findByRole('textbox', { name: 'Where Claude Code is' }), 'C:\\tools\\claude.exe{Enter}');
 
@@ -99,7 +103,7 @@ describe('setting up the coding tools', () => {
 
   it('adds a tool of your own', async () => {
     const user = userEvent.setup();
-    render(<ToolSetup onInstall={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />);
+    render(<ToolSetup onInstall={vi.fn()} onSignIn={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />);
 
     await screen.findByText('Not found on this computer');
     await user.type(screen.getByLabelText('Name'), 'My tool');

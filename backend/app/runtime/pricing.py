@@ -159,8 +159,14 @@ def find(table, model_id):
     return max((name for name in table if model_id.startswith(name + "-")), key=len, default=None)
 
 
+ON_A_PLAN = "your-plan:"  # how a model is named when it is one of the owner's own tools, run on their plan with it
+
+
 def lookup(model_id, today=None):
     """(prices, where they came from) for a model, or None if nobody has a price for it."""
+    if str(model_id or "").startswith(ON_A_PLAN):
+        return (0.0, 0.0, 0.0), "your own plan"  # a tool the owner is signed in to: each request is covered by their plan with it, and nothing is charged here
+
     today = today or date.today()
     mine = {name: as_prices(value) for name, value in read_json(OVERRIDE_FILE).items()}
     name = find({k: v for k, v in mine.items() if v}, model_id)

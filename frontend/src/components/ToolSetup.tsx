@@ -3,6 +3,7 @@ import { getToolChoices, saveToolChoices, type OutsideTool, type ToolChoices } f
 
 type ToolSetupProps = {
     onInstall: (tool: string) => void;  // runs a tool's install command in a terminal
+    onSignIn: (tool: string) => void;  // runs a tool's own sign-in in a terminal
     onRun: (tool: string) => void;
     onClose: () => void;
 };
@@ -13,7 +14,7 @@ function reason(problem: unknown) {
 
 // Getting a coding tool ready to run here: whether each was found, a button that installs one, a box to say where one
 // is when it was not found, and a place to add a tool of your own
-export default function ToolSetup({ onInstall, onRun, onClose }: ToolSetupProps) {
+export default function ToolSetup({ onInstall, onSignIn, onRun, onClose }: ToolSetupProps) {
     const [choices, setChoices] = useState<ToolChoices | null>(null);
     const [typed, setTyped] = useState<Record<string, string>>({});  // where each tool is, as it is being typed
     const [own, setOwn] = useState({ title: '', line: '' });
@@ -45,7 +46,8 @@ export default function ToolSetup({ onInstall, onRun, onClose }: ToolSetupProps)
             <div className="modal toolLibrary" role="dialog" aria-modal="true" aria-label="Set up coding tools">
                 <h2>Set up coding tools</h2>
                 <p className="headshotHint">
-                    These run in a terminal here on your own plan with each. The first time you run one it asks you to sign in, in its terminal, and it remembers after that.
+                    These run on your own plan with each. Press Sign in once for each, and it remembers after that. A tool that is signed in can also be
+                    the model behind an agent: choose it, named your-plan, as the agent's model, and chat with that agent as usual.
                 </p>
                 {error && <div className="agentError" role="alert">{error}</div>}
 
@@ -56,7 +58,12 @@ export default function ToolSetup({ onInstall, onRun, onClose }: ToolSetupProps)
                             <div className="accessNote" title={tool.where || tool.said}>{state(tool)}</div>
                         </div>
                         {tool.installed
-                            ? <button type="button" className="secondaryButton" onClick={() => { onRun(tool.id); onClose(); }}>Run</button>
+                            ? (
+                                <div className="toolSetupButtons">
+                                    {tool.can_sign_in && <button type="button" className="secondaryButton" title="Opens its own sign-in in a terminal here. Sign in with the plan you pay for" onClick={() => { onSignIn(tool.id); onClose(); }}>Sign in</button>}
+                                    <button type="button" className="secondaryButton" title="Runs it in a terminal here" onClick={() => { onRun(tool.id); onClose(); }}>Run</button>
+                                </div>
+                            )
                             : tool.install
                                 ? <button type="button" className="secondaryButton" title={`Runs ${tool.install} in a terminal here`} onClick={() => { onInstall(tool.id); onClose(); }}>Install</button>
                                 : <span />}

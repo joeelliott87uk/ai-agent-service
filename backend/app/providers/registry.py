@@ -12,11 +12,14 @@ RETRY_SECONDS = 30
 
 log = logging.getLogger(__name__)
 
+from app.providers.own_tools_provider import OwnToolsProvider
+
 PROVIDERS = {
     "openai": OpenAIProvider,
     "google": GoogleProvider,
     "anthropic": AnthropicProvider,
     "sogni": SogniProvider,
+    "own-tools": OwnToolsProvider,  # the coding tools the owner is signed in to on this computer, used on their own plan
 }
 
 _state = {}

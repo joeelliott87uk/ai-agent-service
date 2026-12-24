@@ -5,6 +5,7 @@ import functools
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -126,7 +127,7 @@ def test_the_known_tools_are_listed_with_whether_each_is_on_this_computer(monkey
 
     listed = {tool["id"]: tool for tool in outside.shown_tools()}
 
-    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True, "where": "/usr/bin/claude", "said": "", "install": "npm install -g @anthropic-ai/claude-code", "own": False}
+    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True, "where": "/usr/bin/claude", "said": "", "install": "npm install -g @anthropic-ai/claude-code", "own": False, "can_sign_in": True, "as_agent": True}
     assert listed["codex"]["installed"] is False and listed["codex"]["install"] == "npm install -g @openai/codex"
 
 
@@ -492,3 +493,20 @@ def test_a_terminal_started_without_a_setting_does_not_have_it(session, project,
 
     assert wait_for(lambda: b"no-key still-here" in made.kept)
     assert b"this-apps-own-key" not in made.kept
+
+
+def test_a_tools_own_sign_in_is_run_in_a_terminal_without_this_apps_keys(session, project, monkeypatch):
+    app.dependency_overrides[get_session] = lambda: session
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "this-apps-own-key")
+    script = Path(project.path).parent / "tool.py"
+    script.write_text("import os, sys\nprint('signing in with', sys.argv[1:], os.environ.get('ANTHROPIC_API_KEY', 'no-key'))\n", encoding="utf-8")
+    known = {**outside.KNOWN[0], "program": sys.executable, "sign_in": [str(script), "auth", "login"]}
+    monkeypatch.setattr(outside, "KNOWN", [known, {**outside.KNOWN[1], "program": "not-here-at-all"}])
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    made = client.post(f"/projects/{project.id}/outside/sign-in", json={"tool": "claude"})
+
+    assert made.status_code == 201 and made.json()["terminal"]["name"] == "Sign in to Claude Code"
+    assert wait_for(lambda: b"signing in with ['auth', 'login'] no-key" in terminals.find(project.id, made.json()["terminal"]["id"]).kept)
+    assert client.post(f"/projects/{project.id}/outside/sign-in", json={"tool": "codex"}).status_code == 422  # not on this computer
+    assert outside.KNOWN[0]["sign_in"] and outside.KNOWN[1]["sign_in"]

@@ -52,11 +52,24 @@ PATH_KEYS = ("file_path", "path", "notebook_path")  # how a tool names the file 
 KNOWN = [
     {
         "id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True,
-        "install": "npm install -g @anthropic-ai/claude-code", "own_keys": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"),
+        "install": "npm install -g @anthropic-ai/claude-code", "sign_in": ["auth", "login"], "own_keys": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"),
+        # Run without its screen, as the model behind an agent: its own tools off, this app's tool server the only one,
+        # every tool of that server allowed, and the agent's instructions in place of its own. Its last words come as
+        # JSON under "result". A tool call waits as long as the owner takes to answer an approval.
+        "headless": {
+            "words": ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
+            "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000"},
+        },
     },
     {
         "id": "codex", "title": "Codex", "program": "codex", "words": ["-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"'], "asks_first": False,
-        "install": "npm install -g @openai/codex", "own_keys": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "CODEX_API_KEY"),
+        "install": "npm install -g @openai/codex", "sign_in": ["login"], "own_keys": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "CODEX_API_KEY"),
+        # Run without its screen: it may read and may not write, so every change goes through this app's tools. It has
+        # no place for instructions of its own, so they go at the top of what it is asked. Its last words go to a file.
+        "headless": {
+            "words": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never", "-o", "{answer_file}", "-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"', "-c", "mcp_servers." + SERVER_NAME + ".tool_timeout_sec=86400", "-"],
+            "answer": "file", "system_in_prompt": True,
+        },
     },
 ]
 PAID_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY")  # held back from a tool the owner added, for the same reason
@@ -163,14 +176,47 @@ def tools(session=None, owner_id=None):
     return listed
 
 
+BASE = {"address": ""}  # where this server itself listens, noted from the requests that reach it
+
+
+def own_base():
+    return BASE["address"] or f"http://127.0.0.1:{os.environ.get('PORT') or 8000}"
+
+
+def tools_for_everyone():
+    """Every tool with where it is, read with the choices saved for the app, for a caller that has no request to go by."""
+    from app.persistence.database import SessionLocal
+
+    try:
+        with SessionLocal() as session:
+            return tools(session, None)
+    except Exception:
+        return tools()
+
+
 def shown_tools(session=None, owner_id=None):
     return [
         {
             "id": tool["id"], "title": tool["title"], "installed": bool(tool["found"]), "asks_first": tool["asks_first"],
             "where": tool["found"] or "", "said": tool["said"], "install": tool.get("install") or "", "own": bool(tool.get("own")),
+            "can_sign_in": bool(tool["found"] and tool.get("sign_in")), "as_agent": bool(tool["found"] and tool.get("headless")),
         }
         for tool in tools(session, owner_id)
     ]
+
+
+def sign_in(session, project, tool_id, owner_id=None, cols=80, rows=24):
+    """Runs a tool's own sign-in in a terminal, where it opens the owner's browser or gives them a link. This app's paid
+    keys are held back from it, so it signs in to the owner's plan and not to a key."""
+    tool = next((item for item in tools(session, owner_id) if item["id"] == tool_id), None)
+
+    if tool is None or not tool["found"] or not tool.get("sign_in"):
+        raise Refused("That tool has no sign-in that can be started from here. Run it, and sign in where it asks.")
+
+    try:
+        return terminals.start(project, cols=cols, rows=rows, run=joined([tool["found"], *tool["sign_in"]]), name=f"Sign in to {tool['title']}", without=tool.get("own_keys") or PAID_KEYS)
+    except terminals.Refused as error:
+        raise Refused(str(error))
 
 
 def install(session, project, tool_id, owner_id=None, cols=80, rows=24):
