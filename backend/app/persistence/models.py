@@ -180,8 +180,9 @@ class Approval(Base):
 
 
 class McpServer(Base):
-    """A tool server the owner has connected, such as their hosting company's. It is a program started on this machine
-    whose tools are offered to the owner's agents. The keys it needs are named here and kept with the other secrets."""
+    """A tool server the owner has connected, such as their hosting company's. It is either a program started on this
+    machine or a server at an address on the internet that the owner has signed in to. Its tools are offered to the
+    owner's agents. The keys a program needs are named here and kept with the other secrets."""
 
     __tablename__ = "mcp_servers"
     __table_args__ = (UniqueConstraint("owner_id", "name"),)
@@ -189,8 +190,11 @@ class McpServer(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)  # empty only while sign-in is off
     name: Mapped[str] = mapped_column(String(24))
-    command: Mapped[str] = mapped_column(Text)
-    secrets: Mapped[list] = mapped_column(JSON, default=list)  # the names of the secrets handed to it as environment variables
+    command: Mapped[str] = mapped_column(Text)  # empty for a server that is at an address and not a program on this machine
+    secrets: Mapped[list] = mapped_column(JSON, default=list)  # the names of the secrets handed to it as environment variables. For a server at an address: the one secret that is its key, when it is connected with a pasted key
+    url: Mapped[str | None] = mapped_column(Text)  # the address of a server that lives on the internet
+    auth: Mapped[dict | None] = mapped_column(JSON)  # what a sign-in to such a server left: the key, the one that renews it, and where it is renewed. Never shown and never sent to a model
+    enabled: Mapped[bool | None] = mapped_column(default=True)  # False keeps it connected and offers none of its tools to agents
     updated_at: Mapped[datetime] = mapped_column(default=now)
 
 

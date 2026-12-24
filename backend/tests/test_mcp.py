@@ -53,7 +53,7 @@ def test_a_connected_servers_tools_are_offered_to_the_agent_and_called_through_t
     client, agent, model, asked = connected
     vault.save(session, None, "FAKE_API_TOKEN", "tok-live-123456")
 
-    assert client.put("/mcp/hosting", json={"command": FAKE, "secrets": ["FAKE_API_TOKEN"]}).json() == [{"name": "hosting", "command": FAKE, "secrets": ["FAKE_API_TOKEN"]}]
+    assert client.put("/mcp/hosting", json={"command": FAKE, "secrets": ["FAKE_API_TOKEN"]}).json() == [{"name": "hosting", "command": FAKE, "secrets": ["FAKE_API_TOKEN"], "url": None, "enabled": True, "signed_in": None}]
     assert client.post("/mcp/hosting/check").json() == {"tools": [{"name": "search", "kind": "read"}, {"name": "execute-write", "kind": "change"}, {"name": "execute-destructive", "kind": "destroy"}]}
 
     model.replies = [

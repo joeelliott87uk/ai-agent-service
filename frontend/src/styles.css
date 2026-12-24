@@ -6136,3 +6136,123 @@ body.resizing{
     gap: 0.375rem;
     cursor: pointer;
 }
+
+/* The MCP library: what is connected, and what can be */
+
+.toolLibrary{
+    width: min(44rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 4rem);
+    overflow: auto;
+}
+
+.toolLibrary h3{
+    margin: 1.25rem 0 0.5rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.toolList,
+.toolCatalog{
+    display: grid;
+    gap: 0.5rem;
+    list-style: none;
+}
+
+.toolCatalog{
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+}
+
+.toolRow,
+.toolCard{
+    display: grid;
+    align-items: center;
+    column-gap: 0.75rem;
+    min-height: 3.25rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.toolRow{
+    grid-template-columns: 0.5625rem minmax(0, 1fr) auto 5.5rem 1.5rem;
+}
+
+.toolCard{
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+}
+
+.toolRow .secondaryButton,
+.toolCard .secondaryButton,
+.toolAdd .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolSwitch{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.toolAdd{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
+    align-items: end;
+    gap: 0.75rem;
+}
+
+.toolProgram .toolAdd{
+    grid-template-columns: 8rem minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
+    margin-top: 0.75rem;
+}
+
+.toolAdd label{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.toolAdd input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.toolProgram{
+    margin-top: 1.25rem;
+    font-size: 0.85rem;
+}
+
+.toolProgram summary{
+    cursor: pointer;
+    color: #555555;
+}
+
+.toolWaiting{
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+}
+
+.toolWaiting .linkButton{
+    margin-left: 0.5rem;
+    padding: 0;
+    font-size: inherit;
+}
+
+@media (max-width: 40rem){
+    .toolAdd,
+    .toolProgram .toolAdd{
+        grid-template-columns: 1fr;
+    }
+}

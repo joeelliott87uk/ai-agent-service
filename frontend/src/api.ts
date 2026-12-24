@@ -690,7 +690,44 @@ export async function generateHeadshot(request: HeadshotRequest): Promise<{ url:
 }
 
 // A tool server the user has connected, such as their hosting company's. Its tools are offered to every agent
-export type ToolServer = { name: string; command: string; secrets: string[] };
+// url is set for a server at an address on the internet, and command for one that is a program on this computer.
+// signed_in says whether the owner has signed in to a server at an address, and is null for a program.
+// enabled false keeps it connected and offers none of its tools to agents
+export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null };
+
+// A service known to run a tool server of its own, to connect with one press. connected_as is its name here once it is
+export type CatalogEntry = { name: string; title: string; url: string; about: string; connected_as: string | null };
+
+// How connecting a server at an address went: connected, with what it offers, or the address of the service's own sign-in page
+export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string };
+
+export async function getToolCatalog(): Promise<CatalogEntry[]> {
+  const response = await fetch('/api/mcp/catalog');
+  if (!response.ok) throw new Error('Could not load the services');
+  return response.json();
+}
+
+// Saves a server by its address and connects it in the same go. secret is the name of the secret that holds its key,
+// for a service that is connected with a pasted key and not by signing in
+export async function connectToolServer(url: string, name: string | null = null, secret: string | null = null): Promise<RemoteConnect> {
+  const response = await fetch('/api/mcp/remote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, name: name ?? undefined, secret: secret ?? undefined }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not connect that server');
+  return response.json();
+}
+
+export async function switchToolServer(name: string, enabled: boolean): Promise<ToolServer[]> {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(name)}/enabled`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not change that server');
+  return response.json();
+}
 export type ServerTool = { name: string; kind: 'read' | 'change' | 'destroy' };
 
 export async function getToolServers(): Promise<ToolServer[]> {

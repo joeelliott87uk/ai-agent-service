@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, setProjectAgent, type Agent, type Project } from '../api';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
@@ -18,6 +18,7 @@ import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
 import StepsView from './StepsView';
 import TerminalPanel from './TerminalPanel';
+import ToolLibrary from './ToolLibrary';
 
 // The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
 const DiffView = lazy(() => import('./DiffView'));
@@ -160,6 +161,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Start the servers, or start them again', run: () => { run.startAll(); } },
         { name: 'Stop the servers', run: () => { run.stopAll(); } },
         { name: 'Show the live view', run: () => showLive() },
+        { name: 'Open the MCP library', run: () => setLibrary(true) },
         { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
         { name: 'Ask an agent to review my changes', run: () => reviewMine() },
         { name: 'Run the tests', run: () => tests.run() },
@@ -178,6 +180,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
     const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
     const [ask, setAsk] = useState<{ id: number; text: string; context?: typeof pointing.items } | null>(null);  // a message for the agents panel to send
+    const [library, setLibrary] = useState(false);  // the MCP library is open
     const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
     const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
     const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
@@ -336,6 +339,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         </button>
                     ))}
                     <span className="ideRailSpace" />
+                    <button type="button" className="ideButton" aria-label="MCP library" title="MCP library: the tool servers your agents can use" onClick={() => setLibrary(true)}><Plug size={18} /></button>
                     <button type="button" className="ideButton" aria-label="Editor settings" title="Editor settings" onClick={files.set}><Settings size={18} /></button>
                 </nav>
 
@@ -401,6 +405,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
             </footer>
 
             {files.extras}
+            {library && <ToolLibrary onClose={() => setLibrary(false)} />}
         </div>
     );
 }
