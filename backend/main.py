@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 
 from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
@@ -37,6 +37,7 @@ from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
 from app.api.inline import router as inline_router
 from app.api.outside import router as outside_router
+from app.runtime import outside
 from app.api.settings import router as settings_router
 from app.api.stream import router as stream_router
 from app.api.terminals import router as terminals_router
@@ -124,8 +125,17 @@ async def lifespan(app):
 DOCS = not off("DOCS")  # DOCS=off hides /docs and /openapi.json, which list every route, once the service is on a server
 
 # Every route needs a signed-in user. The few that do not are listed in app/auth/deps.py, so a route added later is private by default
+def note_own_address(request: Request):
+    """Notes where this server listens, from each request that reaches it, for the tools on this computer that are told
+    to call it back."""
+    port = (request.scope.get("server") or (None, None))[1]
+
+    if port:
+        outside.BASE["address"] = f"http://127.0.0.1:{port}"
+
+
 app = FastAPI(
-    title="AI Agent Service", version="0.1.0", lifespan=lifespan, dependencies=[Depends(require_user)],
+    title="AI Agent Service", version="0.1.0", lifespan=lifespan, dependencies=[Depends(require_user), Depends(note_own_address)],
     docs_url="/docs" if DOCS else None, redoc_url="/redoc" if DOCS else None, openapi_url="/openapi.json" if DOCS else None,
 )
 app.include_router(auth_router)

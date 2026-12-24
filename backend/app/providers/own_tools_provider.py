@@ -1,0 +1,285 @@
+"""The owner's own coding tools, such as Claude Code and Codex, used as the model behind an agent.
+
+An agent set to one of these works exactly like any other: the same chat box, the same tools, the same approvals,
+locks, review and workflows. The only difference is who does the thinking. In place of a paid request to a provider,
+the tool the owner is already signed in to is run without its own screen, on their plan with it, and is handed this
+app's tool server holding the very tools the agent was given. Its own built-in tools are switched off, so everything it
+does goes through this app the way any agent's work does.
+
+How that fits the run loop, which asks a model for one step at a time: the tool is started once for a turn and kept
+running. Each time it calls one of the tools, the call is handed back to the loop as that step, and the tool is left
+waiting. The loop runs the call, with every check it makes for any model, and asks for the next step. That gives the
+waiting tool its answer and it carries on, until it has no more calls and its last words are the reply.
+
+Nothing here knows one tool from another: how each is run without its screen is a few lines beside how it is run in a
+terminal."""
+import asyncio
+import json
+import logging
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from app.runtime.types import ModelInfo, ModelReply, ToolCall
+
+LOG = logging.getLogger("uvicorn.error")
+
+NAME = "own-tools"
+
+
+def tools_of():
+    """Where the owner's tools are described. Fetched when first needed: it is built on things that are built on the
+    list of providers, which this is part of."""
+    from app.runtime import outside
+
+    return outside
+
+
+def terminals_of():
+    from app.runtime import terminals
+
+    return terminals
+
+PREFIX = "your-plan:"  # how these models are named, so one is never taken for a provider's own
+IDLE_SECONDS = 3600  # a turn nobody came back to is ended after this long
+GATHER_SECONDS = 0.15  # a tool that makes several calls at once makes them within this
+
+
+def model_of(tool):
+    return f"{PREFIX}{tool['id']}"
+
+
+class Turn:
+    """One run of a tool for one message, kept going across the steps the loop asks for."""
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.token = secrets.token_urlsafe(32)
+        self.folder = tempfile.mkdtemp(prefix="code-window-turn-")
+        self.events = asyncio.Queue()  # ("call", id, name, arguments), ("done", text) or ("failed", why)
+        self.waiting = {}  # call id -> the future its answer is put in
+        self.tools = []
+        self.process = None
+        self.touched = time.monotonic()
+        self.ended = False
+
+    # ---- this app's tool server, as the tool reaches it ----
+
+    async def answer(self, message):
+        method, number = message.get("method"), message.get("id")
+
+        def reply(result=None, error=None):
+            return {"jsonrpc": "2.0", "id": number, **({"error": error} if error else {"result": result})}
+
+        if number is None:
+            return None
+
+        if method == "initialize":
+            wanted = (message.get("params") or {}).get("protocolVersion") or "2025-06-18"
+
+            return reply({"protocolVersion": wanted, "capabilities": {"tools": {}}, "serverInfo": {"name": tools_of().SERVER_NAME, "version": "1"}})
+
+        if method == "ping":
+            return reply({})
+
+        if method == "tools/list":
+            return reply({"tools": [{"name": tool.name, "description": tool.description, "inputSchema": tool.parameters} for tool in self.tools]})
+
+        if method == "tools/call":
+            params = message.get("params") or {}
+            call_id, done = f"call_{uuid.uuid4().hex[:24]}", self.loop.create_future()
+            self.waiting[call_id] = done
+            self.events.put_nowait(("call", call_id, str(params.get("name") or ""), params.get("arguments") if isinstance(params.get("arguments"), dict) else {}))
+            text = await done
+
+            return reply({"content": [{"type": "text", "text": str(text)}], "isError": str(text).startswith("Error:")})
+
+        return reply(error={"code": -32601, "message": "Not something this server does."})
+
+    def end(self):
+        if self.ended:
+            return
+
+        self.ended = True
+        tools_of().by_token.pop(self.token, None)
+
+        for done in self.waiting.values():
+            if not done.done():
+                done.set_result("Error: the job was stopped.")
+
+        try:
+            if self.process is not None and self.process.poll() is None:
+                self.process.kill()
+        except OSError:
+            pass
+
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def as_one_prompt(messages, system, in_prompt):
+    """The conversation so far as the one piece of text the tool is given. The latest message is what it is asked to
+    do, and what came before is there for it to read."""
+    said = []
+
+    for message in messages:
+        text = message.get("content")
+
+        if isinstance(text, list):  # a message in parts: its words are kept and its pictures are not, since the tool is given text
+            text = "\n".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
+
+        if message.get("role") in ("user", "assistant") and isinstance(text, str) and text.strip():
+            said.append((message["role"], text.strip()))
+
+    if not said:
+        return ""
+
+    earlier = "\n\n".join(f"{'The user' if role == 'user' else 'You'} said:\n{text}" for role, text in said[:-1])
+    parts = [f"<instructions>\n{system}\n</instructions>" if in_prompt and system else "", f"<earlier_in_this_conversation>\n{earlier}\n</earlier_in_this_conversation>" if earlier else "", said[-1][1]]
+
+    return "\n\n".join(part for part in parts if part)
+
+
+def last_words(tool, folder, printed):
+    """What the tool said at the end, read the way that tool gives it."""
+    how = tool["headless"]["answer"]
+
+    if how == "file":
+        try:
+            return (Path(folder) / "answer.txt").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+
+    for line in reversed(printed.strip().splitlines()):  # one piece of JSON, with its words under the name given after "json:"
+        try:
+            found = json.loads(line)
+        except ValueError:
+            continue
+
+        if isinstance(found, dict) and isinstance(found.get(how.split(":", 1)[1]), str):
+            return found[how.split(":", 1)[1]].strip()
+
+    return ""
+
+
+class OwnToolsProvider:
+    """The same few calls every provider answers to, answered by a tool the owner has on this computer."""
+
+    turns = {}  # token -> Turn, for every turn under way in this server
+    context = None
+
+    def __init__(self, model_id=None):
+        self.model = model_id
+
+    async def list_models(self):
+        """One model for each tool that is on this computer and can be run without its screen."""
+        return [ModelInfo(id=model_of(tool), provider=NAME, kind="chat") for tool in await asyncio.to_thread(tools_of().tools_for_everyone) if tool["found"] and tool.get("headless")]
+
+    def tool(self):
+        found = next((tool for tool in tools_of().tools_for_everyone() if model_of(tool) == self.model), None)
+
+        if found is None or not found["found"] or not found.get("headless"):
+            raise RuntimeError(f"{(self.model or '').removeprefix(PREFIX) or 'That tool'} was not found on this computer. Open Set up tools in the Code window's terminal to install it, or to say where it is.")
+
+        return found
+
+    def turn_for(self, messages):
+        """The turn these messages belong to: the one that made a call whose answer is now among them."""
+        answered = {message.get("tool_call_id") for message in messages if message.get("role") == "tool"}
+
+        for turn in list(self.turns.values()):
+            if time.monotonic() - turn.touched > IDLE_SECONDS:
+                self.turns.pop(turn.token, None)
+                turn.end()
+            elif answered & set(turn.waiting):
+                return turn
+
+        return None
+
+    def begin(self, messages, tools, system):
+        tool = self.tool()
+        turn = Turn(asyncio.get_running_loop())
+        turn.tools = list(tools)
+        how = tool["headless"]
+        folder = Path(turn.folder)
+        made = {"mcp_url": f"{tools_of().own_base()}/outside/{turn.token}/mcp", "answer_file": str(folder / "answer.txt"), "system_file": str(folder / "system.txt"), "mcp_file": str(folder / "mcp.json")}
+
+        (folder / "system.txt").write_text(system or "", encoding="utf-8")
+        (folder / "mcp.json").write_text(json.dumps({"mcpServers": {tools_of().SERVER_NAME: {"type": "http", "url": made["mcp_url"]}}}), encoding="utf-8")
+
+        words = [tool["found"], *[tools_of().filled(word, made) for word in how["words"]]]
+        environment = {**terminals_of().held_back(terminals_of().clean_environment(), tool.get("own_keys") or tools_of().PAID_KEYS), **(how.get("settings") or {})}
+        prompt = as_one_prompt(messages, system, how.get("system_in_prompt"))
+
+        tools_of().by_token[turn.token] = turn
+        self.turns[turn.token] = turn
+
+        def run():
+            try:
+                turn.process = subprocess.Popen(words, cwd=turn.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                printed, complaints = turn.process.communicate(prompt.encode("utf-8"))
+                text = last_words(tool, turn.folder, printed.decode("utf-8", "replace"))
+
+                if turn.process.returncode != 0 and not text:
+                    why = (complaints.decode("utf-8", "replace").strip() or printed.decode("utf-8", "replace").strip())[-600:]
+                    event = ("failed", f"{tool['title']} stopped without an answer. It said: {why or 'nothing'}")
+                else:
+                    event = ("done", text or f"{tool['title']} finished without saying anything.")
+            except OSError as error:
+                event = ("failed", f"{tool['title']} could not be started: {error}")
+
+            turn.loop.call_soon_threadsafe(turn.events.put_nowait, event)
+
+        threading.Thread(target=run, daemon=True, name=f"own-tool-{turn.token[:8]}").start()
+
+        return turn
+
+    def finish(self, turn):
+        self.turns.pop(turn.token, None)
+        turn.end()
+
+    async def complete(self, messages, tools, system=None):
+        turn = self.turn_for(messages)
+
+        if turn is None:
+            turn = self.begin(messages, tools, system)
+        else:  # the loop has run the calls handed to it: each answer goes back to the tool, which has been waiting for it
+            for message in messages:
+                done = turn.waiting.get(message.get("tool_call_id")) if message.get("role") == "tool" else None
+
+                if done is not None and not done.done():
+                    done.set_result(message.get("content") if isinstance(message.get("content"), str) else json.dumps(message.get("content")))
+
+            for call_id in [call_id for call_id, done in turn.waiting.items() if done.done()]:
+                turn.waiting.pop(call_id)
+
+        turn.touched = time.monotonic()
+
+        try:
+            event = await turn.events.get()
+        except asyncio.CancelledError:  # the user stopped the job, or the loop gave up waiting
+            self.finish(turn)
+            raise
+
+        if event[0] == "failed":
+            self.finish(turn)
+            raise RuntimeError(event[1])
+
+        if event[0] == "done":
+            self.finish(turn)
+
+            return ModelReply(message=event[1])
+
+        calls = [event]
+        await asyncio.sleep(GATHER_SECONDS)  # calls it made together are handed over together
+
+        while not turn.events.empty() and turn.events._queue[0][0] == "call":
+            calls.append(turn.events.get_nowait())
+
+        turn.touched = time.monotonic()
+
+        return ModelReply(tool_calls=[ToolCall(id=call_id, name=name, arguments=arguments) for _, call_id, name, arguments in calls])

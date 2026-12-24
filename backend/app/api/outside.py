@@ -97,6 +97,7 @@ async def install_outside(project_id: uuid.UUID, body: StartRequest, session: Se
 
 def sitting_for(request, token):
     sitting = outside.by_token.get(token)
+    outside.BASE["address"] = own_address(request)
 
     if sitting is None or (request.client and request.client.host not in LOCAL):
         raise HTTPException(status_code=404, detail="Not found")
@@ -122,6 +123,9 @@ async def before(token: str, request: Request):
     sitting = sitting_for(request, token)
     step = await sent(request)
 
+    if not isinstance(sitting, outside.Sitting):
+        raise HTTPException(status_code=404, detail="Not found")
+
     return outside.before(sitting, step if isinstance(step, dict) else {})
 
 
@@ -131,15 +135,18 @@ async def tool_server(token: str, request: Request):
     sitting = sitting_for(request, token)
     message = await sent(request)
 
+    # A tool in a terminal and a tool behind an agent are both answered here, each by what it was given
+    answer = sitting.answer if hasattr(sitting, "answer") else (lambda item: outside.answer(sitting, item))
+
     if isinstance(message, list):
-        answers = [found for item in message if isinstance(item, dict) and (found := await outside.answer(sitting, item)) is not None]
+        answers = [found for item in message if isinstance(item, dict) and (found := await answer(item)) is not None]
 
         return JSONResponse(answers) if answers else Response(status_code=202)
 
     if not isinstance(message, dict):
         raise HTTPException(status_code=400, detail="That is not a message")
 
-    found = await outside.answer(sitting, message)
+    found = await answer(message)
 
     return JSONResponse(found) if found is not None else Response(status_code=202)
 
