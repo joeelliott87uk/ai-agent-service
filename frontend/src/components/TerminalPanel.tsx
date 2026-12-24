@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState , type ReactNode } from 'react';
 import { Columns2, History, Plus, X } from 'lucide-react';
-import { closeTerminal, decideApproval, installOutside, getOutside, getTerminals, startOutside, startTerminal, type Approval, type OutsideTool, type PhaseEdit, type Sitting, type TerminalInfo } from '../api';
+import { closeTerminal, decideApproval, installOutside, signInOutside, getOutside, getTerminals, startOutside, startTerminal, type Approval, type OutsideTool, type PhaseEdit, type Sitting, type TerminalInfo } from '../api';
 import ApprovalCard from './ApprovalCard';
 import ToolSetup from './ToolSetup';
 import LoadGuard from './LoadGuard';
@@ -128,6 +128,19 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
         }
     }
 
+    async function signIn(tool: string) {
+        setError('');
+
+        try {
+            const made = await signInOutside(projectId, tool);
+
+            setTerminals(prev => [...(prev ?? []), made.terminal]);
+            setActive(made.terminal.id);
+        } catch (problem) {
+            setError(reason(problem, 'Could not start the sign-in'));
+        }
+    }
+
     // A tool that is on this computer is run. One that is not opens the window that installs it or says where it is
     function pick(tool: string) {
         if (tools.find(item => item.id === tool)?.installed) run(tool);
@@ -247,7 +260,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             </div>
 
             {error && <div className="agentError editNote" role="alert">{error}</div>}
-            {settingUp && <ToolSetup onInstall={install} onRun={run} onClose={() => { setSettingUp(false); getOutside(projectId).then(found => setTools(found.tools)).catch(() => {}); }} />}
+            {settingUp && <ToolSetup onInstall={install} onSignIn={signIn} onRun={run} onClose={() => { setSettingUp(false); getOutside(projectId).then(found => setTools(found.tools)).catch(() => {}); }} />}
             {asking && (
                 <div className="outsideAsk">
                     <ApprovalCard agentName={asking.sitting.title} approval={asking.approval} waiting={waitingCards} onAnswer={answer} />

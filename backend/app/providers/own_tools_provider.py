@@ -227,6 +227,8 @@ class OwnToolsProvider:
                 if turn.process.returncode != 0 and not text:
                     why = (complaints.decode("utf-8", "replace").strip() or printed.decode("utf-8", "replace").strip())[-600:]
                     event = ("failed", f"{tool['title']} stopped without an answer. It said: {why or 'nothing'}")
+                elif turn.process.returncode != 0:  # it gave up and said why, which is nearly always that it is not signed in
+                    event = ("done", f"{text}\n\n{tool['title']} stopped with that. If it is asking you to sign in: in the Code window's terminal bar open Run a tool, choose Set up tools, and press Sign in beside {tool['title']}.")
                 else:
                     event = ("done", text or f"{tool['title']} finished without saying anything.")
             except OSError as error:

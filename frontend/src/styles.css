@@ -6420,7 +6420,7 @@ body.resizing{
 
 .toolSetupRow{
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.5rem 0.75rem;
     padding: 0.75rem;
@@ -6470,4 +6470,14 @@ body.resizing{
 
 .toolLibrary .toolAdd{
     margin-bottom: 1.25rem;
+}
+
+.toolSetupButtons{
+    display: flex;
+    gap: 0.5rem;
+}
+
+.toolSetupRow > .secondaryButton,
+.toolSetupButtons .secondaryButton{
+    width: 6.5rem;
 }

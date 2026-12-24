@@ -95,6 +95,17 @@ async def install_outside(project_id: uuid.UUID, body: StartRequest, session: Se
         raise HTTPException(status_code=422, detail=str(error))
 
 
+@router.post("/projects/{project_id}/outside/sign-in", status_code=201, dependencies=[Depends(from_this_app)])
+async def sign_in_outside(project_id: uuid.UUID, body: StartRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs a tool's own sign-in in a terminal in the project."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return {"terminal": outside.sign_in(session, project, body.tool, owner_of(user), body.cols, body.rows).shown()}
+    except outside.Refused as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
 def sitting_for(request, token):
     sitting = outside.by_token.get(token)
     outside.BASE["address"] = own_address(request)

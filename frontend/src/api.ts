@@ -423,7 +423,8 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
 // with this app before it changes a file, so a locked file is refused before it is touched
 // where is where it was found, said is where the owner said it is, install is the command that installs it when there
 // is one, and own marks a tool the owner added themselves
-export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean };
+// can_sign_in says its own sign-in can be started from here, and as_agent that it can be the model behind an agent
+export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean; can_sign_in?: boolean; as_agent?: boolean };
 export type ToolChoices = { tools: OutsideTool[]; paths: Record<string, string>; added: { title: string; line: string }[] };
 
 export async function getToolChoices(): Promise<ToolChoices> {
@@ -439,6 +440,17 @@ export async function saveToolChoices(paths: Record<string, string>, added: { ti
     body: JSON.stringify({ paths, added }),
   });
   if (!response.ok) throw await readError(response, 'Could not save that');
+  return response.json();
+}
+
+// Runs a tool's own sign-in in a terminal in the project
+export async function signInOutside(projectId: string, tool: string): Promise<{ terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/outside/sign-in`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start the sign-in');
   return response.json();
 }
 
