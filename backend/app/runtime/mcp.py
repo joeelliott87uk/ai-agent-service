@@ -27,6 +27,7 @@ START_SECONDS = 45
 CALL_SECONDS = 180
 NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
 MOST_SERVERS = 16
+MOST_OFFERED = 80  # the most tools from connected servers given to an agent at once. Models refuse a request with too many, and an agent has its own as well
 MOST_TOOLS = 80  # from one server. A server with hundreds of tools would crowd out everything else the agent is told
 SCHEMA_CHARS = 2500
 DESCRIPTION_CHARS = 1200
@@ -333,11 +334,19 @@ def careful(name, arguments):
 def offered(row, server):
     """A server's tools as the agent is given them. Every one takes its arguments as a single piece of JSON text, with
     the server's own description of them in words: that shape is accepted by every model, where a server's own shapes are not."""
-    made, label = [], row.name
+    made, label, used = [], row.name, set()
 
     for tool in server.listed()[:MOST_TOOLS]:
-        theirs = str(tool.get("name") or "")
-        name = re.sub(r"[^a-zA-Z0-9_]", "_", f"{label}_{theirs}")[:64]
+        if not isinstance(tool, dict) or not tool.get("name"):
+            continue  # not a tool as the protocol describes one
+
+        theirs = str(tool["name"])
+        name = re.sub(r"[^a-zA-Z0-9_]", "_", f"{label}_{theirs}")
+
+        if len(name) > 64 or name in used:  # a model takes names up to this long, and no two the same: a long one is cut and told apart by a few letters made from the whole of it
+            name = f"{name[:57]}_{hashlib.sha256(f'{label}/{theirs}'.encode()).hexdigest()[:6]}"
+
+        used.add(name)
         kind = kind_of(tool)
         shape = json.dumps(tool.get("inputSchema") or {}, separators=(",", ":"))[:SCHEMA_CHARS]
 
@@ -398,8 +407,13 @@ def tools(session, owner_id):
             made += offered(row, running(row, secrets))
         except Refused as error:
             LOG.warning("The %s tool server is not available: %s", row.name, error)
+        except Exception:  # whatever a server sends back, it is left out and the chat goes on without it
+            LOG.exception("The %s tool server could not be used", row.name)
 
-    return made
+    if len(made) > MOST_OFFERED:  # a model takes only so many tools in one request, and the agent's own come first
+        LOG.warning("%d tools are connected, and only the first %d are offered. Turn a server off in the MCP library to choose which.", len(made), MOST_OFFERED)
+
+    return made[:MOST_OFFERED]
 
 
 def checked(session, owner_id, row):

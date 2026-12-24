@@ -172,6 +172,13 @@ NOT_PASSED_ON = {"DATABASE_URL"}  # where this service keeps its own data. A pro
 PROJECT_FILE = ".env"  # a project's own settings, which its terminals are given the way an editor gives them
 
 
+def held_back(environment, names):
+    """An environment without the settings named, whatever case they are written in: Windows does not tell cases apart."""
+    gone = {name.upper() for name in names}
+
+    return {name: value for name, value in environment.items() if name.upper() not in gone}
+
+
 def clean_environment(*places):
     """What a shell is started with: everything the server has, keys for the model providers included, since this is
     the owner's own computer and their own terminal. The one thing held back is the address of this service's database.
@@ -436,10 +443,11 @@ def restore(project):
             continue
 
 
-def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None, before=b"", settings=None):
+def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None, before=b"", settings=None, without=()):
     """Starts a shell in the project's folder. shell is one of the names from shells(), or None for the first of them.
     With run, it runs that one command instead, in the folder `inside` the project, under the name given, and is kept
-    after the command ends. settings are set for what it runs, over what it would be started with anyway."""
+    after the command ends. settings are set for what it runs, over what it would be started with anyway, and the
+    settings named in without are held back from it, wherever they came from."""
     folder = (Path(project.path) / inside).resolve()
 
     if not Path(project.path).is_dir():
@@ -471,7 +479,7 @@ def start(project, shell=None, cols=80, rows=24, run=None, inside="", name=None,
         number = max((terminal.number for terminal in mine), default=0) + 1
 
         try:
-            terminal = Terminal(project.id, number, name, command, str(folder), cols, rows, kept=run is not None, environment={**clean_environment(project.path, folder), **(settings or {})}, before=before)
+            terminal = Terminal(project.id, number, name, command, str(folder), cols, rows, kept=run is not None, environment=held_back({**clean_environment(project.path, folder), **(settings or {})}, without), before=before)
         except OSError as error:
             raise Refused(f"{name} could not be started: {error}")
 

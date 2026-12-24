@@ -180,3 +180,17 @@ export function joinTerminal(
     leave,
   };
 }
+
+// The web addresses in a line a terminal printed, each with where it starts and ends, so they can be clicked. What
+// usually follows an address in a sentence, such as a full stop or a closing bracket, is not part of it
+export function linksIn(line: string): { start: number; end: number; url: string }[] {
+    const found: { start: number; end: number; url: string }[] = [];
+
+    for (const match of line.matchAll(/https?:\/\/[^\s"'<>`]+/g)) {
+        const url = match[0].replace(/[.,;:!?)\]}]+$/, '');
+
+        if (url.length > 'https://'.length) found.push({ start: match.index, end: match.index + url.length, url });
+    }
+
+    return found;
+}

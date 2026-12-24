@@ -46,10 +46,20 @@ PATH_KEYS = ("file_path", "path", "notebook_path")  # how a tool names the file 
 # where {mcp_url} is this app's tool server for the sitting, {mcp_file} a file that names it the way Claude Code reads,
 # and {hooks_file} a settings file that has the tool ask before each change. Only what a line uses is made.
 # install is the one command that puts it on this computer, run for the owner in a terminal when they ask.
+# own_keys are the settings a tool reads a paid key from. They are held back from it: this app keeps its own keys for
+# the models in those settings, and a tool that found one would bill the owner for each request in place of using the
+# plan they are signed in to it with.
 KNOWN = [
-    {"id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True, "install": "npm install -g @anthropic-ai/claude-code"},
-    {"id": "codex", "title": "Codex", "program": "codex", "words": ["-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"'], "asks_first": False, "install": "npm install -g @openai/codex"},
+    {
+        "id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True,
+        "install": "npm install -g @anthropic-ai/claude-code", "own_keys": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"),
+    },
+    {
+        "id": "codex", "title": "Codex", "program": "codex", "words": ["-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"'], "asks_first": False,
+        "install": "npm install -g @openai/codex", "own_keys": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "CODEX_API_KEY"),
+    },
 ]
+PAID_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY")  # held back from a tool the owner added, for the same reason
 SETTING = "coding_tools"  # where the owner's own choices are kept: where a tool is, when it was not found, and tools they added
 MOST_ADDED = 12
 
@@ -332,7 +342,7 @@ def start(session, project, tool_id, base, cols=80, rows=24, owner_id=None):
 
     try:
         line = command_for(tool, f"{base}/outside/{token}/mcp", f"{base}/outside/{token}/before", folder)
-        terminal = terminals.start(project, cols=cols, rows=rows, run=line, name=tool["title"])
+        terminal = terminals.start(project, cols=cols, rows=rows, run=line, name=tool["title"], without=tool.get("own_keys") or PAID_KEYS)
     except (terminals.Refused, OSError, KeyError, ValueError) as error:
         row.status = "finished"
         row.deleted_at = now()

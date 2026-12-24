@@ -214,3 +214,13 @@ describe('the commands a shell says it ran', () => {
   });
 });
 
+describe('web addresses in what a terminal printed', () => {
+  it('finds each one and where it is, without what follows it in a sentence', async () => {
+    const { linksIn } = await import('./terminal');
+
+    expect(linksIn('  ➜  Local:   http://localhost:5175/')).toEqual([{ start: 14, end: 36, url: 'http://localhost:5175/' }]);
+    expect(linksIn('Uvicorn running on http://127.0.0.1:53411 (Press CTRL+C to quit)').map(link => link.url)).toEqual(['http://127.0.0.1:53411']);
+    expect(linksIn('See https://example.com/docs). And "https://a.dev/x?y=1", ok').map(link => link.url)).toEqual(['https://example.com/docs', 'https://a.dev/x?y=1']);
+    expect(linksIn('nothing here, not even http:// alone')).toEqual([]);
+  });
+});

@@ -507,3 +507,59 @@ def test_a_set_up_that_failed_is_not_followed_by_a_proof(client, folder, session
     servers.prove_once_set_up(made, set_up, pause=0.1).join(timeout=30)
 
     assert (made.id, "own:0") not in servers.proved and servers.proved == {}
+
+
+# ---- found after phase 5 was tried on Windows ----
+
+def test_an_address_named_localhost_is_tried_at_both_places_it_can_mean():
+    assert servers.ways_to("http://localhost:5175/") == ["http://127.0.0.1:5175/", "http://[::1]:5175/"]
+    assert servers.ways_to("http://127.0.0.1:8000/docs") == ["http://127.0.0.1:8000/docs"]
+
+
+def test_a_server_that_listens_only_at_the_newer_localhost_is_still_found_answering():
+    import http.server, socket, threading
+
+    class Newer(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    try:
+        served = Newer(("::1", 0), Page)  # the way Vite listens on Windows: at ::1 and not at 127.0.0.1
+    except OSError:
+        pytest.skip("this computer has no ::1")
+
+    threading.Thread(target=served.serve_forever, daemon=True).start()
+
+    try:
+        assert servers.answering(f"http://localhost:{served.server_address[1]}/")["answers"] is True
+    finally:
+        served.shutdown()
+
+
+def test_a_python_servers_own_listed_packages_must_all_be_there(tmp_path):
+    import sys
+
+    (tmp_path / "requirements.txt").write_text("fastapi>=0.1\nuvicorn[standard]\n# a comment\n-r other.txt\nnot-a-real-package-xyz==1.0  # needed\npytest\n", encoding="utf-8")
+
+    assert servers.listed_packages(tmp_path / "requirements.txt") == ("fastapi", "uvicorn", "not-a-real-package-xyz", "pytest")
+    assert servers.missing_packages(sys.executable, ("pytest", "not-a-real-package-xyz", "pydantic_settings_not_here")) == ("not-a-real-package-xyz", "pydantic_settings_not_here")
+    assert servers.missing_packages(sys.executable, ()) == ()
+
+
+def test_a_fastapi_project_missing_one_of_its_listed_packages_is_amber_and_says_which(tmp_path):
+    folder = tmp_path / "backend"
+    folder.mkdir()
+    (folder / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    (folder / "requirements.txt").write_text("fastapi\nuvicorn\nnot-a-real-package-xyz\n", encoding="utf-8")
+
+    found = servers.python_server(folder, tmp_path)
+    packages = found["needs"][1]
+
+    assert packages["met"] is False and packages["name"] == "Its packages are installed (missing: not-a-real-package-xyz)"
+    assert packages["fix"].endswith("-m pip install -r requirements.txt")
