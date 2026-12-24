@@ -50,8 +50,17 @@ IDLE_SECONDS = 3600  # a turn nobody came back to is ended after this long
 GATHER_SECONDS = 0.15  # a tool that makes several calls at once makes them within this
 
 
-def model_of(tool):
-    return f"{PREFIX}{tool['id']}"
+def model_of(tool, name=""):
+    """How a tool is named as a model: by itself for whichever model the tool picks, or with one of its maker's models
+    after it, as in your-plan:claude/opus."""
+    return f"{PREFIX}{tool['id']}{'/' + name if name else ''}"
+
+
+def parts_of(model_id):
+    """The tool a model id names, and which of its maker's models, if it names one."""
+    tool, _, name = (model_id or "").removeprefix(PREFIX).partition("/")
+
+    return tool, name
 
 
 class Turn:
@@ -177,13 +186,16 @@ class OwnToolsProvider:
 
     async def list_models(self):
         """One model for each tool that is on this computer and can be run without its screen."""
-        return [ModelInfo(id=model_of(tool), provider=NAME, kind="chat") for tool in await asyncio.to_thread(tools_of().tools_for_everyone) if tool["found"] and tool.get("headless")]
+        usable = [tool for tool in await asyncio.to_thread(tools_of().tools_for_everyone) if tool["found"] and tool.get("headless")]
+
+        # Each tool once for whichever model it picks itself, then once for each model the owner listed for it
+        return [ModelInfo(id=model_of(tool, name), provider=NAME, kind="chat") for tool in usable for name in ["", *(tool.get("models") or [] if tool["headless"].get("model_words") else [])]]
 
     def tool(self):
-        found = next((tool for tool in tools_of().tools_for_everyone() if model_of(tool) == self.model), None)
+        found = next((tool for tool in tools_of().tools_for_everyone() if tool["id"] == parts_of(self.model)[0]), None)
 
         if found is None or not found["found"] or not found.get("headless"):
-            raise RuntimeError(f"{(self.model or '').removeprefix(PREFIX) or 'That tool'} was not found on this computer. Open Set up tools in the Code window's terminal to install it, or to say where it is.")
+            raise RuntimeError(f"{parts_of(self.model)[0] or 'That tool'} was not found on this computer. Open Set up tools in the Code window's terminal to install it, or to say where it is.")
 
         return found
 
@@ -211,7 +223,9 @@ class OwnToolsProvider:
         (folder / "system.txt").write_text(system or "", encoding="utf-8")
         (folder / "mcp.json").write_text(json.dumps({"mcpServers": {tools_of().SERVER_NAME: {"type": "http", "url": made["mcp_url"]}}}), encoding="utf-8")
 
-        words = [tool["found"], *[tools_of().filled(word, made) for word in how["words"]]]
+        wanted = parts_of(self.model)[1]
+        choice = [word.replace("{model}", wanted) for word in how.get("model_words") or []] if wanted else []
+        words = [tool["found"], *choice, *[tools_of().filled(word, made) for word in how["words"]]]
         environment = {**terminals_of().held_back(terminals_of().clean_environment(), tool.get("own_keys") or tools_of().PAID_KEYS), **(how.get("settings") or {})}
         prompt = as_one_prompt(messages, system, how.get("system_in_prompt"))
 

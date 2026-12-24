@@ -73,7 +73,7 @@ def test_what_is_wrong_with_the_text_in_the_editor_is_reported_with_where_and_wh
 
     shown = client.put(f"/projects/{project.id}/intel/file", json={"path": "src/app.zz", "text": "fine\n  this is wrong\nmaybe wrong too\n"})
 
-    assert shown.json() == {"language": "zz", "installed": True}
+    assert shown.json() == {"language": "zz", "installed": True, "missing": []}
 
     found = wait_for(lambda: client.get(f"/projects/{project.id}/intel").json()["problems"])
 
@@ -101,8 +101,8 @@ def test_the_report_follows_the_text_as_it_is_typed_and_goes_when_the_file_is_cl
 def test_a_language_whose_server_is_not_here_says_so_and_can_be_installed_and_other_files_are_left_alone(project):
     client = TestClient(app)
 
-    assert client.put(f"/projects/{project.id}/intel/file", json={"path": "a.mm", "text": "x"}).json() == {"language": "none", "installed": False}
-    assert client.put(f"/projects/{project.id}/intel/file", json={"path": "notes.txt", "text": "x"}).json() == {"language": None, "installed": False}
+    assert client.put(f"/projects/{project.id}/intel/file", json={"path": "a.mm", "text": "x"}).json() == {"language": "none", "installed": False, "missing": ["none"]}
+    assert client.put(f"/projects/{project.id}/intel/file", json={"path": "notes.txt", "text": "x"}).json() == {"language": None, "installed": False, "missing": []}
     assert client.put(f"/projects/{project.id}/intel/file", json={"path": "../outside.zz", "text": "x"}).status_code == 422
 
     listed = {language["id"]: language for language in client.get(f"/projects/{project.id}/intel").json()["languages"]}
@@ -195,3 +195,107 @@ def test_what_a_language_needs_found_is_looked_for_in_the_project_first_then_bes
     assert intel.located(language, tmp_path / "empty", tools / "bin" / "server") == {"typescript": str(tools / "typescript" / "lib" / "tsserver.js")}
     assert intel.located(language, tmp_path / "empty", tmp_path / "nowhere" / "server") == {}
     assert intel.without_unfilled({"tsserver": {"path": "{typescript}"}, "kept": {"a": 1}}) == {"kept": {"a": 1}}
+
+
+# ---- finding your way around, completion, rename and formatting, with the real servers ----
+
+def at(text, find, into=0):
+    """Where a word is in a text, as the protocol counts it."""
+    before = text[: text.index(find) + into]
+
+    return {"line": before.count("\n"), "character": len(before) - before.rfind("\n") - 1}
+
+
+@pytest.mark.skipif(not shutil.which("pyright-langserver", path=REAL), reason="the Python language server is not on this computer")
+def test_the_real_python_server_answers_what_the_editor_asks(tmp_path, monkeypatch):
+    monkeypatch.setattr(intel, "found", lambda language: shutil.which(language["program"], path=REAL) if language["id"] == "python" else None)
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    (folder / "config.py").write_text("PORT = 8000\n\n\ndef start(port: int) -> str:\n    \"\"\"Starts it.\"\"\"\n    return str(port)\n", encoding="utf-8")
+    main = "from config import PORT, start\n\nprint(start(PORT))\npri\nstart(\n"
+    (folder / "main.py").write_text(main, encoding="utf-8")
+    project = type("Project", (), {"id": "real-python-2", "path": str(folder)})()
+
+    try:
+        intel.show(project, "main.py", main)
+        intel.show(project, "config.py", (folder / "config.py").read_text())
+        wait_for(lambda: intel.problems(project), 40)
+
+        hover = intel.ask(project, "main.py", "textDocument/hover", {"position": at(main, "start(PORT)", 2)})
+        where = intel.ask(project, "main.py", "textDocument/definition", {"position": at(main, "start(PORT)", 2)})
+        uses = intel.ask(project, "main.py", "textDocument/references", {"position": at(main, "PORT))", 1), "context": {"includeDeclaration": True}})
+        offered = intel.ask(project, "main.py", "textDocument/completion", {"position": at(main, "pri\n", 3)})
+        takes = intel.ask(project, "main.py", "textDocument/signatureHelp", {"position": at(main, "start(\n", 6)})
+        outline = intel.ask(project, "config.py", "textDocument/documentSymbol", {})
+        renamed = intel.ask(project, "main.py", "textDocument/rename", {"position": at(main, "PORT))", 1), "newName": "LISTEN_PORT"})
+
+        assert "start" in json_of(hover) and "Starts it." in json_of(hover)
+        assert where[0]["path"] == "config.py" and where[0]["range"]["start"]["line"] == 3
+        assert sorted({item["path"] for item in uses}) == ["config.py", "main.py"]
+        assert "print" in [item["label"] for item in (offered["items"] if isinstance(offered, dict) else offered)]
+        assert "port: int" in takes["signatures"][0]["label"]
+        assert [item["name"] for item in outline] == ["PORT", "start"]
+        assert sorted(item["path"] for item in renamed["files"]) == ["config.py", "main.py"]
+
+        assert intel.apply(project, renamed["files"]) == [item["path"] for item in renamed["files"]]
+    finally:
+        intel.stop_all()
+
+    assert (folder / "config.py").read_text().startswith("LISTEN_PORT = 8000\n")
+    assert (folder / "main.py").read_text() == main.replace("PORT", "LISTEN_PORT")
+
+
+def json_of(value):
+    import json
+
+    return json.dumps(value)
+
+
+@pytest.mark.skipif(not shutil.which("ruff"), reason="Ruff is not on this computer")
+def test_the_real_formatter_formats_python_and_offers_a_fix_for_what_it_finds(tmp_path, monkeypatch):
+    monkeypatch.setattr(intel, "found", lambda language: shutil.which("ruff") if language["id"] == "ruff" else None)
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    messy = "import os\nx   =  [1,2,\n  3]\n"
+    project = type("Project", (), {"id": "real-ruff", "path": str(folder)})()
+
+    try:
+        assert intel.show(project, "a.py", messy) == {"language": "python", "installed": True, "missing": ["python"]}
+        found = wait_for(lambda: intel.problems(project), 30)
+        edits = intel.ask(project, "a.py", "textDocument/formatting", {"options": {"tabSize": 4, "insertSpaces": True}})
+        fixes = intel.ask(project, "a.py", "textDocument/codeAction", {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 9}}, "context": {"diagnostics": []}})
+    finally:
+        intel.stop_all()
+
+    assert found and all(item["source"].lower() == "ruff" for item in found)
+    assert intel.changed(messy, edits) == "import os\n\nx = [1, 2, 3]\n"
+    assert any("import" in str(fix.get("title")).lower() or "fix" in str(fix.get("title")).lower() for fix in fixes)
+
+
+def test_changes_to_files_are_all_made_or_none_and_never_to_a_locked_file_or_outside_the_project(project, tmp_path):
+    from app.runtime import locks
+
+    root = __import__("pathlib").Path(project.path)
+    (root / "a.zz").write_text("one two\r\nthree\r\n", encoding="utf-8", newline="")
+    (root / "b.zz").write_text("two\n", encoding="utf-8")
+    edit = lambda line, start, end, new: {"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}, "newText": new}
+
+    assert intel.changed("one two\nthree\n", [edit(0, 0, 3, "1"), edit(0, 4, 7, "2"), edit(1, 5, 5, "!")]) == "1 2\nthree!\n"
+
+    locks.put(project.path, ["b.zz"])
+
+    with pytest.raises(intel.Refused, match="locked by the owner"):
+        intel.apply(project, [{"path": "a.zz", "edits": [edit(0, 4, 7, "2")]}, {"path": "b.zz", "edits": [edit(0, 0, 3, "2")]}])
+
+    assert (root / "a.zz").read_bytes() == b"one two\r\nthree\r\n"  # nothing was done, not even to the file that could have been
+
+    locks.put(project.path, [])
+    intel.apply(project, [{"path": "a.zz", "edits": [edit(0, 4, 7, "2")]}, {"path": "b.zz", "edits": [edit(0, 0, 3, "2")]}])
+
+    assert (root / "a.zz").read_bytes() == b"one 2\r\nthree\r\n" and (root / "b.zz").read_text() == "2\n"  # and its own line endings are kept
+
+    with pytest.raises(intel.Refused, match="not in the project"):
+        intel.apply(project, [{"path": "../x.zz", "edits": []}])
+
+    with pytest.raises(intel.Refused, match="not something that can be asked"):
+        intel.ask(project, "a.zz", "workspace/executeCommand", {})

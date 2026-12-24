@@ -15,6 +15,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
+from app.providers import registry
 from app.runtime import outside, terminals
 
 router = APIRouter()
@@ -69,12 +70,14 @@ class Choices(BaseModel):
 
     paths: dict[str, str] = Field(default_factory=dict)  # where a tool is, for one that was not found by itself
     added: list[Added] = Field(default_factory=list, max_length=outside.MOST_ADDED)
+    models: dict[str, list[str]] | None = None  # for each tool, the models of its maker's to choose between. Left out, they stay as they are
 
 
 @router.put("/settings/coding-tools", dependencies=[Depends(from_this_app)])
 async def choose_tools(body: Choices, session: Session = Depends(get_session), user=Depends(current_user)):
     """Saves where the owner's tools are and the tools they added, and answers with every tool as it now stands."""
-    outside.choose(session, owner_of(user), body.paths, [item.model_dump() for item in body.added])
+    outside.choose(session, owner_of(user), body.paths, [item.model_dump() for item in body.added], body.models)
+    registry.forget_models("own-tools")  # the list of models an agent can be given is read again, with these in it
 
     return {"tools": outside.shown_tools(session, owner_of(user)), **outside.chosen(session, owner_of(user))}
 

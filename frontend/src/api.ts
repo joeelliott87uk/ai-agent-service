@@ -424,8 +424,8 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
 // where is where it was found, said is where the owner said it is, install is the command that installs it when there
 // is one, and own marks a tool the owner added themselves
 // can_sign_in says its own sign-in can be started from here, and as_agent that it can be the model behind an agent
-export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean; can_sign_in?: boolean; as_agent?: boolean };
-export type ToolChoices = { tools: OutsideTool[]; paths: Record<string, string>; added: { title: string; line: string }[] };
+export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean; can_sign_in?: boolean; as_agent?: boolean; models?: string[]; takes_models?: boolean };  // models are the ones of its maker's the owner chose to pick between
+export type ToolChoices = { tools: OutsideTool[]; paths: Record<string, string>; added: { title: string; line: string }[]; models?: Record<string, string[]> };
 
 export async function getToolChoices(): Promise<ToolChoices> {
   const response = await fetch('/api/settings/coding-tools');
@@ -433,11 +433,11 @@ export async function getToolChoices(): Promise<ToolChoices> {
   return response.json();
 }
 
-export async function saveToolChoices(paths: Record<string, string>, added: { title: string; line: string }[]): Promise<ToolChoices> {
+export async function saveToolChoices(paths: Record<string, string>, added: { title: string; line: string }[], models?: Record<string, string[]>): Promise<ToolChoices> {
   const response = await fetch('/api/settings/coding-tools', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths, added }),
+    body: JSON.stringify({ paths, added, models }),
   });
   if (!response.ok) throw await readError(response, 'Could not save that');
   return response.json();
@@ -1201,7 +1201,7 @@ export async function getIntel(projectId: string): Promise<{ languages: IntelLan
 
 // Tells the language servers what a file holds in the editor now, saved or not. Says which language it is, when one
 // claims it, and whether that language's server is here
-export async function showInIntel(projectId: string, path: string, text: string): Promise<{ language: string | null; installed: boolean }> {
+export async function showInIntel(projectId: string, path: string, text: string): Promise<{ language: string | null; installed: boolean; missing?: string[] }> {
   const response = await fetch(`/api/projects/${projectId}/intel/file`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -1219,4 +1219,32 @@ export async function installLanguage(projectId: string, language: string): Prom
   });
   if (!response.ok) throw await readError(response, 'Could not start the install');
   return response.json();
+}
+
+// Asks the language servers something about a place in a file: what a name is, where it is defined, what could come
+// next. The answer is the servers' own, with each file in it also named by its path in the project
+export async function askIntel<T = unknown>(projectId: string, path: string, method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T | null> {
+  try {
+    const response = await fetch(`/api/projects/${projectId}/intel/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, method, params }),
+      signal,
+    });
+    if (!response.ok) return null;
+    return (await response.json()).result;
+  } catch {
+    return null;  // the editor moved on and dropped the question, or the server could not be reached: no answer either way
+  }
+}
+
+// Makes changes a server worked out, such as a rename, to files on disk
+export async function applyIntel(projectId: string, files: { path: string; edits: unknown[] }[]): Promise<string[]> {
+  const response = await fetch(`/api/projects/${projectId}/intel/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not make that change');
+  return (await response.json()).changed;
 }

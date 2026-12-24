@@ -59,6 +59,7 @@ KNOWN = [
         "headless": {
             "words": ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
             "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000"},
+            "model_words": ["--model", "{model}"],  # how it is told which of its maker's models to use
         },
     },
     {
@@ -68,7 +69,7 @@ KNOWN = [
         # no place for instructions of its own, so they go at the top of what it is asked. Its last words go to a file.
         "headless": {
             "words": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never", "-o", "{answer_file}", "-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"', "-c", "mcp_servers." + SERVER_NAME + ".tool_timeout_sec=86400", "-"],
-            "answer": "file", "system_in_prompt": True,
+            "answer": "file", "system_in_prompt": True, "model_words": ["-m", "{model}"],
         },
     },
 ]
@@ -133,18 +134,19 @@ def where(program, said=None):
 
 
 def chosen(session, owner_id):
-    """The owner's own choices: {"paths": {tool id: where it is}, "added": [{"title", "line"}]}."""
+    """The owner's own choices: {"paths": {tool id: where it is}, "added": [{"title", "line"}], "models": {tool id:
+    [the models of its maker's the owner wants to choose between, by the names the tool itself takes]}}."""
     if session is None:
-        return {"paths": {}, "added": []}
+        return {"paths": {}, "added": [], "models": {}}
 
     owned = Setting.owner_id.is_(None) if owner_id is None else Setting.owner_id == owner_id
     saved = session.scalar(select(Setting).where(owned, Setting.name == SETTING))
     value = saved.value if saved and isinstance(saved.value, dict) else {}
 
-    return {"paths": dict(value.get("paths") or {}), "added": list(value.get("added") or [])}
+    return {"paths": dict(value.get("paths") or {}), "added": list(value.get("added") or []), "models": {key: list(names) for key, names in (value.get("models") or {}).items()}}
 
 
-def choose(session, owner_id, paths, added):
+def choose(session, owner_id, paths, added, models=None):
     """Saves the owner's choices, tidied. A path left empty is forgotten, so the tool is looked for again."""
     tidy_paths = {str(key)[:80]: str(value).strip().strip('"')[:1000] for key, value in (paths or {}).items() if str(value).strip()}
     tidy_added = [{"title": str(item.get("title") or "").strip()[:200], "line": str(item.get("line") or "").strip()[:2000]} for item in (added or []) if isinstance(item, dict)]
@@ -156,7 +158,9 @@ def choose(session, owner_id, paths, added):
         saved = Setting(owner_id=owner_id, name=SETTING, value={})
         session.add(saved)
 
-    saved.value = {"paths": tidy_paths, "added": tidy_added}
+    kept = chosen(session, owner_id)["models"] if models is None else models
+    tidy_models = {str(key)[:80]: list(dict.fromkeys(str(name).strip()[:100] for name in names if str(name).strip()))[:12] for key, names in kept.items()}
+    saved.value = {"paths": tidy_paths, "added": tidy_added, "models": {key: names for key, names in tidy_models.items() if names}}
     saved.updated_at = now()
     session.commit()
 
@@ -171,7 +175,7 @@ def tools(session=None, owner_id=None):
 
     for tool in KNOWN + extra() + added:
         said = mine["paths"].get(tool["id"])
-        listed.append({**tool, "found": where(tool.get("program") or first_word(tool["line"]), said if tool.get("program") else None), "said": said or ""})
+        listed.append({**tool, "found": where(tool.get("program") or first_word(tool["line"]), said if tool.get("program") else None), "said": said or "", "models": mine["models"].get(tool["id"], [])})
 
     return listed
 
@@ -200,6 +204,7 @@ def shown_tools(session=None, owner_id=None):
             "id": tool["id"], "title": tool["title"], "installed": bool(tool["found"]), "asks_first": tool["asks_first"],
             "where": tool["found"] or "", "said": tool["said"], "install": tool.get("install") or "", "own": bool(tool.get("own")),
             "can_sign_in": bool(tool["found"] and tool.get("sign_in")), "as_agent": bool(tool["found"] and tool.get("headless")),
+            "models": tool["models"], "takes_models": bool((tool.get("headless") or {}).get("model_words")),
         }
         for tool in tools(session, owner_id)
     ]

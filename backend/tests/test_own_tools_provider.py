@@ -186,3 +186,36 @@ def test_a_tool_on_the_owners_plan_costs_nothing_here_and_is_not_a_guess():
     budget.add({"input": 100_000, "output": 50_000})
 
     assert pricing.ON_A_PLAN == own_tools_provider.PREFIX and budget.spent == 0 and budget.estimated is False
+
+
+def test_each_model_the_owner_listed_for_a_tool_is_offered_and_the_tool_is_run_with_the_one_chosen(monkeypatch, tmp_path):
+    found = [{**outside.KNOWN[0], "found": "/usr/bin/claude", "models": ["opus", "sonnet"]}, {**outside.KNOWN[1], "found": "/usr/bin/codex", "models": []}]
+    monkeypatch.setattr(outside, "tools_for_everyone", lambda: found)
+
+    models = [model.id for model in asyncio.run(OwnToolsProvider().list_models())]
+
+    assert models == ["your-plan:claude", "your-plan:claude/opus", "your-plan:claude/sonnet", "your-plan:codex"]
+    assert own_tools_provider.parts_of("your-plan:claude/opus") == ("claude", "opus") and own_tools_provider.parts_of("your-plan:codex") == ("codex", "")
+    assert OwnToolsProvider("your-plan:claude/opus").tool()["id"] == "claude"
+    assert outside.KNOWN[0]["headless"]["model_words"] == ["--model", "{model}"] and outside.KNOWN[1]["headless"]["model_words"] == ["-m", "{model}"]
+
+
+def test_the_model_chosen_is_passed_to_the_tool(served, stand_in, monkeypatch, tmp_path):
+    seen = {}
+    real = own_tools_provider.subprocess.Popen
+
+    def watched(words, **kwargs):
+        seen["words"] = list(words)
+
+        return real(words, **kwargs)
+
+    monkeypatch.setattr(own_tools_provider.subprocess, "Popen", watched)
+    provider = stand_in()
+    tool = outside.tools_for_everyone()[0]
+    monkeypatch.setattr(outside, "tools_for_everyone", lambda: [{**tool, "headless": {**tool["headless"], "model_words": ["--model", "{model}"]}}])
+    provider.model = "your-plan:helper/big-one"
+
+    with pytest.raises(Exception):  # the stand-in does not take the extra words, and stops: what it was started with is what matters here
+        run(served, provider, notes()[2], lambda tool, arguments: asyncio.sleep(0, True))
+
+    assert seen["words"][1:3] == ["--model", "big-one"]

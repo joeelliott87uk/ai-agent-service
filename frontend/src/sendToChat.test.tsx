@@ -96,9 +96,24 @@ describe('setting up the coding tools', () => {
 
     await user.type(await screen.findByRole('textbox', { name: 'Where Claude Code is' }), 'C:\\tools\\claude.exe{Enter}');
 
-    expect(api.saveToolChoices).toHaveBeenCalledWith({ claude: 'C:\\tools\\claude.exe' }, []);
+    expect(api.saveToolChoices).toHaveBeenCalledWith({ claude: 'C:\\tools\\claude.exe' }, [], undefined);
     expect(await screen.findByText('Found at C:\\tools\\claude.exe')).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Where Claude Code is' })).not.toBeInTheDocument();
+  });
+
+  it('lists the models to choose between for a tool that is here', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getToolChoices).mockResolvedValue({ tools: [{ ...codex, takes_models: true, models: ['one'] }], paths: {}, added: [], models: { codex: ['one'] } });
+    render(<ToolSetup onInstall={vi.fn()} onSignIn={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />);
+
+    const box = await screen.findByRole('textbox', { name: 'Models to choose between for Codex' });
+
+    expect(box).toHaveValue('one');
+
+    await user.clear(box);
+    await user.type(box, 'big, small ,{Enter}');
+
+    expect(api.saveToolChoices).toHaveBeenCalledWith({}, [], { codex: ['big', 'small'] });
   });
 
   it('adds a tool of your own', async () => {
@@ -110,6 +125,6 @@ describe('setting up the coding tools', () => {
     await user.type(screen.getByLabelText('Command that starts it'), 'mytool --mcp {{mcp_url}');
     await user.click(screen.getByRole('button', { name: 'Add' }));
 
-    expect(api.saveToolChoices).toHaveBeenCalledWith({}, [{ title: 'My tool', line: 'mytool --mcp {mcp_url}' }]);
+    expect(api.saveToolChoices).toHaveBeenCalledWith({}, [{ title: 'My tool', line: 'mytool --mcp {mcp_url}' }], undefined);
   });
 });

@@ -71,6 +71,7 @@ export type AgentsWork = {
     onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // lines the owner wants an agent pointed at
     problems?: Problem[];  // what the language servers say is wrong in the project
     onText?: (path: string, text: string) => void;  // told what a file holds each time it is shown or changed
+    onUses?: (places: { path: string; line: number; column: number }[]) => void;  // shown every use of a name
 };
 
 const NO_WORK: AgentsWork = { touched: {}, tick: '' };
@@ -601,7 +602,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
                             projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings} marks={marks}
-                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote} problems={(agents.problems ?? []).filter(problem => problem.path === shown.path)} onText={agents.onText}
+                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote} problems={(agents.problems ?? []).filter(problem => problem.path === shown.path)} onText={agents.onText} onUses={agents.onUses} onGo={place => { open(place.path).then(() => setGo({ path: place.path, line: place.line, turn: Date.now() })); }}
                             onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
