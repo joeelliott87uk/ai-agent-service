@@ -11,6 +11,7 @@ from app.auth.deps import require_user
 from app.auth.sessions import off
 from app.auth.users import prepare_accounts
 from app.api.approvals import router as approvals_router
+from app.api.changes import router as changes_router
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
 from app.api.costs import router as costs_router
@@ -122,6 +123,7 @@ app.include_router(notes_router)
 app.include_router(jobs_router)
 app.include_router(permissions_router)
 app.include_router(projects_router)
+app.include_router(changes_router)
 app.include_router(runs_router)
 app.include_router(panel_router)
 app.include_router(secrets_router)

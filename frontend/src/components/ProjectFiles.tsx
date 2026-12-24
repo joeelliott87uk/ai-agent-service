@@ -589,6 +589,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         tree, editor, status, extras,
         unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
         fontSize: settings.font_size,
+        theme: settings.theme,
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it
         // The file in front of the owner and where they are in it, for an agent to be told
         looking: shown && !view ? { path: shown.path, line: place?.line ?? 1, selected: place?.selected ?? null, unsaved: shown.current !== shown.saved } : null,

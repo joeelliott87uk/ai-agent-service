@@ -876,3 +876,64 @@ export async function newProject(name: string, stack: string, where: string, git
   if (!response.ok) throw await readError(response, 'Could not make the project');
   return response.json();
 }
+
+// One file a job touched, and how it stands now against how it was before the job
+export type JobFile = {
+  path: string;
+  state: 'added' | 'changed' | 'deleted' | 'put back';
+  added: number | null;  // lines. null for a file that is not text
+  removed: number | null;
+  text: boolean;
+  accepted: boolean;
+  changed_since: boolean;  // changed again after the job stopped, by the owner or a later job
+  locked_by: string | null;
+};
+
+// A job an agent did in a project, with the files it changed. waiting is how many the owner has neither accepted nor put back
+export type ProjectJob = {
+  id: string;
+  agent_id: string;
+  agent: string;
+  goal: string;
+  status: string;
+  working: boolean;
+  started_at: string;
+  files: JobFile[];
+  waiting: number;
+};
+
+export type ChangedFile = { path: string; before: string | null; after: string | null; cannot_show: 'too large' | 'not text' | null };
+
+export async function getProjectJobs(id: string): Promise<ProjectJob[]> {
+  const response = await fetch(`/api/projects/${id}/jobs`);
+  if (!response.ok) throw await readError(response, 'Could not load what the agents changed');
+  return response.json();
+}
+
+export async function getChangedFile(id: string, jobId: string, path: string): Promise<ChangedFile> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/file?path=${encodeURIComponent(path)}`);
+  if (!response.ok) throw await readError(response, 'Could not show that change');
+  return response.json();
+}
+
+async function reviewJob(id: string, jobId: string, what: 'accept' | 'reject' | 'undo', paths?: string[]): Promise<ProjectJob> {
+  const response = await fetch(`/api/projects/${id}/jobs/${jobId}/${what}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: paths ? JSON.stringify({ paths }) : undefined,
+  });
+  if (!response.ok) throw await readError(response, 'That could not be done');
+
+  const data = await response.json();
+
+  return what === 'accept' ? data : data.job;
+}
+
+// Accepting only notes that the owner has seen the files as they are. Nothing on disk changes
+export const acceptJobFiles = (id: string, jobId: string, paths: string[]) => reviewJob(id, jobId, 'accept', paths);
+
+// Puts the files back as they were before the job. The present is saved first, so it can be undone
+export const rejectJobFiles = (id: string, jobId: string, paths: string[]) => reviewJob(id, jobId, 'reject', paths);
+
+// Puts every file the job touched back as it was before the job
+export const undoProjectJob = (id: string, jobId: string) => reviewJob(id, jobId, 'undo');

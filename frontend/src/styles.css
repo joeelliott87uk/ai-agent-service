@@ -5277,3 +5277,242 @@ body.resizing{
 .ide.dark .ideSide .agentError{
     color: #f48771;
 }
+
+
+/* What agents changed, job by job, in the panel down the left */
+
+.changesView{
+    gap: 0.75rem;
+}
+
+.jobCard{
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--ide-line);
+}
+
+.jobHead{
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    min-height: 2.25rem;
+}
+
+.jobHead .accessText{
+    margin-right: 0.375rem;
+}
+
+.jobFiles{
+    display: flex;
+    flex-direction: column;
+    margin-top: 0.25rem;
+    list-style: none;
+}
+
+/* Every row has the same four columns, so the counts and the buttons line up down the list */
+
+.jobFile{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.5rem 1.5rem 1.5rem;
+    align-items: center;
+    column-gap: 0.125rem;
+    min-height: 1.75rem;
+    border-radius: 0.375rem;
+}
+
+.jobFile:hover{
+    background: var(--ide-hover);
+}
+
+.jobFile.active{
+    background: var(--ide-on);
+}
+
+.jobFileOpen{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    height: 1.75rem;
+    padding: 0 0.25rem;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.jobLetter{
+    flex-shrink: 0;
+    width: 1rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: center;
+    color: #9a6700;
+}
+
+.jobLetter.added,
+.jobCount .plus,
+.jobFile .treeButton[aria-pressed="true"]{
+    color: #1a7f37;
+}
+
+.jobLetter.deleted,
+.jobCount .minus{
+    color: #c62828;
+}
+
+.jobLetter.putback,
+.jobFile.settled .jobFileName{
+    color: var(--ide-dim);
+}
+
+.jobFileName,
+.jobFileFolder{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.jobFileName{
+    flex-shrink: 0;
+    max-width: 100%;
+}
+
+.jobFileFolder{
+    flex: 1;
+    min-width: 0;
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.jobCount{
+    padding-right: 0.25rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.changesView .treeButton:disabled{
+    opacity: 0.35;
+    cursor: default;
+}
+
+.changesView .jobFile .treeButton[aria-pressed="true"]{
+    background: none;
+    opacity: 1;
+}
+
+.jobNothing{
+    padding: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+/* How many files wait to be reviewed, on the icon that opens the list */
+
+.ideRail .ideButton{
+    position: relative;
+}
+
+.ideCount{
+    position: absolute;
+    top: -0.125rem;
+    right: -0.25rem;
+    min-width: 1rem;
+    height: 1rem;
+    padding: 0 0.25rem;
+    border-radius: 0.5rem;
+    background: var(--ide-text);
+    color: var(--ide-bg);
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1rem;
+    text-align: center;
+}
+
+/* One changed file, as it was beside as it is */
+
+.diffView{
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.diffBar{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border-bottom: 1px solid var(--ide-line);
+    font-size: 0.8rem;
+}
+
+.diffBar .editPath{
+    flex: 0 1 auto;
+    color: inherit;
+}
+
+.diffBar .primaryButton,
+.diffBar .secondaryButton{
+    flex-shrink: 0;
+    min-width: 5.5rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+}
+
+.diffNote{
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    color: var(--ide-dim);
+}
+
+.diffSides{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--ide-line);
+    background: var(--ide-panel);
+    font-size: 0.7rem;
+    color: var(--ide-dim);
+}
+
+.diffSides span{
+    padding: 0.25rem 0.75rem;
+}
+
+.ide.dark .diffBar .secondaryButton{
+    border-color: #4a4a4a;
+    background: #2d2d2d;
+    color: #e0e0e0;
+}
+
+.ide.dark .diffBar .primaryButton{
+    background: #e0e0e0;
+    color: #111111;
+}
+
+.ide.dark .jobLetter{
+    color: #d29922;
+}
+
+.ide.dark .jobLetter.added,
+.ide.dark .jobCount .plus,
+.ide.dark .changesView .jobFile .treeButton[aria-pressed="true"]{
+    color: #3fb950;
+}
+
+.ide.dark .jobLetter.deleted,
+.ide.dark .jobCount .minus{
+    color: #f85149;
+}
+
+.ide.dark .jobLetter.putback{
+    color: var(--ide-dim);
+}

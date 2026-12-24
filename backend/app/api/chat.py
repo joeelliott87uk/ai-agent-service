@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
-from app.api.run_service import adopt_workflow, finish_run, give_up, image_count, start_run, team_board, team_notes, workflow_run
+from app.api.run_service import adopt_workflow, close_job, finish_run, give_up, image_count, start_run, team_board, team_notes, workflow_run
 from app.auth.deps import current_user
 from app.auth.owners import agent_for, workflow_for
 from app.media.headshots import load_portrait, save_chat_image
@@ -429,6 +429,7 @@ async def chat(request: ChatRequest, session):
         raise
     finally:
         runs.finish(agent.id, run); approvals.forget(allowed_for)
+        await asyncio.to_thread(close_job, snapshots)
 
     run.report(agent.name, result)
     budget.report(agent.name)

@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
+import { nameOf, useChanges } from '../changes';
+import ChangesView from './ChangesView';
 import type { Command } from './CommandPalette';
+import LoadGuard from './LoadGuard';
 import LiveView from './LiveView';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import ServerControl from './ServerControl';
@@ -13,9 +16,13 @@ import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
 import TerminalPanel from './TerminalPanel';
 
+// The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
+const DiffView = lazy(() => import('./DiffView'));
+
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
+    { id: 'changes', name: 'Changes', icon: GitCompare },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -150,6 +157,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Start the servers, or start them again', run: () => { run.startAll(); } },
         { name: 'Stop the servers', run: () => { run.stopAll(); } },
         { name: 'Show the live view', run: () => showLive() },
+        { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
         ...PAGES.filter(page => page.to !== '/code').map(page => ({ name: `Go to ${page.name}`, run: () => leave(page.to) })),
@@ -159,7 +167,28 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const [live, setLive] = useState(false);  // whether the live view has a tab
     const run = useServers(project.id, started => (started ? showTerminal(started.id) : setTerminal({ id: '' })));
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
-    const files = useProjectFiles(project, onChange, more, live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} />, close: () => setLive(false) }] : []);
+    const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
+    const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
+    const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
+    const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
+    const files = useProjectFiles(project, onChange, more, [
+        ...(live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} />, close: () => setLive(false) }] : []),
+        ...(diff ? [{
+            id: 'diff', name: `${nameOf(diff.path)} (changes)`, close: () => setDiff(null),
+            body: (
+                <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
+                    <Suspense fallback={<div className="editEmpty">Loading the change…</div>}>
+                        <DiffView
+                            key={`${diff.jobId} ${diff.path}`} projectId={project.id} jobId={diff.jobId} path={diff.path} file={diffFile} theme={look.current.theme} fontSize={look.current.fontSize}
+                            moved={changes.moved} busy={changes.busy} onAccept={() => changes.accept(diff.jobId, [diff.path])} onReject={() => changes.reject(diff.jobId, [diff.path])}
+                        />
+                    </Suspense>
+                </LoadGuard>
+            ),
+        }] : []),
+    ]);
+
+    look.current = { theme: files.theme, fontSize: files.fontSize };
 
     function showTerminal(id: string) {
         setTerminal({ id });
@@ -169,6 +198,11 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showLive() {
         setLive(true);
         files.view('live');
+    }
+
+    function showDiff(jobId: string, path: string) {
+        setDiff({ jobId, path });
+        files.view('diff');
     }
 
     // The page of a server that has just come up is shown without being asked for
@@ -246,6 +280,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     {SIDES.map(found => (
                         <button key={found.id} type="button" className="ideButton" aria-label={found.name} aria-pressed={shape.side === found.id} title={found.name} onClick={() => show(found.id)}>
                             <found.icon size={18} />
+                            {found.id === 'changes' && changes.waiting > 0 && <span className="ideCount" aria-label={`${changes.waiting} to review`}>{changes.waiting > 99 ? '99+' : changes.waiting}</span>}
                         </button>
                     ))}
                     <span className="ideRailSpace" />
@@ -257,6 +292,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
+                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}

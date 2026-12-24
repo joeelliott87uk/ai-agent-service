@@ -1,0 +1,81 @@
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.projects import project_for, refused
+from app.auth.deps import current_user
+from app.persistence.database import get_session
+from app.runtime import changes
+
+router = APIRouter()
+
+
+class PathsRequest(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=500)  # inside the project, with forward slashes
+
+
+def job_for(session, project, run_id):
+    try:
+        return changes.find(session, project, run_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+
+@router.get("/projects/{project_id}/jobs")
+def list_jobs(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The jobs agents have done in the project, newest first, each with the files it changed and how many still wait for the owner."""
+    return changes.listing(session, project_for(session, project_id, user))
+
+
+@router.get("/projects/{project_id}/jobs/{run_id}/file")
+def read_changed_file(project_id: uuid.UUID, run_id: uuid.UUID, path: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """One file a job changed, as it was before the job and as it is now."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return changes.file(project, job_for(session, project, run_id), path)
+    except changes.Refused as error:
+        raise refused(error)
+
+
+@router.post("/projects/{project_id}/jobs/{run_id}/accept")
+def accept_files(project_id: uuid.UUID, run_id: uuid.UUID, body: PathsRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+    record = job_for(session, project, run_id)
+
+    try:
+        changes.accept(session, project, record, body.paths)
+    except changes.Refused as error:
+        raise refused(error)
+
+    return changes.shown(session, project, record)
+
+
+@router.post("/projects/{project_id}/jobs/{run_id}/reject")
+def reject_files(project_id: uuid.UUID, run_id: uuid.UUID, body: PathsRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Puts the named files back as they were before the job. The present is saved first, so it can be undone."""
+    project = project_for(session, project_id, user)
+    record = job_for(session, project, run_id)
+
+    try:
+        done = changes.put_back(session, project, record, body.paths)
+    except (changes.Refused, ValueError, RuntimeError) as error:
+        raise refused(error)
+
+    return {"done": done, "job": changes.shown(session, project, record)}
+
+
+@router.post("/projects/{project_id}/jobs/{run_id}/undo")
+def undo_job(project_id: uuid.UUID, run_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Puts every file the job touched back as it was before the job started."""
+    project = project_for(session, project_id, user)
+    record = job_for(session, project, run_id)
+
+    try:
+        done = changes.put_back(session, project, record)
+    except (changes.Refused, ValueError, RuntimeError) as error:
+        raise refused(error)
+
+    return {"done": done, "job": changes.shown(session, project, record)}

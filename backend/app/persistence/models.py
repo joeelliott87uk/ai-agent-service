@@ -121,6 +121,7 @@ class RunRecord(Base):
     team_notes: Mapped[list | None] = mapped_column(JSON)  # the project notes the lead, the builders and the checker share
     images: Mapped[dict | None] = mapped_column(JSON)  # how many images the job may make and how many it has made
     folder: Mapped[str | None] = mapped_column(Text)  # the trusted folder the run works in. Empty when it works in the agent's own workspace
+    reviewed: Mapped[dict | None] = mapped_column(JSON)  # the files of this job the owner has accepted, each with what it held when they did, so a file changed again is waiting again
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
     messages: Mapped[list["RunMessage"]] = relationship(cascade="all, delete-orphan", order_by="RunMessage.seq")
