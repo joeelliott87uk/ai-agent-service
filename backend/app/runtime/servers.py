@@ -14,6 +14,9 @@ import shutil
 import socket
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from app.runtime import terminals
@@ -22,6 +25,7 @@ from app.runtime.projects import NOT_SEARCHED
 MOST_FOLDERS = 40  # folders under the project that are looked in
 MOST_OWN = 20
 CHECK_SECONDS = 15  # the longest a check that has to run something may take
+ANSWER_SECONDS = 2  # how long an address on this computer is given to answer
 CHECKS_KEPT_SECONDS = 5  # a check that ran something is not run again sooner than this
 ADDRESS = re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s\x1b\"'<>)]*")
 DRAWING = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")  # what a terminal is told about colour and position, which is not text
@@ -42,6 +46,7 @@ PYTHON_KINDS = (
     {"name": "Django", "made_by": re.compile(r"(DJANGO_SETTINGS_MODULE)"), "needs": ("django",), "start": "{python} manage.py runserver {port}"},
 )
 PYTHON_HOMES = (".venv", "venv", "env")  # folders a project keeps its own Python in
+PROGRAM_ENDINGS = (".cmd", ".exe", ".ps1", ".bat") if os.name == "nt" else ("",)  # how a package's program is named where this computer can start it. On Windows one with no ending was put there for another system
 
 running = {}  # (project id, server key) -> (the id of the terminal it has, whether that is the server itself or something being set up for it)
 checked = {}  # (python, modules) -> (when, whether they could all be imported)
@@ -63,6 +68,51 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def programs_of(package, name):
+    """The programs a package gives a project to run, by the names they are run by."""
+    offered = package.get("bin") or {}
+
+    return {name.rsplit("/", 1)[-1]} if isinstance(offered, str) else set(offered) if isinstance(offered, dict) else set()
+
+
+def node_packages_usable(folder, uses, line):
+    """Whether a Node project's packages are there to be used, not only whether the folder for them is. Each package it
+    names has to be in it, and when its script starts with a program one of those packages gives, that program has to be
+    one this computer can start. Packages installed on another system, as inside a container, fail that: they are all
+    there, and nothing in them runs here."""
+    home = folder / "node_modules"
+
+    try:
+        if not home.is_dir():
+            return False
+
+        offered = set()
+
+        for name in uses:
+            offered |= programs_of(json.loads((home / name / "package.json").read_text(encoding="utf-8")), name)
+
+        program = (line.split() or [""])[0]
+
+        return program not in offered or any((home / ".bin" / f"{program}{ending}").exists() for ending in PROGRAM_ENDINGS)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False  # a package that is named and cannot be read is not installed
+
+
+def node_packages(folder, uses, line, clock=time.monotonic):
+    """node_packages_usable, asked at most once in a while for each project, since the page looks every few seconds."""
+    if not uses:
+        return True
+
+    key = ("node", str(folder), line)
+    when, answer = checked.get(key, (None, None))
+
+    if when is None or clock() - when > CHECKS_KEPT_SECONDS:
+        answer = node_packages_usable(folder, uses, line)
+        checked[key] = (clock(), answer)
+
+    return answer
+
+
 def node_server(folder):
     try:
         package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
@@ -82,7 +132,7 @@ def node_server(folder):
         "command": f"{manager} run {script}",
         "needs": [
             need(f"{manager} is installed", shutil.which(manager)),
-            need("Its packages are installed", (folder / "node_modules").is_dir() or not uses, f"{manager} install"),
+            need("Its packages are installed", node_packages(folder, uses, str(scripts[script])), f"{manager} install"),
         ],
     }
 
@@ -187,6 +237,44 @@ def address_in(text):
     found = ADDRESS.search(DRAWING.sub("", text))
 
     return found.group(0).rstrip(".,").replace("0.0.0.0", "localhost") if found else None
+
+
+class NoFollowing(urllib.request.HTTPRedirectHandler):
+    """A page that sends its visitor elsewhere is not followed there: only this computer is ever asked."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+ASKER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoFollowing)  # straight to this computer, through nothing set up for the internet
+THIS_COMPUTER = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+NEVER_INSIDE = ("deny", "sameorigin")  # what a page says when it will not be shown inside another site's page
+
+
+def answering(address, seconds=ANSWER_SECONDS):
+    """How an address on this computer answers, so the live view can say why it shows nothing: whether anything answers
+    there at all, what it answered, and whether the page lets itself be shown inside another page. A browser says the
+    same few words for all three."""
+    try:
+        asked = urllib.parse.urlsplit(address)
+        here = asked.scheme in ("http", "https") and asked.hostname in THIS_COMPUTER and asked.username is None and asked.port != 0
+    except ValueError:
+        here = False
+
+    if not here:  # the name is read the way the request will read it, so a name that only starts like this computer's does not pass
+        raise Refused("Only an address on this computer can be looked at.")
+
+    try:
+        with ASKER.open(urllib.request.Request(address.replace("//localhost", "//127.0.0.1", 1), method="GET"), timeout=seconds) as reply:
+            status, said = reply.status, reply.headers
+    except urllib.error.HTTPError as error:  # it answered, with something other than a page
+        status, said = error.code, error.headers
+    except (OSError, ValueError):
+        return {"answers": False, "status": None, "shows_inside": False}
+
+    inside = (said.get("X-Frame-Options") or "").strip().lower() not in NEVER_INSIDE and "frame-ancestors" not in (said.get("Content-Security-Policy") or "").lower()
+
+    return {"answers": True, "status": status, "shows_inside": inside}
 
 
 def terminal_of(project, key):

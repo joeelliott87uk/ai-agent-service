@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, RotateCw, Smartphone } from 'lucide-react';
+import type { AddressAnswer } from '../api';
 
 // Screens to look at a page on, from the narrowest phone to the widest desk. Any other size is typed in beside them
 const SCREENS: { name: string; width: number; height: number }[] = [
@@ -15,11 +16,13 @@ const SCREENS: { name: string; width: number; height: number }[] = [
     { name: 'Ultra-wide', width: 3440, height: 1440 },
     { name: 'Double-wide', width: 5120, height: 1440 },
 ];
+const WAIT_MS = 2000;  // how long before an address that did not answer is asked again, since its server may still be starting
 const LEAST = 120;
 const MOST = 8000;
 
 type LiveViewProps = {
     addresses: { name: string; address: string }[];  // the servers that are running, and where
+    ask?: (address: string) => Promise<AddressAnswer>;  // how an address answers, so that an empty page comes with its reason
 };
 
 function whole(text: string) {
@@ -30,7 +33,7 @@ function whole(text: string) {
 
 // A running page, shown in the window at any screen size. A screen bigger than the panel is drawn smaller to fit, with
 // every pixel of it there, so a layout for an ultra-wide desk can be checked from a laptop
-export default function LiveView({ addresses }: LiveViewProps) {
+export default function LiveView({ addresses, ask }: LiveViewProps) {
     const [typed, setTyped] = useState(addresses[0]?.address ?? '');
     const [shown, setShown] = useState(addresses[0]?.address ?? '');
     const [size, setSize] = useState<{ width: number; height: number } | null>(null);  // null fills the panel
@@ -38,6 +41,7 @@ export default function LiveView({ addresses }: LiveViewProps) {
     const [room, setRoom] = useState({ width: 0, height: 0 });
     const [sides, setSides] = useState({ width: '', height: '' });  // the two sides as they are being typed
     const space = useRef<HTMLDivElement>(null);
+    const [answer, setAnswer] = useState<AddressAnswer | null | undefined>(null);  // undefined while it is being asked, null when it cannot be known and the page is simply shown
     const first = addresses[0]?.address ?? '';
 
     // The first server to come up is shown without being asked for, when nothing is being shown yet
@@ -56,6 +60,38 @@ export default function LiveView({ addresses }: LiveViewProps) {
         watch.observe(space.current);
         return () => watch.disconnect();
     }, []);
+
+    // Before a page is drawn its address is asked how it answers. A browser shows the same sad page for a server that is
+    // not up, one that has stopped and one that will not be shown inside another page, and here each is told apart.
+    // An address that does not answer is asked again until it does, so a server that is starting shows by itself
+    useEffect(() => {
+        if (!shown || !ask) {
+            setAnswer(null);
+            return;
+        }
+
+        let wanted = true;
+        let again: ReturnType<typeof setTimeout> | undefined;
+
+        function look() {
+            ask!(shown)
+                .then(found => {
+                    if (!wanted) return;
+
+                    setAnswer(found);
+                    if (!found.answers) again = setTimeout(look, WAIT_MS);
+                })
+                .catch(() => { if (wanted) setAnswer(null); });  // not an address of this computer, so nothing is known about it
+        }
+
+        setAnswer(undefined);
+        look();
+
+        return () => {
+            wanted = false;
+            clearTimeout(again);
+        };
+    }, [shown, turn]);
 
     function go() {
         setTyped(whole(typed));
@@ -100,8 +136,24 @@ export default function LiveView({ addresses }: LiveViewProps) {
                 <button type="button" className="treeButton" aria-label="Open in the browser" title="Open in the browser" disabled={!shown} onClick={() => window.open(shown, '_blank', 'noopener')}><ExternalLink size={14} /></button>
             </div>
 
+            {shown && answer?.answers && answer.shows_inside && (answer.status ?? 200) >= 400 && (
+                <div className="liveNote" role="status">The server answered {answer.status} here, so there may be no page at this address. Try another path in the address above.</div>
+            )}
             <div className={`liveSpace ${size ? 'sized' : ''}`} ref={space}>
-                {shown ? (
+                {shown && answer === undefined ? (
+                    <div className="editEmpty">Looking at {shown}…</div>
+                ) : shown && answer && !answer.answers ? (
+                    <div className="editEmpty liveWhy" role="status">
+                        <strong>Nothing is answering at {shown} yet.</strong>
+                        <span>If its server is still starting, the page shows here by itself. If the server has stopped, its terminal says why.</span>
+                    </div>
+                ) : shown && answer && !answer.shows_inside ? (
+                    <div className="editEmpty liveWhy" role="status">
+                        <strong>This page does not let itself be shown inside another page.</strong>
+                        <span>The server is running and answering. It can only be opened in a window of its own.</span>
+                        <button type="button" className="secondaryButton" onClick={() => window.open(shown, '_blank', 'noopener')}>Open it in the browser</button>
+                    </div>
+                ) : shown ? (
                     <div className="liveScreen" style={size ? { width: size.width * scale, height: size.height * scale } : undefined}>
                         <iframe
                             key={`${shown} ${turn}`} title="Live view" src={shown}

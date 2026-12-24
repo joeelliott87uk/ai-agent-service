@@ -76,3 +76,57 @@ describe('LiveView', () => {
     expect(frame()).toHaveAttribute('src', 'http://localhost:8080/docs');
   });
 });
+
+describe('why the live view has no page to show', () => {
+  const site = [{ name: 'Site', address: 'http://127.0.0.1:8000' }];
+
+  it('shows the page once its address answers', async () => {
+    const ask = vi.fn().mockResolvedValue({ answers: true, status: 200, shows_inside: true });
+    render(<LiveView addresses={site} ask={ask} />);
+
+    expect(await screen.findByTitle('Live view')).toHaveAttribute('src', 'http://127.0.0.1:8000');
+    expect(ask).toHaveBeenCalledWith('http://127.0.0.1:8000');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('says nothing is answering, keeps asking, and shows the page by itself when the server is up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const ask = vi.fn().mockResolvedValueOnce({ answers: false, status: null, shows_inside: false }).mockResolvedValue({ answers: true, status: 200, shows_inside: true });
+    render(<LiveView addresses={site} ask={ask} />);
+
+    expect(await screen.findByText('Nothing is answering at http://127.0.0.1:8000 yet.')).toBeInTheDocument();
+    expect(screen.queryByTitle('Live view')).not.toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(await screen.findByTitle('Live view')).toBeInTheDocument();
+    expect(ask).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('says so when the page will not be shown inside another page, and offers the browser', async () => {
+    const user = userEvent.setup();
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<LiveView addresses={site} ask={vi.fn().mockResolvedValue({ answers: true, status: 200, shows_inside: false })} />);
+
+    expect(await screen.findByText('This page does not let itself be shown inside another page.')).toBeInTheDocument();
+    expect(screen.queryByTitle('Live view')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Open it in the browser' }));
+
+    expect(opened).toHaveBeenCalledWith('http://127.0.0.1:8000', '_blank', 'noopener');
+  });
+
+  it('shows what the server sent and says so when it answered with an error, as an API does at its top', async () => {
+    render(<LiveView addresses={site} ask={vi.fn().mockResolvedValue({ answers: true, status: 404, shows_inside: true })} />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The server answered 404 here, so there may be no page at this address.');
+    expect(screen.getByTitle('Live view')).toBeInTheDocument();
+  });
+
+  it('simply shows an address it can know nothing about', async () => {
+    render(<LiveView addresses={[{ name: 'Elsewhere', address: 'https://example.com/' }]} ask={vi.fn().mockRejectedValue(new Error('Only an address on this computer can be looked at.'))} />);
+
+    expect(await screen.findByTitle('Live view')).toHaveAttribute('src', 'https://example.com/');
+  });
+});

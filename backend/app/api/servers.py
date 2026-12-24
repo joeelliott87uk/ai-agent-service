@@ -75,6 +75,14 @@ def list_servers(project_id: uuid.UUID, session: Session = Depends(get_session),
     return servers.listing(project_for(session, project_id, user))
 
 
+@router.get("/projects/{project_id}/servers/answering")
+def look_at_address(project_id: uuid.UUID, address: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """How an address on this computer answers: whether anything is there, and whether it can be shown in the live view."""
+    project_for(session, project_id, user)
+
+    return done(lambda: servers.answering(address))
+
+
 @router.post("/projects/{project_id}/servers/start")
 def start_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
     """Starts a server, or starts it again if it is running. Answers with the terminal it runs in."""

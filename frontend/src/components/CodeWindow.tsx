@@ -3,7 +3,7 @@ import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
-import { setProjectAgent, type Agent, type Project } from '../api';
+import { askAddress, setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
 import { following, nameOf, queue, useChanges } from '../changes';
 import ChangesView from './ChangesView';
@@ -172,7 +172,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
     const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
     const files = useProjectFiles(project, onChange, more, [
-        ...(live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} />, close: () => setLive(false) }] : []),
+        ...(live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} ask={address => askAddress(project.id, address)} />, close: () => setLive(false) }] : []),
         ...(diff ? [{
             id: 'diff', name: `${nameOf(diff.path)} (changes)`, close: () => setDiff(null),
             body: (

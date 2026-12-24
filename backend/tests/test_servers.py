@@ -57,6 +57,22 @@ def node(folder, scripts, uses=None, lock=None):
         (folder / lock).write_text("", encoding="utf-8")
 
 
+def installed(folder, name, programs=None, runnable=("",)):
+    """Puts a package in a project's node_modules, with the programs it gives, each under the endings it can be started by."""
+    home = folder / "node_modules" / name
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "package.json").write_text(json.dumps({"name": name, **({"bin": programs} if programs else {})}), encoding="utf-8")
+    (folder / "node_modules" / ".bin").mkdir(exist_ok=True)
+
+    for program in ([name] if isinstance(programs, str) else programs or []):
+        for ending in runnable:
+            (folder / "node_modules" / ".bin" / f"{program}{ending}").write_text("", encoding="utf-8")
+
+
+def packages_of(client, folder):
+    return client.get(f"/projects/{opened(client, folder)['id']}/servers").json()[0]["needs"][1]
+
+
 def by_key(found):
     return {server["key"]: server for server in found}
 
@@ -232,3 +248,125 @@ def test_a_page_of_another_site_cannot_start_a_server(client, folder):
 
     assert client.get(path, headers={"Origin": "https://elsewhere.example"}).status_code == 403
     assert client.put(f"{path}/own", json={"servers": []}, headers={"Origin": "https://elsewhere.example"}).status_code == 403
+
+
+# Whether a Node project's packages can be used, not only whether their folder is there.
+
+def test_node_packages_count_as_installed_when_each_is_there_and_the_script_can_start(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    node(folder, {"dev": "vite --host"}, {"react": "19", "vite": "6"})
+    installed(folder, "react")
+    installed(folder, "vite", {"vite": "bin/vite.js"})
+
+    assert packages_of(client, folder) == {"name": "Its packages are installed", "met": True, "fix": None}
+
+
+def test_an_empty_packages_folder_is_not_installed_packages(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    node(folder, {"dev": "vite"}, {"react": "19", "vite": "6"})
+    installed(folder, "react")  # one of the two it names
+
+    assert packages_of(client, folder) == {"name": "Its packages are installed", "met": False, "fix": "npm install"}
+
+
+def test_packages_installed_on_another_system_are_not_usable_here(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(servers, "PROGRAM_ENDINGS", (".cmd", ".exe", ".ps1", ".bat"))  # as on Windows
+    node(folder, {"dev": "vite"}, {"vite": "6"})
+    installed(folder, "vite", {"vite": "bin/vite.js"})  # all there, as a container leaves it: the program has no ending Windows can start
+
+    server = client.get(f"/projects/{opened(client, folder)['id']}/servers").json()[0]
+
+    assert server["needs"][1] == {"name": "Its packages are installed", "met": False, "fix": "npm install"} and server["light"] == "amber"
+
+    installed(folder, "vite", {"vite": "bin/vite.js"}, runnable=(".cmd",))  # installed again on this computer
+    servers.checked.clear()
+
+    assert packages_of(client, folder)["met"] is True
+
+
+def test_a_script_that_starts_with_a_program_of_the_computer_only_needs_its_packages_there(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    node(folder, {"start": "node server.js"}, {"express": "5", "left-pad": "1"})
+    installed(folder, "express")
+    installed(folder, "left-pad", "cli.js")  # gives a program of its own name, which the script does not use
+
+    assert packages_of(client, folder)["met"] is True
+
+
+def test_a_project_that_names_no_packages_needs_none(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    node(folder, {"start": "node server.js"})
+
+    assert packages_of(client, folder)["met"] is True
+
+
+# How an address on this computer answers, for the live view to say why it shows nothing.
+
+@pytest.fixture
+def page():
+    """A small server on this computer whose answer a test sets: (status, headers)."""
+    import http.server
+    import threading
+
+    answer = {"status": 200, "headers": {}}
+
+    class Answers(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(answer["status"])
+
+            for name, value in answer["headers"].items():
+                self.send_header(name, value)
+
+            self.end_headers()
+            self.wfile.write(b"hello")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Answers)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    yield f"http://127.0.0.1:{server.server_port}", answer
+
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_page_that_answers_can_be_shown(page):
+    address, _ = page
+
+    assert servers.answering(address) == {"answers": True, "status": 200, "shows_inside": True}
+    assert servers.answering(address.replace("127.0.0.1", "localhost") + "/docs")["answers"] is True
+
+
+def test_an_address_nothing_listens_at_does_not_answer():
+    assert servers.answering(f"http://127.0.0.1:{servers.free_port()}", seconds=1) == {"answers": False, "status": None, "shows_inside": False}
+
+
+@pytest.mark.parametrize("headers", [{"X-Frame-Options": "DENY"}, {"X-Frame-Options": "SameOrigin"}, {"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'"}])
+def test_a_page_that_forbids_being_shown_inside_another_says_so(page, headers):
+    address, answer = page
+    answer["headers"] = headers
+
+    assert servers.answering(address) == {"answers": True, "status": 200, "shows_inside": False}
+
+
+def test_an_error_is_still_an_answer_and_a_page_is_not_followed_elsewhere(page):
+    address, answer = page
+    answer["status"] = 404
+
+    assert servers.answering(address) == {"answers": True, "status": 404, "shows_inside": True}
+
+    answer["status"], answer["headers"] = 302, {"Location": "http://example.com/"}
+
+    assert servers.answering(address)["status"] == 302  # it is told where it was sent, and does not go
+
+
+def test_only_an_address_on_this_computer_is_looked_at(client, folder):
+    project = opened(client, folder)["id"]
+
+    for address in ("http://example.com/", "https://10.0.0.5:8000", "file:///etc/passwd", "http://127.0.0.1.example.com/", "http://localhost@example.com/", "http://example.com/?http://localhost", "not an address"):
+        assert client.get(f"/projects/{project}/servers/answering", params={"address": address}).status_code == 422, address
+
+    assert client.get(f"/projects/{project}/servers/answering", params={"address": f"http://127.0.0.1:{servers.free_port()}"}).json()["answers"] is False

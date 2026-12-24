@@ -846,6 +846,15 @@ export async function getServers(projectId: string): Promise<ProjectServer[]> {
   return response.json();
 }
 
+// How an address on this computer answers: whether anything is there, with what, and whether it lets itself be shown inside another page
+export type AddressAnswer = { answers: boolean; status: number | null; shows_inside: boolean };
+
+export async function askAddress(projectId: string, address: string): Promise<AddressAnswer> {
+  const response = await fetch(`/api/projects/${projectId}/servers/answering?address=${encodeURIComponent(address)}`);
+  if (!response.ok) throw await readError(response, 'Could not look at that address');
+  return response.json();
+}
+
 // Starts a server, or starts it again if it is running. Answers with the terminal it runs in
 export const startServer = (projectId: string, key: string) => sendServers<TerminalInfo>(projectId, '/start', 'POST', { key }, 'Could not start the server');
 export const stopServer = (projectId: string, key: string) => sendServers<void>(projectId, '/stop', 'POST', { key }, 'Could not stop the server');
