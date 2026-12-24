@@ -8,10 +8,18 @@ from app.persistence.database import get_session
 PUBLIC = {"/health", "/auth/status", "/auth/login", "/auth/setup", "/auth/logout"}
 
 
+def for_a_tool(path):
+    """The two routes an outside coding tool calls from this computer. A tool is a program, not a browser, and has no
+    sign-in to show: each of these is opened by the long random word made for its one sitting, and checks it itself."""
+    parts = path.strip("/").split("/")
+
+    return len(parts) == 3 and parts[0] == "outside" and parts[2] in ("mcp", "before")
+
+
 def require_user(request: Request, db: Session = Depends(get_session)):
     request.state.user = None
 
-    if not auth_required() or request.url.path in PUBLIC:
+    if not auth_required() or request.url.path in PUBLIC or for_a_tool(request.url.path):
         return None
 
     user = user_for(db, request.cookies.get(COOKIE))

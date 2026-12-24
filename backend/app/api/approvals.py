@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from app.auth.deps import current_user
 from app.auth.owners import guard
 from app.persistence.database import get_session
-from app.runtime import folders
+from app.api.projects import project_for
+from app.runtime import folders, outside
 from app.runtime import images as job_images
 from app.runtime.approvals import REASON_CHARS, approvals
 
@@ -55,7 +56,12 @@ async def decide(approval_id: str, decision: Decision, session: Session = Depend
     waiting = approvals.items.get(approval_id)
 
     if waiting is not None:
-        guard(session, waiting.agent_id, user)  # only the owner of the agent that is asking may answer
+        sitting = outside.asked_by(waiting.agent_id)  # an outside tool's question is answered by the owner of the project it runs in
+
+        if sitting is not None:
+            project_for(session, sitting.project_id, user)
+        else:
+            guard(session, waiting.agent_id, user)  # only the owner of the agent that is asking may answer
 
     if not approvals.decide(approval_id, decision.approved, decision.remember, decision.reason, [edit.model_dump() for edit in decision.edits]):
         raise HTTPException(status_code=404, detail="That approval is no longer waiting")

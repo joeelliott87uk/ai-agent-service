@@ -10,10 +10,11 @@ locked is never put back, the same as it is never changed.
 """
 
 import logging
+import uuid
 
 from sqlalchemy import select
 
-from app.persistence.models import Agent, RunMessage, RunRecord, now
+from app.persistence.models import Agent, RunMessage, RunRecord, ToolSession, now
 from app.runtime import folders, locks
 from app.runtime.runs import detail_for, outcome_for
 from app.runtime.snapshots import END_OF_JOB
@@ -30,27 +31,58 @@ class Refused(ValueError):
     pass
 
 
+OUTSIDE = uuid.uuid5(uuid.NAMESPACE_URL, "outside-coding-tools")  # stands where an agent's id would for a job an outside tool did
+
+
+def outside(record):
+    """Whether a job was done by an outside coding tool, such as Claude Code, and not by one of this app's agents."""
+    return isinstance(record, ToolSession)
+
+
 def snapshots_of(project, record):
-    return folders.snapshots_for(record.agent_id, project.path, record.id)
+    return folders.snapshots_for(OUTSIDE if outside(record) else record.agent_id, project.path, record.id)
+
+
+def doer(session, record, gone="An agent that has gone"):
+    """The name of whoever did a job."""
+    if outside(record):
+        return record.title
+
+    agent = session.get(Agent, record.agent_id)
+
+    return agent.name if agent else gone
 
 
 def of(session, project):
-    """The newest jobs agents have done in this project."""
-    return session.scalars(
+    """The newest jobs done in this project, by agents and by outside tools alike."""
+    agents = session.scalars(
         select(RunRecord)
         .where(RunRecord.folder == project.path, RunRecord.status != "discarded")
         .order_by(RunRecord.created_at.desc())
         .limit(MOST_JOBS)
     ).all()
+    tools = session.scalars(
+        select(ToolSession)
+        .where(ToolSession.project_id == project.id, ToolSession.folder == project.path, ToolSession.deleted_at.is_(None))
+        .order_by(ToolSession.created_at.desc())
+        .limit(MOST_JOBS)
+    ).all()
+
+    return sorted([*agents, *tools], key=lambda record: record.created_at, reverse=True)[:MOST_JOBS]
 
 
 def find(session, project, run_id):
     record = session.get(RunRecord, run_id)
 
-    if record is None or record.folder != project.path or record.status == "discarded":
+    if record is not None and record.folder == project.path and record.status != "discarded":
+        return record
+
+    sitting = session.get(ToolSession, run_id)
+
+    if sitting is None or sitting.project_id != project.id or sitting.folder != project.path or sitting.deleted_at is not None:
         raise LookupError("Job not found")
 
-    return record
+    return sitting
 
 
 def span(snapshots, record, present):
@@ -128,11 +160,11 @@ def waiting(listed):
 
 def shown(session, project, record, present=None):
     listed = files(snapshots_of(project, record), record, present)
-    agent = session.get(Agent, record.agent_id)
+    by_tool = outside(record)
 
     return {
-        "id": str(record.id), "agent_id": str(record.agent_id), "agent": agent.name if agent else "An agent that has gone",
-        "goal": record.goal, "status": record.status, "working": record.status == WORKING,
+        "id": str(record.id), "agent_id": None if by_tool else str(record.agent_id), "agent": doer(session, record), "outside": by_tool,
+        "goal": f"A sitting with {record.title}" if by_tool else record.goal, "status": record.status, "working": record.status == WORKING,
         "started_at": record.created_at.isoformat(), "files": listed, "waiting": waiting(listed),
     }
 
@@ -268,10 +300,8 @@ def marks(session, project, path):
         if found and found["state"] in ("added", "changed") and not found["accepted"] and found["text"]:
             first = span(own, record, present)[0]
             added, removed_after = own.changed_ranges(first["commit"], present, path)
-            agent = session.get(Agent, record.agent_id)
-
             return {
-                "job_id": str(record.id), "agent": agent.name if agent else "An agent", "working": record.status == WORKING,
+                "job_id": str(record.id), "agent": doer(session, record, "An agent"), "working": record.status == WORKING,
                 "lines": [list(run) for run in added], "removed_after": removed_after,
             }
 
@@ -324,7 +354,18 @@ RESULT_CHARS = 20_000  # how much of what a step got back is shown
 
 def steps(session, record):
     """Everything a job did, step by step, from what was saved as it ran: each tool it used, with what it was given and
-    what came back, and each thing it said. This is the whole of it, not the few words the activity line has room for."""
+    what came back, and each thing it said. This is the whole of it, not the few words the activity line has room for.
+    An outside tool's steps are the ones it said it was about to take, for a tool that says."""
+    if outside(record):
+        return [
+            {
+                "kind": "tool", "seq": number, "id": str(number), "tool": step.get("tool"), "detail": next((str(value) for key, value in (step.get("arguments") or {}).items() if key in ("file_path", "path", "notebook_path")), ""),
+                "arguments": step.get("arguments") or {}, "result": step.get("refused") or None, "cut": False,
+                "status": "failed" if step.get("refused") else "ok", "note": "refused: locked" if step.get("refused") else "",
+            }
+            for number, step in enumerate(record.steps or [])
+        ]
+
     rows = session.scalars(select(RunMessage).where(RunMessage.run_id == record.id).order_by(RunMessage.seq)).all()
     results = {row.data.get("tool_call_id"): str(row.data.get("content") or "") for row in rows if row.data.get("role") == "tool"}
     listed = []

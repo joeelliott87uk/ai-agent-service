@@ -383,10 +383,11 @@ class Snapshots:
             await asyncio.to_thread(self.take, describe(call), last_assistant(messages))
 
     @one_at_a_time
-    def revert(self, number, only=None):
+    def revert(self, number, only=None, locked_too=False):
         """Puts the workspace's files back as they were at a snapshot. Files made since are removed, changed files are
         restored. A snapshot of the present is taken first, so the revert can itself be undone. With only, a set of
-        paths, nothing but those files is put back."""
+        paths, nothing but those files is put back. Locked files are left alone, except with locked_too, which is for undoing a
+        change to a locked file that should never have been made."""
         known = {item["number"]: item for item in self.numbers(every_run=True)}
 
         if number not in known:
@@ -405,7 +406,7 @@ class Snapshots:
         parts = raw.split("\0")
         changes = [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
         changes = [(status, path) for status, path in changes if only is None or path in only]
-        kept = [path for _, path in changes if locks.covering(self.workspace, path)]  # locked by the owner: going back never touches these
+        kept = [] if locked_too else [path for _, path in changes if locks.covering(self.workspace, path)]  # locked by the owner: going back never touches these
         changes = [(status, path) for status, path in changes if path not in kept]
         removed = [path for status, path in changes if status in ("D", "T")]
         restored = [path for status, path in changes if status in ("A", "M", "T")]

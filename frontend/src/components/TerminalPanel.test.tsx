@@ -10,6 +10,9 @@ vi.mock('../api', async importOriginal => ({
   getTerminals: vi.fn(),
   startTerminal: vi.fn(),
   closeTerminal: vi.fn(),
+  getOutside: vi.fn(),
+  startOutside: vi.fn(),
+  decideApproval: vi.fn(),
 }));
 
 // What draws a terminal needs a real browser. This stands in for it, with a button that says its shell ended
@@ -32,6 +35,74 @@ beforeEach(() => {
   vi.mocked(api.getTerminals).mockReset().mockResolvedValue({ terminals: [first, second], shells });
   vi.mocked(api.startTerminal).mockReset().mockResolvedValue({ id: 't-3', name: 'PowerShell', number: 3, kept: false, ended: false });
   vi.mocked(api.closeTerminal).mockReset().mockResolvedValue(undefined);
+  vi.mocked(api.getOutside).mockReset().mockResolvedValue({ tools: [], sittings: [] });
+  vi.mocked(api.startOutside).mockReset();
+  vi.mocked(api.decideApproval).mockReset().mockResolvedValue(undefined);
+});
+
+const claude = { id: 'claude', title: 'Claude Code', installed: true, asks_first: true };
+const codex = { id: 'codex', title: 'Codex', installed: false, asks_first: false };
+const tab = { id: 't-9', name: 'Claude Code', number: 3, kept: true, ended: false };
+const sitting = { id: 's-1', tool: 'claude', title: 'Claude Code', terminal: 't-9', asks_first: true, approvals: [], flags: [], plan: null };
+
+describe('outside coding tools in the terminal panel', () => {
+  it('runs a tool you have in a terminal of its own, and says which ones are not on this computer', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude, codex], sittings: [] });
+    vi.mocked(api.startOutside).mockResolvedValue({ id: 's-1', terminal: tab });
+    renderPanel();
+
+    const pick = await screen.findByRole('combobox', { name: 'Run a coding tool' });
+
+    expect(within(pick).getByRole('option', { name: 'Codex (not on this computer)' })).toBeDisabled();
+
+    await user.selectOptions(pick, 'Claude Code');
+
+    expect(api.startOutside).toHaveBeenCalledWith('p-1', 'claude');
+    expect(await screen.findByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true');
+    expect(pick).toHaveValue('');  // ready to run another
+  });
+
+  it('says why a tool could not be started', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude], sittings: [] });
+    vi.mocked(api.startOutside).mockRejectedValue(new Error('Claude Code is not on this computer. Install it and sign in to it once in a terminal, then start it here.'));
+    renderPanel();
+
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Run a coding tool' }), 'Claude Code');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Install it and sign in to it once');
+  });
+
+  it('puts a tool\'s question to you above the terminal, and sends your answer and your reason', async () => {
+    const user = userEvent.setup();
+    const question = { id: 'a-1', tool: 'ask_owner', can_remember: false, worker: 'Claude Code', arguments: { what: 'Delete the old migrations', why: 'They are unused' } };
+    vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude], sittings: [{ ...sitting, approvals: [question] }] });
+    renderPanel();
+
+    expect(await screen.findByText('Delete the old migrations')).toBeInTheDocument();
+    expect(screen.getByText(/Claude Code wants to go ahead with this/)).toBeInTheDocument();
+
+    vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude], sittings: [sitting] });
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+
+    expect(api.decideApproval).toHaveBeenCalledWith('a-1', true, undefined, undefined);
+    expect(screen.queryByText('Delete the old migrations')).not.toBeInTheDocument();
+  });
+
+  it('tells you when a tool ran into one of your locks, until you have read it', async () => {
+    const user = userEvent.setup();
+    const flags = [{ path: 'README.md', what: 'put back' as const, at: '2026-12-24T10:00:00' }, { path: 'src/app.py', what: 'refused' as const, at: '2026-12-24T10:01:00' }];
+    vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude], sittings: [{ ...sitting, flags }] });
+    renderPanel();
+
+    expect(await screen.findByText(/Claude Code changed README.md, which you have locked. It was put back./)).toBeInTheDocument();
+    expect(screen.getByText(/Claude Code was refused a change to src\/app.py, which you have locked./)).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: 'OK' })[0]);
+
+    expect(screen.queryByText(/It was put back/)).not.toBeInTheDocument();
+  });
 });
 
 describe('TerminalPanel', () => {

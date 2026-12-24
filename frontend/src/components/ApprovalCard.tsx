@@ -18,6 +18,8 @@ const ACTIONS: Record<string, string> = {
     propose_images: 'generate images for this job',
     propose_workflow: 'follow this workflow for the job',
     complete_phase: 'finish a phase',
+    ask_owner: 'go ahead with this',
+    run_project_tests: 'run the project\'s tests',
     close_with_findings: 'close a phase with findings still open',
 };
 
@@ -28,7 +30,8 @@ const FIELDS: Record<string, Record<string, string>> = {
     keep_spending: { spent_so_far: 'Spent so far', asked_every: 'You asked to be asked every' },
     propose_images: { count: 'Up to', purpose: 'What for' },
     propose_workflow: { name: 'Workflow', max_changed_lines: 'Most lines it may change' },
-    complete_phase: { summary: 'What was done' },
+    complete_phase: { summary: 'What was done', phase: 'Phase' },
+    ask_owner: { what: 'What', why: 'Why' },
 };
 
 type ApprovalCardProps = {

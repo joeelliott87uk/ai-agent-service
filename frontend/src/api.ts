@@ -394,6 +394,35 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
   return response.json();
 }
 
+// An outside coding tool that can be run in a project's terminal, such as Claude Code or Codex. asks_first says it checks
+// with this app before it changes a file, so a locked file is refused before it is touched
+export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean };
+
+// A lock an outside tool ran into: the change was refused before it was made, or made and put back
+export type OutsideFlag = { path: string; what: 'refused' | 'put back'; at: string };
+
+// One tool running in the project now, in the terminal named, with what it is waiting for the owner to answer
+export type Sitting = {
+  id: string; tool: string; title: string; terminal: string; asks_first: boolean; approvals: Approval[]; flags: OutsideFlag[];
+  plan: { name: string; phase: number; phases: { name: string; instructions: string; review: boolean }[] } | null;
+};
+
+export async function getOutside(projectId: string): Promise<{ tools: OutsideTool[]; sittings: Sitting[] }> {
+  const response = await fetch(`/api/projects/${projectId}/outside`);
+  if (!response.ok) throw new Error('Could not load the coding tools');
+  return response.json();
+}
+
+export async function startOutside(projectId: string, tool: string): Promise<{ id: string; terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/outside`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start that tool');
+  return response.json();
+}
+
 // A change to one phase of a proposed workflow, made as it is approved. review is whether the job stops there for the user
 export type PhaseEdit = { index: number; name?: string; instructions?: string; review?: boolean; remove?: boolean };
 
@@ -961,11 +990,12 @@ export type JobFile = {
   locked_by: string | null;
 };
 
-// A job an agent did in a project, with the files it changed. waiting is how many the owner has neither accepted nor put back
+// A job an agent or an outside coding tool did in a project, with the files it changed. waiting is how many the owner has neither accepted nor put back
 export type ProjectJob = {
   id: string;
-  agent_id: string;
+  agent_id: string | null;  // none for a job an outside tool did
   agent: string;
+  outside?: boolean;  // done by an outside coding tool, such as Claude Code, and not by one of this app's agents
   goal: string;
   status: string;
   working: boolean;

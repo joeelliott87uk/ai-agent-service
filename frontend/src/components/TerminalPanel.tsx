@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState , type ReactNode } from 'react';
 import { Columns2, History, Plus, X } from 'lucide-react';
-import { closeTerminal, getTerminals, startTerminal, type TerminalInfo } from '../api';
+import { closeTerminal, decideApproval, getOutside, getTerminals, startOutside, startTerminal, type Approval, type OutsideTool, type PhaseEdit, type Sitting, type TerminalInfo } from '../api';
+import ApprovalCard from './ApprovalCard';
 import LoadGuard from './LoadGuard';
 import TerminalHistory from './TerminalHistory';
 
@@ -42,6 +43,7 @@ type TerminalPanelProps = {
     extra?: { name: string; body: ReactNode } | null;  // one more tab that is not a terminal, such as the commands an agent runs. It is read only and cannot be closed
 };
 
+const OUTSIDE_MS = 2000;
 const EXTRA = 'extra';  // the id the extra tab goes by
 
 // The owner's terminals in a project: one tab each, and the one that is chosen shown under them. They run on the
@@ -57,6 +59,9 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
     const [busy, setBusy] = useState(false);
     const [recalling, setRecalling] = useState(false);  // looking through the commands run before
     const [put, setPut] = useState<{ id: string; text: string } | null>(null);  // a command to put at one terminal's prompt
+    const [tools, setTools] = useState<OutsideTool[]>([]);  // the outside coding tools that can be run here
+    const [sittings, setSittings] = useState<Sitting[]>([]);  // the ones running now
+    const [seenFlags, setSeenFlags] = useState<string[]>([]);  // the notes about locks the owner has read
     const chosen = useRef(shell);
 
     chosen.current = shell;
@@ -74,6 +79,45 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             setError(reason(problem, 'Could not start a terminal'));
         } finally {
             setBusy(false);
+        }
+    }
+
+    // The outside tools running here are looked at every couple of seconds, so a question one asks shows up by itself
+    useEffect(() => {
+        let current = true;
+        const look = () => getOutside(projectId).then(found => { if (current) { setTools(found.tools); setSittings(found.sittings); } }).catch(() => {});
+        const timer = setInterval(look, OUTSIDE_MS);
+
+        look();
+
+        return () => { current = false; clearInterval(timer); };
+    }, [projectId]);
+
+    // Starts an outside tool, such as Claude Code, in a terminal of its own
+    async function run(tool: string) {
+        setBusy(true);
+        setError('');
+
+        try {
+            const made = await startOutside(projectId, tool);
+
+            setTerminals(prev => [...(prev ?? []), made.terminal]);
+            setActive(made.terminal.id);
+            getOutside(projectId).then(found => setSittings(found.sittings)).catch(() => {});
+        } catch (problem) {
+            setError(reason(problem, 'Could not start that tool'));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function answer(approval: Approval, approved: boolean, remember?: boolean, more?: { reason?: string; edits?: PhaseEdit[] }) {
+        setSittings(prev => prev.map(sitting => ({ ...sitting, approvals: sitting.approvals.filter(item => item.id !== approval.id) })));
+
+        try {
+            await decideApproval(approval.id, approved, remember, more);
+        } catch (problem) {
+            setError(reason(problem, 'Could not send your answer'));
         }
     }
 
@@ -139,6 +183,10 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
     }
 
     const shown = terminals?.find(terminal => terminal.id === active) ?? null;
+    const cards = sittings.flatMap(sitting => sitting.approvals.map(approval => ({ sitting, approval })));
+    const asking = cards[0] ?? null;  // one at a time, oldest first
+    const waitingCards = cards.length;
+    const flagged = sittings.flatMap(sitting => sitting.flags.map(flag => ({ sitting, flag }))).filter(({ sitting, flag }) => !seenFlags.includes(`${sitting.id}-${flag.path}-${flag.at}`)).slice(-3);
 
     return (
         <>
@@ -161,6 +209,12 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
                     <button type="button" className="treeButton" aria-label="Side by side" aria-pressed={beside} title="Show every terminal at once, side by side" onClick={() => { keep(BESIDE_KEPT, beside ? 'no' : 'yes'); setBeside(!beside); }}><Columns2 size={15} /></button>
                 )}
                 <button type="button" className="treeButton" aria-label="New terminal" title="New terminal" disabled={busy || terminals === null} onClick={() => start()}><Plus size={15} /></button>
+                {tools.length > 0 && (
+                    <select className="terminalShell" aria-label="Run a coding tool" title="Run a coding tool you already have, such as Claude Code or Codex, in this project. What it changes waits in Changes for you to review, and your locks hold" value="" disabled={busy || terminals === null} onChange={e => e.target.value && run(e.target.value)}>
+                        <option value="">Run a tool…</option>
+                        {tools.map(tool => <option key={tool.id} value={tool.id} disabled={!tool.installed}>{tool.installed ? tool.title : `${tool.title} (not on this computer)`}</option>)}
+                    </select>
+                )}
                 {shells.length > 1 && (
                     <select className="terminalShell" aria-label="Shell for new terminals" title="The shell new terminals start with" value={shell && shells.includes(shell) ? shell : shells[0]} onChange={e => prefer(e.target.value)}>
                         {shells.map(name => <option key={name} value={name}>{name}</option>)}
@@ -169,6 +223,17 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             </div>
 
             {error && <div className="agentError editNote" role="alert">{error}</div>}
+            {asking && (
+                <div className="outsideAsk">
+                    <ApprovalCard agentName={asking.sitting.title} approval={asking.approval} waiting={waitingCards} onAnswer={answer} />
+                </div>
+            )}
+            {flagged.map(({ sitting, flag }) => (
+                <div key={`${sitting.id}-${flag.path}-${flag.at}`} className="outsideFlag" role="status">
+                    {flag.what === 'refused' ? `${sitting.title} was refused a change to ${flag.path}, which you have locked.` : `${sitting.title} changed ${flag.path}, which you have locked. It was put back.`}
+                    <button type="button" className="linkButton" onClick={() => setSeenFlags(prev => [...prev, `${sitting.id}-${flag.path}-${flag.at}`])}>OK</button>
+                </div>
+            ))}
             {recalling && shown && <TerminalHistory projectId={projectId} onClose={() => setRecalling(false)} onPick={text => { setPut({ id: shown.id, text }); setRecalling(false); }} />}
 
             {extra && active === EXTRA ? extra.body : shown ? (

@@ -320,6 +320,27 @@ class Project(Base):
     opened_at: Mapped[datetime] = mapped_column(default=now)  # when the owner last opened it, so the newest comes first
 
 
+class ToolSession(Base):
+    """One sitting of an outside coding tool, such as Claude Code or Codex, run in a project from the Code window. It is
+    a job like an agent's: what it changed is saved for the owner to review, under this id."""
+
+    __tablename__ = "tool_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    folder: Mapped[str] = mapped_column(Text)  # the project's folder when it ran
+    tool: Mapped[str] = mapped_column(String(80))  # which tool, by the short name it is known by here
+    title: Mapped[str] = mapped_column(String(200))  # that tool's name as the owner reads it
+    status: Mapped[str] = mapped_column(index=True, default="running")  # running or finished
+    reviewed: Mapped[dict | None] = mapped_column(JSON)  # the files the owner has accepted, the same as for an agent's job
+    plan: Mapped[dict | None] = mapped_column(JSON)  # the plan it proposed and the owner agreed to, with the phase it has reached
+    steps: Mapped[list | None] = mapped_column(JSON)  # what it did, step by step, for a tool that says before each step
+    flags: Mapped[list | None] = mapped_column(JSON)  # what was put back or refused because the owner had locked it
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+    deleted_at: Mapped[datetime | None]  # removed, and kept so another device can be told it was
+
+
 class CodeComment(Base):
     """A comment an agent left on lines of a file in a project, when the owner asked it to review their code. It is shown
     on those lines in the editor until the owner resolves it. Made to be shared between devices one day: its id is

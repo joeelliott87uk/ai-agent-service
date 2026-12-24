@@ -21,7 +21,7 @@ APPROVAL_TIMEOUT_SECONDS = env_int("APPROVAL_TIMEOUT_SECONDS", 0)
 PREVIEW_CHARS = 5_000
 # These are decisions, not kinds of action, so each one is always asked: opening a pull request, spending past an
 # amount, closing a phase, and agreeing a plan or a number of images. Everything else can be allowed for a whole job
-ALWAYS_ASKED = {"close_with_findings", "open_pull_request", "pull_request_from_workspace", SPEND_CHECK, "complete_phase", "propose_workflow", "propose_images"}
+ALWAYS_ASKED = {"ask_owner", "close_with_findings", "open_pull_request", "pull_request_from_workspace", SPEND_CHECK, "complete_phase", "propose_workflow", "propose_images"}
 
 
 REASON_CHARS = 1000
