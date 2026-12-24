@@ -313,3 +313,25 @@ class Project(Base):
     servers: Mapped[list | None] = mapped_column(JSON)  # servers the owner added by hand: a name, a folder in the project and the command that starts it
     created_at: Mapped[datetime] = mapped_column(default=now)
     opened_at: Mapped[datetime] = mapped_column(default=now)  # when the owner last opened it, so the newest comes first
+
+
+class CodeComment(Base):
+    """A comment an agent left on lines of a file in a project, when the owner asked it to review their code. It is shown
+    on those lines in the editor until the owner resolves it. Made to be shared between devices one day: its id is
+    unique anywhere, it says when it last changed, it is marked as deleted and not removed, and its path is the one
+    inside the project, never a full path of one computer."""
+
+    __tablename__ = "code_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    path: Mapped[str] = mapped_column(Text)  # inside the project, with forward slashes
+    line: Mapped[int]
+    end_line: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(200))  # the agent that wrote it, by the name it had then
+    run_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    resolved: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+    deleted_at: Mapped[datetime | None]

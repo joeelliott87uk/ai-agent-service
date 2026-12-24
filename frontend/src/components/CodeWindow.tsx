@@ -4,6 +4,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, setProjectAgent, type Agent, type Project } from '../api';
+import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
 import AgentCommands from './AgentCommands';
@@ -160,6 +161,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Stop the servers', run: () => { run.stopAll(); } },
         { name: 'Show the live view', run: () => showLive() },
         { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
+        { name: 'Ask an agent to review my changes', run: () => reviewMine() },
+        { name: 'Run the tests', run: () => tests.run() },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
         ...PAGES.filter(page => page.to !== '/code').map(page => ({ name: `Go to ${page.name}`, run: () => leave(page.to) })),
@@ -171,6 +174,10 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
     const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
     const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
+    const pointing = usePointing(project.id);
+    const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
+    const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
+    const [ask, setAsk] = useState<{ id: number; text: string; context?: typeof pointing.items } | null>(null);  // a message for the agents panel to send
     const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
     const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
     const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
@@ -194,7 +201,13 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
             ),
         }] : []),
         ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
-    ], { touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}` });
+    ], {
+        touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
+        onSelection: chosen => {
+            pointing.add({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen });
+            reshape({ right: true });
+        },
+    });
 
     look.current = { theme: files.theme, fontSize: files.fontSize };
 
@@ -211,6 +224,12 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showDiff(jobId: string, path: string) {
         setDiff({ jobId, path });
         files.view('diff');
+    }
+
+    // Asks the agent in the panel to review what the owner changed and has not committed. Its comments land on the lines
+    function reviewMine() {
+        reshape({ right: true });
+        setAsk({ id: Date.now(), text: REVIEW_MINE, context: [MY_CHANGES] });
     }
 
     function showSteps(jobId: string) {
@@ -325,7 +344,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <div className="ideSide" style={{ width: shape.sideWidth }}>
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
-                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} />}
+                            {side.id === 'changes' && <ChangesView changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}
@@ -357,6 +376,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                                     projectId: project.id,
                                     projectName: project.name,
                                     agentIds: project.agents.map(agent => agent.id),
+                                    point: pointing,
+                                    ask,
                                     looking: files.viewing === 'diff' && diff ? { path: diff.path, line: 1, selected: null, unsaved: false } : files.looking,  // a change being reviewed is the open file too
                                     onWorkHere: agentId => setProjectAgent(project.id, agentId, true).then(onChange),
                                     empty: (

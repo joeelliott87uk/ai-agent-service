@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import { ChevronDown, ChevronRight, Ellipsis, File, FilePlus, Folder, FolderOpen, FolderPlus, Lock, RefreshCw, X } from 'lucide-react';
 import {
     CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getFileMarks, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
-    saveCodeSettings, saveProjectFile, type CodeSettings, type FileMarks, type Project, type ProjectEntry, type ProjectFolder,
+    saveCodeSettings, saveProjectFile, type CodeSettings, type CodeNote, type FileMarks, type Project, type ProjectEntry, type ProjectFolder,
 } from '../api';
 import { askEditor } from './editorActions';
 import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
@@ -62,7 +62,13 @@ type Place = { line: number; column: number; language: string; selected: [number
 
 // What agents have changed that the owner has not settled: each file by its path and how it stands, and a few characters that
 // differ whenever any of that moves, so what is drawn from it is read again
-export type AgentsWork = { touched: Record<string, string>; tick: string };
+export type AgentsWork = {
+    touched: Record<string, string>;
+    tick: string;
+    notes?: CodeNote[];  // comments agents left on the project's code
+    onResolveNote?: (id: string) => void;
+    onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // lines the owner wants an agent pointed at
+};
 
 const NO_WORK: AgentsWork = { touched: {}, tick: '' };
 const TOUCH: Record<string, string> = { added: 'A', changed: 'M', deleted: 'D' };
@@ -87,6 +93,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const [saving, setSaving] = useState(false);
     const [place, setPlace] = useState<Place | null>(null);
     const [marks, setMarks] = useState<FileMarks | null>(null);  // the lines of the file being shown that an agent changed
+    const [go, setGo] = useState<{ path: string; line: number; turn: number } | null>(null);  // a line to go to once its file is shown
     const [viewing, setViewing] = useState<string | null>(null);  // the view on top of the files, when one is
     const state = useRef({ files, active, expanded });
     const typed = useRef<Record<string, string>>({});  // what is in the editor for each file, the instant it is typed. A save straight after a keystroke must not miss it
@@ -591,6 +598,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
                             projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings} marks={marks}
+                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote}
                             onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
@@ -641,6 +649,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         // The file in front of the owner and where they are in it, for an agent to be told
         looking: shown && !view ? { path: shown.path, line: place?.line ?? 1, selected: place?.selected ?? null, unsaved: shown.current !== shown.saved } : null,
         view: setViewing,  // puts a view on top, by its id
+        // Opens a file, at a line when one is given
+        open: (path: string, line?: number) => open(path).then(() => { if (line) setGo({ path, line, turn: Date.now() }); }),
         viewing: view?.id ?? null,  // the view that is on top of the files, when one is
         find: () => setFinding(true),
         command: () => setCommanding(true),

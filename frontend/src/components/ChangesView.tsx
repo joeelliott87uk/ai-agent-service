@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Check, ListOrdered, Lock, Undo2 } from 'lucide-react';
-import type { JobFile, ProjectJob } from '../api';
+import { Check, ListOrdered, Lock, MessageSquare, Play, Undo2 } from 'lucide-react';
+import type { CodeNote, JobFile, ProjectJob } from '../api';
+import { testsState, type Tests } from '../review';
 import { folderOf, nameOf, queue, waits, type Changes } from '../changes';
 
 type ChangesViewProps = {
@@ -8,6 +9,11 @@ type ChangesViewProps = {
     shown: { jobId: string; path: string } | null;  // the change that has a tab, so its row is marked
     onShow: (jobId: string, path: string) => void;
     onSteps?: (jobId: string) => void;  // opens everything the job did, step by step
+    tests?: Tests;  // the project's tests, to run beside the review
+    onTerminal?: (id: string) => void;  // shows the terminal a set of tests ran in
+    notes?: { notes: CodeNote[]; resolve: (id: string) => void };  // comments agents left on the owner's code
+    onNote?: (note: CodeNote) => void;  // goes to the line a comment is on
+    onReviewMine?: (() => void) | null;  // asks an agent to review the owner's own changes. null when no agent is in the project
 };
 
 type FileRowProps = { job: ProjectJob; file: JobFile; changes: Changes; active: boolean; onShow: (jobId: string, path: string) => void };
@@ -49,7 +55,7 @@ function FileRow({ job, file, changes, active, onShow }: FileRowProps) {
 // What agents have changed in the project. To review is the short list: only what still waits, from jobs that have
 // stopped, the one that finished first on top, so it is worked through as agents finish. History is everything, job by
 // job, newest first. A file opens side by side with how it was before the job, and is accepted or put back
-export default function ChangesView({ changes, shown, onShow, onSteps }: ChangesViewProps) {
+export default function ChangesView({ changes, shown, onShow, onSteps, tests, onTerminal, notes, onNote, onReviewMine }: ChangesViewProps) {
     const [history, setHistory] = useState(false);
     const { jobs, busy } = changes;
     const waiting = queue(jobs);
@@ -104,6 +110,48 @@ export default function ChangesView({ changes, shown, onShow, onSteps }: Changes
                     </div>
                 );
             })}
+
+            {tests && tests.tests.length > 0 && (
+                <div className="jobCard" role="group" aria-label="Tests">
+                    <div className="jobSection">Tests</div>
+                    {tests.error && <div className="agentError" role="alert">{tests.error}</div>}
+                    <ul className="jobFiles">
+                        {tests.tests.map(found => (
+                            <li key={found.key} className="testRow">
+                                <span className={`light ${found.state === 'passed' ? (found.covers_now ? 'green' : 'amber') : found.state === 'failed' ? 'red' : found.state === 'running' ? 'amber' : 'none'}`} />
+                                <div className="accessText">
+                                    <div className="accessName">{found.name}{found.folder ? ` (${found.folder})` : ''}</div>
+                                    <div className="accessNote">
+                                        {found.terminal && onTerminal ? <button type="button" className="linkButton" title="Show what they printed" onClick={() => onTerminal(found.terminal!)}>{testsState(found)}</button> : testsState(found)}
+                                    </div>
+                                </div>
+                                <button type="button" className="treeButton" disabled={tests.busy || !found.ready || found.state === 'running'} aria-label={`Run ${found.name}${found.folder ? ` (${found.folder})` : ''}`} title={`Runs: ${found.command}`} onClick={() => tests.run(found.key)}><Play size={13} /></button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
+            {(onReviewMine !== undefined || (notes && notes.notes.length > 0)) && (
+                <div className="jobCard" role="group" aria-label="Your code">
+                    <div className="jobHead">
+                        <div className="jobSection">Your code{notes && notes.notes.length > 0 ? `: ${notes.notes.length} ${notes.notes.length === 1 ? 'comment' : 'comments'}` : ''}</div>
+                        <span className="statusSpace" />
+                        {onReviewMine !== undefined && <button type="button" className="treeButton" disabled={!onReviewMine} aria-label="Ask for a review of my changes" title={onReviewMine ? 'An agent reviews what you changed and have not committed, and comments on the lines' : 'Let an agent into the project first'} onClick={() => onReviewMine?.()}><MessageSquare size={14} /></button>}
+                    </div>
+                    <ul className="jobFiles">
+                        {notes?.notes.map(note => (
+                            <li key={note.id} className="noteRow">
+                                <button type="button" className="noteOpen" title={`${note.path}, line ${note.line}`} onClick={() => onNote?.(note)}>
+                                    <span className="noteWhere">{note.path.slice(note.path.lastIndexOf('/') + 1)}:{note.line}</span>
+                                    <span className="noteText">{note.text}</span>
+                                </button>
+                                <button type="button" className="treeButton" aria-label={`Resolve the comment on ${note.path}, line ${note.line}`} title="Resolve" onClick={() => notes.resolve(note.id)}><Check size={13} /></button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
 
             {!history && working.map(job => (
                 <div key={job.id} className="jobCard jobWorking" role="status">{job.agent} is still working: {count(job.files.length)} changed so far. It joins this list when the job stops.</div>

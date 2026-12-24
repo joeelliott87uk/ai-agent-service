@@ -310,6 +310,18 @@ export async function deleteWorkflow(id: string): Promise<void> {
 
 // What the owner has in front of them in Code: the file, the line the cursor is on, the lines selected if any, and
 // whether what they see has not been saved yet
+// One thing the user points at with a message in Code: a file, a folder, lines they selected, the end of what a
+// terminal printed, or their own changes that are not committed. label is how it reads on its chip
+export type Pointed = {
+  kind: 'file' | 'folder' | 'selection' | 'terminal' | 'changes';
+  label: string;
+  path?: string;
+  first?: number;
+  last?: number;
+  text?: string;
+  terminal?: string;
+};
+
 export type LookingAt = { path: string; line: number; selected: [number, number] | null; unsaved: boolean };
 
 export async function getChat(
@@ -322,6 +334,7 @@ export async function getChat(
   documents: { name: string; data: string }[] = [],
   budget: number | null = null,  // the most this job may spend, in dollars. null for the amount in the settings
   lookingAt: LookingAt | null = null,  // the file open in Code as this is sent, and where in it
+  context: Pointed[] = [],  // what the user points at with this message
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[]; helpers?: Helper[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
@@ -336,6 +349,7 @@ export async function getChat(
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
       looking_at: lookingAt ?? undefined,
+      context: context.length ? context.map(({ label: _label, ...item }) => item) : undefined,  // the label is only how it reads on the page
     }),
   });
   if (!response.ok) throw await readError(response, 'Chat request failed');
@@ -990,3 +1004,44 @@ export const rejectJobFiles = (id: string, jobId: string, paths: string[]) => re
 
 // Puts every file the job touched back as it was before the job
 export const undoProjectJob = (id: string, jobId: string) => reviewJob(id, jobId, 'undo');
+
+// A set of the project's tests, with how its last run ended and whether that run was on the files as they are now
+export type ProjectTests = {
+  key: string;
+  name: string;
+  folder: string;
+  command: string;
+  needs: ServerNeed[];
+  ready: boolean;
+  state: 'never' | 'running' | 'passed' | 'failed';
+  code: number | null;
+  terminal: string | null;
+  covers_now: boolean;
+};
+
+export async function getProjectTests(id: string): Promise<ProjectTests[]> {
+  const response = await fetch(`/api/projects/${id}/tests`);
+  if (!response.ok) throw await readError(response, 'Could not load the tests');
+  return response.json();
+}
+
+// Runs the project's tests, or one set of them, in terminals the owner can read
+export async function runProjectTests(id: string, key: string | null = null): Promise<TerminalInfo[]> {
+  const response = await fetch(`/api/projects/${id}/tests/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!response.ok) throw await readError(response, 'Could not run the tests');
+  return response.json();
+}
+
+// A comment an agent left on lines of a file, when asked to review the owner's code
+export type CodeNote = { id: string; path: string; line: number; end_line: number; text: string; author: string; created_at: string };
+
+export async function getCodeNotes(id: string): Promise<CodeNote[]> {
+  const response = await fetch(`/api/projects/${id}/comments`);
+  if (!response.ok) throw await readError(response, 'Could not load the comments');
+  return response.json();
+}
+
+export async function resolveCodeNote(id: string, noteId: string): Promise<void> {
+  const response = await fetch(`/api/projects/${id}/comments/${noteId}/resolve`, { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not resolve that comment');
+}

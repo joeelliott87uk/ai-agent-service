@@ -10,7 +10,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import projects, servers, stacks
+from app.runtime import checks, projects, servers, stacks
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -144,3 +144,21 @@ def new_project(body: NewProject, session: Session = Depends(get_session), user=
         servers.prove_once_set_up(project, terminal)  # so a project that does not start is known now, not in the middle of work
 
     return {"project": projects.shown(session, project), "terminal": terminal.shown() if terminal else None}
+
+
+@router.get("/projects/{project_id}/tests")
+def list_tests(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The project's tests, with how the last run of each ended and whether it was on the files as they are now."""
+    return checks.listing(project_for(session, project_id, user))
+
+
+class TestsRequest(BaseModel):
+    key: str | None = None  # one set of tests, or every one when left out
+
+
+@router.post("/projects/{project_id}/tests/run")
+def run_tests(project_id: uuid.UUID, body: TestsRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs the project's tests in terminals the owner can read. Answers with the terminals."""
+    project = project_for(session, project_id, user)
+
+    return [terminal.shown() for terminal in done(lambda: checks.run(project, body.key))]

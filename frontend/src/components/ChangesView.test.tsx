@@ -247,3 +247,67 @@ describe('the order things are reviewed in', () => {
     expect(following([readme], { jobId: 'j-1', path: 'logo.bin' })).toBeNull();
   });
 });
+
+describe('tests and comments beside the review', () => {
+  const run = vi.fn();
+  const unit = { key: 'Python tests:backend', name: 'Python tests', folder: 'backend', command: 'python -m pytest -q', needs: [], ready: true, state: 'failed' as const, code: 1, terminal: 't-7', covers_now: true };
+  const note = { id: 'n-1', path: 'src/app.py', line: 2, end_line: 2, text: 'DEBUG should come from the environment.', author: 'Atlas', created_at: '2026-12-24T09:00:00+00:00' };
+
+  function Whole({ onReviewMine }: { onReviewMine?: (() => void) | null }) {
+    const changes = useChanges('p-1', true);
+
+    return (
+      <ChangesView
+        changes={changes} shown={null} onShow={shown} onTerminal={shown} onNote={found => shown('note', found.path)} onReviewMine={onReviewMine}
+        tests={{ tests: [unit], error: '', busy: false, run }} notes={{ notes: [note], resolve: run }}
+      />
+    );
+  }
+
+  beforeEach(() => run.mockReset());
+
+  it('shows how the tests last ended, opens what they printed and runs them again', async () => {
+    const user = userEvent.setup();
+    render(<Whole />);
+
+    const strip = within(await screen.findByRole('group', { name: 'Tests' }));
+
+    expect(strip.getByText('Python tests (backend)')).toBeInTheDocument();
+
+    await user.click(strip.getByRole('button', { name: 'Failed (code 1), on the files as they are now' }));
+
+    expect(shown).toHaveBeenCalledWith('t-7');
+
+    await user.click(strip.getByRole('button', { name: 'Run Python tests (backend)' }));
+
+    expect(run).toHaveBeenCalledWith('Python tests:backend');
+  });
+
+  it('lists the comments agents left, goes to one and resolves it', async () => {
+    const user = userEvent.setup();
+    render(<Whole onReviewMine={null} />);
+
+    const mine = within(await screen.findByRole('group', { name: 'Your code' }));
+
+    expect(mine.getByText('Your code: 1 comment')).toBeInTheDocument();
+    expect(mine.getByRole('button', { name: 'Ask for a review of my changes' })).toBeDisabled();  // no agent is in the project
+
+    await user.click(mine.getByText('DEBUG should come from the environment.'));
+
+    expect(shown).toHaveBeenCalledWith('note', 'src/app.py');
+
+    await user.click(mine.getByRole('button', { name: 'Resolve the comment on src/app.py, line 2' }));
+
+    expect(run).toHaveBeenCalledWith('n-1');
+  });
+
+  it('asks an agent to review the owner\'s own changes', async () => {
+    const user = userEvent.setup();
+    const review = vi.fn();
+    render(<Whole onReviewMine={review} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Ask for a review of my changes' }));
+
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+});

@@ -5,11 +5,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.projects import project_for, refused
+from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import changes
+from app.runtime import changes, code_notes
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(from_this_app)])  # these put files back, so they are only ever reached from this app's own pages
 
 
 class PathsRequest(BaseModel):
@@ -114,3 +115,17 @@ def list_steps(project_id: uuid.UUID, run_id: uuid.UUID, session: Session = Depe
 def read_marks(project_id: uuid.UUID, path: str, session: Session = Depends(get_session), user=Depends(current_user)):
     """The lines of a file an agent changed that still wait for the owner, for the editor to mark. Null when there are none."""
     return changes.marks(session, project_for(session, project_id, user), path)
+
+
+@router.get("/projects/{project_id}/comments")
+def list_comments(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The comments agents left on the project's code that are not resolved yet."""
+    return code_notes.comments(session, project_for(session, project_id, user))
+
+
+@router.post("/projects/{project_id}/comments/{comment_id}/resolve", status_code=204)
+def resolve_comment(project_id: uuid.UUID, comment_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    try:
+        code_notes.settle(session, project_for(session, project_id, user), comment_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Comment not found")

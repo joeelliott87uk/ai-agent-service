@@ -22,7 +22,7 @@ from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, content, folders, job_costs, locks, panel, swarm, vault, workflows
+from app.runtime import abilities, code_notes, content, folders, job_costs, locks, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
@@ -122,6 +122,17 @@ def looking_note(workspace, looking):
     return LOOKING_NOTE.format(path=file.relative_to(Path(workspace).resolve()).as_posix(), line=looking.line, selected=selected, unsaved=unsaved)
 
 
+class Pointed(BaseModel):
+    """One thing the user points at with a message in Code. What it names is looked up again here before the agent is told."""
+
+    kind: Literal["file", "folder", "selection", "terminal", "changes"]
+    path: str | None = Field(default=None, max_length=1000)  # a file or folder in the project, or the file a selection is in
+    first: int | None = Field(default=None, ge=1)  # the lines of a selection
+    last: int | None = Field(default=None, ge=1)
+    text: str | None = Field(default=None, max_length=code_notes.SELECTION_CHARS)  # the selected text
+    terminal: str | None = Field(default=None, max_length=80)  # the id of one of the project's terminals
+
+
 class ChatRequest(BaseModel):
     message: str = Field(max_length=MAX_MESSAGE_CHARS)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
@@ -134,6 +145,7 @@ class ChatRequest(BaseModel):
     workflow_id: uuid.UUID | None = None  # the workflow a new run should follow
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
     looking_at: LookingAt | None = None  # the file the user has open in Code, so "line 10" needs no explaining
+    context: list[Pointed] = Field(default_factory=list, max_length=code_notes.MOST_POINTED)  # what the user points at with this message
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -312,6 +324,11 @@ async def chat(request: ChatRequest, session):
     if in_their_folder and (note := looking_note(workspace, request.looking_at)):
         system = f"{system}\n\n{note}"
 
+    if in_their_folder and (note := code_notes.pointed_note(session, workspace, request.context)):
+        system = f"{system}\n\n{note}"
+
+    project = code_notes.project_at(session, workspace) if in_their_folder else None
+
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 
     engine = session.get_bind()
@@ -423,6 +440,7 @@ async def chat(request: ChatRequest, session):
                 recall_output_tool(session.get_bind(), run_id),
                 *([] if in_their_folder else [share_file_tool(workspace, agent.id)]),  # in the user's own folder there is nothing to hand over: they have the files
                 *(pictures.tools(workspace) if pictures else []),
+                *(code_notes.tools(engine, project.id, agent.name, run_id) if project is not None else []),  # in a project: comments on the owner's code, and the project's tests
             ],
             workflow=flow, swarm=helpers, team=team, adopt=adopt if agent.autonomous and flow is None else None,
         )
