@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.api.projects import project_for
+from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
@@ -42,7 +42,7 @@ async def list_outside(project_id: uuid.UUID, session: Session = Depends(get_ses
     """The tools that can be run here and the sittings running now, each with what it is waiting on the owner for."""
     project = project_for(session, project_id, user)
 
-    return {"tools": outside.shown_tools(), "sittings": outside.listing(session, project)}
+    return {"tools": outside.shown_tools(session, owner_of(user)), "sittings": outside.listing(session, project)}
 
 
 @router.post("/projects/{project_id}/outside", status_code=201, dependencies=[Depends(from_this_app)])
@@ -50,11 +50,49 @@ async def start_outside(project_id: uuid.UUID, body: StartRequest, request: Requ
     project = project_for(session, project_id, user)
 
     try:
-        row, terminal = outside.start(session, project, body.tool, own_address(request), body.cols, body.rows)
+        row, terminal = outside.start(session, project, body.tool, own_address(request), body.cols, body.rows, owner_of(user))
     except outside.Refused as error:
         raise HTTPException(status_code=422, detail=str(error))
 
     return {"id": str(row.id), "terminal": terminal.shown()}
+
+
+class Added(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    line: str = Field(min_length=1, max_length=2000)  # the whole command that starts it. {mcp_url} in it is put in as this app's tool server
+
+
+class Choices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paths: dict[str, str] = Field(default_factory=dict)  # where a tool is, for one that was not found by itself
+    added: list[Added] = Field(default_factory=list, max_length=outside.MOST_ADDED)
+
+
+@router.put("/settings/coding-tools", dependencies=[Depends(from_this_app)])
+async def choose_tools(body: Choices, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Saves where the owner's tools are and the tools they added, and answers with every tool as it now stands."""
+    outside.choose(session, owner_of(user), body.paths, [item.model_dump() for item in body.added])
+
+    return {"tools": outside.shown_tools(session, owner_of(user)), **outside.chosen(session, owner_of(user))}
+
+
+@router.get("/settings/coding-tools", dependencies=[Depends(from_this_app)])
+async def chosen_tools(session: Session = Depends(get_session), user=Depends(current_user)):
+    return {"tools": outside.shown_tools(session, owner_of(user)), **outside.chosen(session, owner_of(user))}
+
+
+@router.post("/projects/{project_id}/outside/install", status_code=201, dependencies=[Depends(from_this_app)])
+async def install_outside(project_id: uuid.UUID, body: StartRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs a tool's install command in a terminal in the project."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return {"terminal": outside.install(session, project, body.tool, owner_of(user), body.cols, body.rows).shown()}
+    except outside.Refused as error:
+        raise HTTPException(status_code=422, detail=str(error))
 
 
 def sitting_for(request, token):

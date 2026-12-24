@@ -6337,3 +6337,137 @@ body.resizing{
     font-size: 0.9rem;
     font-weight: 600;
 }
+
+.toolKey{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem auto;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-top: 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+}
+
+.toolKeyText{
+    grid-column: 1 / -1;
+    line-height: 1.45;
+}
+
+.toolKey input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+}
+
+.toolKey .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolKey .linkButton{
+    padding: 0;
+    font-size: inherit;
+}
+
+/* The menu on a right click in a terminal */
+
+.contextMenu{
+    position: fixed;
+    z-index: 60;
+    min-width: 13rem;
+    padding: 0.25rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.16);
+}
+
+.contextMenu button{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1.5rem;
+    width: 100%;
+    padding: 0.375rem 0.625rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: none;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.contextMenu button:hover:not(:disabled){
+    background: #f2f2f2;
+}
+
+.contextMenu button:disabled{
+    color: #9a9a9a;
+    cursor: default;
+}
+
+.contextMenu kbd{
+    font: inherit;
+    color: #777777;
+}
+
+/* Setting up the coding tools */
+
+.toolSetupRow{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+}
+
+.toolSetupRow + .toolSetupRow{
+    margin-top: 0.5rem;
+}
+
+.toolSetupRow code{
+    font-size: 0.75rem;
+}
+
+.toolSetupWhere{
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    gap: 0.75rem;
+}
+
+.toolSetupWhere input{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.8rem;
+}
+
+.toolSetupRow .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.toolSetupNote{
+    grid-column: 1 / -1;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.toolLibrary .headshotHint{
+    margin-bottom: 0.75rem;
+}
+
+.toolLibrary .toolAdd{
+    margin-bottom: 1.25rem;
+}

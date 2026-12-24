@@ -42,6 +42,10 @@ class Refused(Exception):
     """The server could not be reached, did not answer, or answered with an error."""
 
 
+class NeedsKey(Refused):
+    """The service has no way for an app to sign its owner in by itself. It is connected with a key the owner makes there."""
+
+
 class NeedsSignIn(Refused):
     """The server will not answer until its owner has signed in. header is what it said about where to do that."""
 
@@ -130,7 +134,7 @@ def introduce(client, found, redirect):
     """The app introduces itself to a sign-in service and is given a name there. A service that has no way to do that
     cannot be signed in to like this."""
     if not found["register"]:
-        raise Refused("this service does not let an app sign you in by itself. Paste a key from it instead")
+        raise NeedsKey("this service does not let an app sign you in by itself. Paste a key from it instead")
 
     try:
         reply = client.post(found["register"], json={
@@ -142,7 +146,7 @@ def introduce(client, found, redirect):
         made = None
 
     if not isinstance(made, dict) or not made.get("client_id"):
-        raise Refused("this service does not let an app sign you in by itself. Paste a key from it instead")
+        raise NeedsKey("this service does not let an app sign you in by itself. Paste a key from it instead")
 
     return {"client_id": made["client_id"], "client_secret": made.get("client_secret")}
 

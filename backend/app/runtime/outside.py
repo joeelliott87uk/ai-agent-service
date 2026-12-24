@@ -27,7 +27,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.persistence.models import Project, ToolSession, now
+from app.persistence.models import Project, Setting, ToolSession, now
 from app.runtime import changes, checks, code_notes, folders, locks, terminals, workflows
 from app.runtime.approvals import approvals, reason_of
 from app.runtime.snapshots import END_OF_JOB
@@ -45,10 +45,13 @@ PATH_KEYS = ("file_path", "path", "notebook_path")  # how a tool names the file 
 # How each known tool is started. program is what is looked for on this computer. words are what it is started with,
 # where {mcp_url} is this app's tool server for the sitting, {mcp_file} a file that names it the way Claude Code reads,
 # and {hooks_file} a settings file that has the tool ask before each change. Only what a line uses is made.
+# install is the one command that puts it on this computer, run for the owner in a terminal when they ask.
 KNOWN = [
-    {"id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True},
-    {"id": "codex", "title": "Codex", "program": "codex", "words": ["-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"'], "asks_first": False},
+    {"id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True, "install": "npm install -g @anthropic-ai/claude-code"},
+    {"id": "codex", "title": "Codex", "program": "codex", "words": ["-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"'], "asks_first": False, "install": "npm install -g @openai/codex"},
 ]
+SETTING = "coding_tools"  # where the owner's own choices are kept: where a tool is, when it was not found, and tools they added
+MOST_ADDED = 12
 
 live = {}  # session id -> Sitting, for the sittings running in this server
 by_token = {}  # token -> Sitting
@@ -87,18 +90,90 @@ def filled(text, made):
     return text
 
 
-def tools():
-    """Every tool that could be run, with whether it is on this computer."""
+def places():
+    """Folders a tool is often installed to that a server started from a shortcut or a script may not have on its path."""
+    home = Path.home()
+    found = [home / ".local" / "bin", home / ".claude" / "local", home / ".npm-global" / "bin", home / "AppData" / "Roaming" / "npm", home / "AppData" / "Local" / "Programs" / "claude"]
+
+    if os.environ.get("APPDATA"):
+        found.append(Path(os.environ["APPDATA"]) / "npm")
+
+    return os.pathsep.join(str(place) for place in found)
+
+
+def where(program, said=None):
+    """Where a program is: where the owner said, else on the path, else in one of the usual places."""
+    if said:
+        return said if Path(said).is_file() else shutil.which(said)
+
+    return shutil.which(program) or shutil.which(program, path=places())
+
+
+def chosen(session, owner_id):
+    """The owner's own choices: {"paths": {tool id: where it is}, "added": [{"title", "line"}]}."""
+    if session is None:
+        return {"paths": {}, "added": []}
+
+    owned = Setting.owner_id.is_(None) if owner_id is None else Setting.owner_id == owner_id
+    saved = session.scalar(select(Setting).where(owned, Setting.name == SETTING))
+    value = saved.value if saved and isinstance(saved.value, dict) else {}
+
+    return {"paths": dict(value.get("paths") or {}), "added": list(value.get("added") or [])}
+
+
+def choose(session, owner_id, paths, added):
+    """Saves the owner's choices, tidied. A path left empty is forgotten, so the tool is looked for again."""
+    tidy_paths = {str(key)[:80]: str(value).strip().strip('"')[:1000] for key, value in (paths or {}).items() if str(value).strip()}
+    tidy_added = [{"title": str(item.get("title") or "").strip()[:200], "line": str(item.get("line") or "").strip()[:2000]} for item in (added or []) if isinstance(item, dict)]
+    tidy_added = [item for item in tidy_added if item["title"] and item["line"]][:MOST_ADDED]
+    owned = Setting.owner_id.is_(None) if owner_id is None else Setting.owner_id == owner_id
+    saved = session.scalar(select(Setting).where(owned, Setting.name == SETTING))
+
+    if saved is None:
+        saved = Setting(owner_id=owner_id, name=SETTING, value={})
+        session.add(saved)
+
+    saved.value = {"paths": tidy_paths, "added": tidy_added}
+    saved.updated_at = now()
+    session.commit()
+
+    return chosen(session, owner_id)
+
+
+def tools(session=None, owner_id=None):
+    """Every tool that could be run, with where it is on this computer when it is."""
+    mine = chosen(session, owner_id)
+    added = [{"id": "own-" + item["title"].lower().replace(" ", "-")[:70], "title": item["title"], "line": item["line"], "asks_first": False, "own": True} for item in mine["added"]]
     listed = []
 
-    for tool in KNOWN + extra():
-        listed.append({**tool, "found": shutil.which(tool.get("program") or first_word(tool["line"]))})
+    for tool in KNOWN + extra() + added:
+        said = mine["paths"].get(tool["id"])
+        listed.append({**tool, "found": where(tool.get("program") or first_word(tool["line"]), said if tool.get("program") else None), "said": said or ""})
 
     return listed
 
 
-def shown_tools():
-    return [{"id": tool["id"], "title": tool["title"], "installed": bool(tool["found"]), "asks_first": tool["asks_first"]} for tool in tools()]
+def shown_tools(session=None, owner_id=None):
+    return [
+        {
+            "id": tool["id"], "title": tool["title"], "installed": bool(tool["found"]), "asks_first": tool["asks_first"],
+            "where": tool["found"] or "", "said": tool["said"], "install": tool.get("install") or "", "own": bool(tool.get("own")),
+        }
+        for tool in tools(session, owner_id)
+    ]
+
+
+def install(session, project, tool_id, owner_id=None, cols=80, rows=24):
+    """Runs a tool's own install command in a terminal in the project, where the owner can watch it."""
+    tool = next((item for item in tools(session, owner_id) if item["id"] == tool_id), None)
+
+    if tool is None or not tool.get("install"):
+        raise Refused("There is no install command for that tool. Install it the way its maker says, then say where it is.")
+
+    try:
+        return terminals.start(project, cols=cols, rows=rows, run=tool["install"], name=f"Install {tool['title']}")
+    except terminals.Refused as error:
+        raise Refused(str(error))
 
 
 def joined(words):
@@ -235,16 +310,16 @@ def end(sitting):
         live.pop(sitting.id, None)  # last, so nothing sees a job that is neither running nor closed
 
 
-def start(session, project, tool_id, base, cols=80, rows=24):
+def start(session, project, tool_id, base, cols=80, rows=24, owner_id=None):
     """Starts a tool in the project, in a terminal of its own. base is this server's own address, which the tool is
     given to reach the tool server and to ask before a change."""
-    tool = next((item for item in tools() if item["id"] == tool_id), None)
+    tool = next((item for item in tools(session, owner_id) if item["id"] == tool_id), None)
 
     if tool is None:
         raise Refused("That tool is not known here.")
 
     if not tool["found"]:
-        raise Refused(f"{tool['title']} is not on this computer. Install it and sign in to it once in a terminal, then start it here.")
+        raise Refused(f"{tool['title']} was not found on this computer. Open Set up tools to install it, or to say where it is.")
 
     token = secrets.token_urlsafe(32)
     folder = tempfile.mkdtemp(prefix="code-window-")

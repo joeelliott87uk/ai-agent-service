@@ -88,6 +88,10 @@ def pointed_note(session, workspace, pointed):
             except LookupError:
                 continue
 
+            if item.text and item.text.strip():  # a part of it they selected and sent, and not its end
+                told.append(f"- this, which they selected in their terminal \"{terminal.name}\":\n{item.text[:SELECTION_CHARS]}")
+                continue
+
             lines = [line.rstrip() for line in DRAWING.sub("", terminal.text()).replace("\r", "").split("\n") if line.strip()]
             told.append(f"- the end of what their terminal \"{terminal.name}\" printed:\n" + "\n".join(lines[-TERMINAL_LINES:]))
         elif item.kind == "changes":

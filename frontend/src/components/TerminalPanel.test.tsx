@@ -11,6 +11,8 @@ vi.mock('../api', async importOriginal => ({
   startTerminal: vi.fn(),
   closeTerminal: vi.fn(),
   getOutside: vi.fn(),
+  getToolChoices: vi.fn(),
+  installOutside: vi.fn(),
   startOutside: vi.fn(),
   decideApproval: vi.fn(),
 }));
@@ -46,21 +48,35 @@ const tab = { id: 't-9', name: 'Claude Code', number: 3, kept: true, ended: fals
 const sitting = { id: 's-1', tool: 'claude', title: 'Claude Code', terminal: 't-9', asks_first: true, approvals: [], flags: [], plan: null };
 
 describe('outside coding tools in the terminal panel', () => {
-  it('runs a tool you have in a terminal of its own, and says which ones are not on this computer', async () => {
+  it('runs a tool you have in a terminal of its own, and opens set up for one that was not found', async () => {
     const user = userEvent.setup();
     vi.mocked(api.getOutside).mockResolvedValue({ tools: [claude, codex], sittings: [] });
     vi.mocked(api.startOutside).mockResolvedValue({ id: 's-1', terminal: tab });
+    vi.mocked(api.getToolChoices).mockResolvedValue({ tools: [claude, { ...codex, install: 'npm install -g @openai/codex' }], paths: {}, added: [] });
+    vi.mocked(api.installOutside).mockResolvedValue({ terminal: { id: 't-8', name: 'Install Codex', number: 4, kept: true, ended: false } });
     renderPanel();
 
     const pick = await screen.findByRole('combobox', { name: 'Run a coding tool' });
 
-    expect(within(pick).getByRole('option', { name: 'Codex (not on this computer)' })).toBeDisabled();
+    expect(within(pick).getByRole('option', { name: 'Codex (set up…)' })).toBeEnabled();
+    expect(within(pick).getByRole('option', { name: 'Set up tools…' })).toBeInTheDocument();
 
     await user.selectOptions(pick, 'Claude Code');
 
     expect(api.startOutside).toHaveBeenCalledWith('p-1', 'claude');
     expect(await screen.findByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true');
     expect(pick).toHaveValue('');  // ready to run another
+
+    await user.selectOptions(pick, 'Codex (set up…)');
+
+    expect(api.startOutside).toHaveBeenCalledTimes(1);  // not run: it is not there to run
+    expect(await screen.findByRole('dialog', { name: 'Set up coding tools' })).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: 'Install' }));
+
+    expect(api.installOutside).toHaveBeenCalledWith('p-1', 'codex');
+    expect(await screen.findByRole('tab', { name: 'Install Codex' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('dialog', { name: 'Set up coding tools' })).not.toBeInTheDocument();
   });
 
   it('says why a tool could not be started', async () => {

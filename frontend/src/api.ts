@@ -421,7 +421,37 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
 
 // An outside coding tool that can be run in a project's terminal, such as Claude Code or Codex. asks_first says it checks
 // with this app before it changes a file, so a locked file is refused before it is touched
-export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean };
+// where is where it was found, said is where the owner said it is, install is the command that installs it when there
+// is one, and own marks a tool the owner added themselves
+export type OutsideTool = { id: string; title: string; installed: boolean; asks_first: boolean; where?: string; said?: string; install?: string; own?: boolean };
+export type ToolChoices = { tools: OutsideTool[]; paths: Record<string, string>; added: { title: string; line: string }[] };
+
+export async function getToolChoices(): Promise<ToolChoices> {
+  const response = await fetch('/api/settings/coding-tools');
+  if (!response.ok) throw new Error('Could not load the coding tools');
+  return response.json();
+}
+
+export async function saveToolChoices(paths: Record<string, string>, added: { title: string; line: string }[]): Promise<ToolChoices> {
+  const response = await fetch('/api/settings/coding-tools', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths, added }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not save that');
+  return response.json();
+}
+
+// Runs a tool's install command in a terminal in the project
+export async function installOutside(projectId: string, tool: string): Promise<{ terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/outside/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start the install');
+  return response.json();
+}
 
 // A lock an outside tool ran into: the change was refused before it was made, or made and put back
 export type OutsideFlag = { path: string; what: 'refused' | 'put back'; at: string };
@@ -753,7 +783,8 @@ export type ToolServer = { name: string; command: string; secrets: string[]; url
 export type CatalogEntry = { name: string; title: string; url: string; about: string; connected_as: string | null };
 
 // How connecting a server at an address went: connected, with what it offers, or the address of the service's own sign-in page
-export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string };
+// needs_key says the service has no sign-in an app can use, and wants a key made there; key_at is where to make one, when known
+export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null };
 
 export async function getToolCatalog(): Promise<CatalogEntry[]> {
   const response = await fetch('/api/mcp/catalog');
@@ -763,11 +794,11 @@ export async function getToolCatalog(): Promise<CatalogEntry[]> {
 
 // Saves a server by its address and connects it in the same go. secret is the name of the secret that holds its key,
 // for a service that is connected with a pasted key and not by signing in
-export async function connectToolServer(url: string, name: string | null = null, secret: string | null = null): Promise<RemoteConnect> {
+export async function connectToolServer(url: string, name: string | null = null, secret: string | null = null, key: string | null = null): Promise<RemoteConnect> {
   const response = await fetch('/api/mcp/remote', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, name: name ?? undefined, secret: secret ?? undefined }),
+    body: JSON.stringify({ url, name: name ?? undefined, secret: secret ?? undefined, key: key ?? undefined }),  // a pasted key is kept as a secret on the server and never sent back
   });
   if (!response.ok) throw await readError(response, 'Could not connect that server');
   return response.json();

@@ -3,7 +3,8 @@ import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
-import { askAddress, setProjectAgent, type Agent, type Project } from '../api';
+import { askAddress, setProjectAgent, type Agent, type Pointed, type Project } from '../api';
+import { SEND_TO_CHAT } from '../sendToChat';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -179,6 +180,25 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const pointing = usePointing(project.id);
     const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
     const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
+    // A block sent to the chat, from the editor or a terminal: it goes with the next message, the agents panel is
+    // shown, and the cursor is put in the message box ready to say what to do with it
+    const toChat = (item: Pointed) => {
+        pointing.add(item);
+        reshape({ right: true });
+        window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('.ideRight textarea')?.focus(), 50);
+    };
+    const sending = useRef(toChat);
+
+    sending.current = toChat;
+
+    useEffect(() => {
+        const heard = (event: Event) => sending.current((event as CustomEvent<Pointed>).detail);
+
+        window.addEventListener(SEND_TO_CHAT, heard);
+
+        return () => window.removeEventListener(SEND_TO_CHAT, heard);
+    }, []);
+
     const [ask, setAsk] = useState<{ id: number; text: string; context?: typeof pointing.items } | null>(null);  // a message for the agents panel to send
     const [library, setLibrary] = useState(false);  // the MCP library is open
     const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
@@ -206,10 +226,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
     ], {
         touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
-        onSelection: chosen => {
-            pointing.add({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen });
-            reshape({ right: true });
-        },
+        onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
     });
 
     look.current = { theme: files.theme, fontSize: files.fontSize };

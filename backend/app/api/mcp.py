@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import mcp
+from app.runtime import mcp, vault
 
 router = APIRouter(prefix="/mcp")
 CALLBACK = "/api/mcp/oauth/callback"  # where a service sends the owner's browser back to after they have signed in there
@@ -26,6 +26,7 @@ class RemoteConnection(BaseModel):
     url: str = Field(max_length=500)
     name: str | None = Field(default=None, max_length=24)  # left out, it is named from its address
     secret: str | None = Field(default=None, max_length=80)  # the secret that holds its key, for a service connected with a pasted key
+    key: str | None = Field(default=None, max_length=4000)  # the key itself, pasted by the owner. It is kept as a secret and never sent back
 
 
 class Switch(BaseModel):
@@ -69,6 +70,10 @@ async def connect_remote(body: RemoteConnection, request: Request, session: Sess
 
     try:
         row = mcp.save_remote(session, owner, body.url, body.name, body.secret)
+
+        if body.key and body.key.strip():
+            vault.save(session, owner, mcp.key_name(row.name), body.key)
+            row = mcp.save_remote(session, owner, body.url, row.name, mcp.key_name(row.name))
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
 

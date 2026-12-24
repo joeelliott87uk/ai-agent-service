@@ -49,7 +49,7 @@ describe('the MCP library', () => {
     vi.mocked(api.getToolServers).mockResolvedValue([waitingFor, connected]);
     await user.click(await screen.findByRole('button', { name: 'Connect Hostinger' }));
 
-    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.hostinger.com', 'hostinger', null);
+    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.hostinger.com', 'hostinger', null, null);
     expect(opened).toHaveBeenCalledWith('https://auth.hostinger.com/authorize?state=x', 'tool-server-sign-in', expect.any(String));
     expect(await screen.findByRole('status')).toHaveTextContent('Sign in to hostinger in the window that opened.');
     expect(screen.getByRole('link', { name: 'open its sign-in page' })).toHaveAttribute('href', 'https://auth.hostinger.com/authorize?state=x');
@@ -85,7 +85,7 @@ describe('the MCP library', () => {
     await user.type(screen.getByLabelText('Its key, if it has no sign-in'), 'example_key');
     await user.click(within(screen.getByLabelText('Its address').closest('form')!).getByRole('button', { name: 'Connect' }));
 
-    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.example.com', null, 'EXAMPLE_KEY');
+    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.example.com', null, 'EXAMPLE_KEY', null);
     expect(opened).not.toHaveBeenCalled();  // it answered straight away
     expect(screen.getByLabelText('Its address')).toHaveValue('');
   });
@@ -98,6 +98,30 @@ describe('the MCP library', () => {
     await user.click(await screen.findByRole('button', { name: 'Connect Hostinger' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Paste a key from it instead.');
+  });
+
+  it('asks for a key there and then when a service has no sign-in, and connects with the one pasted', async () => {
+    const user = userEvent.setup();
+    const github = { name: 'github', title: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', about: 'Repositories, issues and pull requests.', connected_as: null };
+    vi.mocked(api.getToolCatalog).mockResolvedValue([github]);
+    vi.mocked(api.connectToolServer).mockResolvedValueOnce({ name: 'github', connected: false, needs_key: true, key_at: 'https://github.com/settings/personal-access-tokens' }).mockResolvedValueOnce({ name: 'github', connected: true, tools });
+    render(<ToolLibrary onClose={vi.fn()} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Connect GitHub' }));
+
+    const form = within(await screen.findByRole('form', { name: 'Key for github' }));
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();  // not an error: it is the way this service is connected
+    expect(opened).not.toHaveBeenCalled();
+    expect(form.getByRole('link', { name: 'github.com/settings/personal-access-tokens' })).toHaveAttribute('href', 'https://github.com/settings/personal-access-tokens');
+    expect(form.getByRole('button', { name: 'Connect' })).toBeDisabled();
+    expect(form.getByLabelText('Key from github')).toHaveAttribute('type', 'password');
+
+    await user.type(form.getByLabelText('Key from github'), 'a-key-from-github');
+    await user.click(form.getByRole('button', { name: 'Connect' }));
+
+    expect(api.connectToolServer).toHaveBeenLastCalledWith('https://api.githubcopilot.com/mcp/', 'github', null, 'a-key-from-github');
+    await vi.waitFor(() => expect(screen.queryByRole('form', { name: 'Key for github' })).not.toBeInTheDocument());
   });
 
   it('checks a server, keeps one out of the agents\' way, and removes one', async () => {
@@ -129,7 +153,7 @@ describe('the MCP library', () => {
 
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.hostinger.com', 'hostinger', null);
+    expect(api.connectToolServer).toHaveBeenCalledWith('https://mcp.hostinger.com', 'hostinger', null, null);
   });
 
   it('adds a program on this computer', async () => {

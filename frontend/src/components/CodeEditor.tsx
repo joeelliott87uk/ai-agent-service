@@ -106,7 +106,7 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
         // Two things to do from the keyboard or the menu on a right click: point an agent at what is selected, and
         // resolve the comment an agent left on the line the cursor is on
         made.addAction({
-            id: 'point-at-selection', label: 'Point the agent at this selection', contextMenuGroupId: 'navigation', contextMenuOrder: 0,
+            id: 'point-at-selection', label: 'Send to chat', contextMenuGroupId: 'navigation', contextMenuOrder: 0,
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyL],
             run: shown => {
                 const chosen = shown.getSelection();

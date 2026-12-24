@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState , type ReactNode } from 'react';
 import { Columns2, History, Plus, X } from 'lucide-react';
-import { closeTerminal, decideApproval, getOutside, getTerminals, startOutside, startTerminal, type Approval, type OutsideTool, type PhaseEdit, type Sitting, type TerminalInfo } from '../api';
+import { closeTerminal, decideApproval, installOutside, getOutside, getTerminals, startOutside, startTerminal, type Approval, type OutsideTool, type PhaseEdit, type Sitting, type TerminalInfo } from '../api';
 import ApprovalCard from './ApprovalCard';
+import ToolSetup from './ToolSetup';
 import LoadGuard from './LoadGuard';
 import TerminalHistory from './TerminalHistory';
 
@@ -44,6 +45,7 @@ type TerminalPanelProps = {
 };
 
 const OUTSIDE_MS = 2000;
+const SETUP = ' setup';  // the choice that opens the window for setting tools up. No tool can have this id
 const EXTRA = 'extra';  // the id the extra tab goes by
 
 // The owner's terminals in a project: one tab each, and the one that is chosen shown under them. They run on the
@@ -61,6 +63,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
     const [put, setPut] = useState<{ id: string; text: string } | null>(null);  // a command to put at one terminal's prompt
     const [tools, setTools] = useState<OutsideTool[]>([]);  // the outside coding tools that can be run here
     const [sittings, setSittings] = useState<Sitting[]>([]);  // the ones running now
+    const [settingUp, setSettingUp] = useState(false);  // the window for installing and finding the coding tools is open
     const [seenFlags, setSeenFlags] = useState<string[]>([]);  // the notes about locks the owner has read
     const chosen = useRef(shell);
 
@@ -109,6 +112,26 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
         } finally {
             setBusy(false);
         }
+    }
+
+    // Runs a tool's install command in a terminal, where it can be watched
+    async function install(tool: string) {
+        setError('');
+
+        try {
+            const made = await installOutside(projectId, tool);
+
+            setTerminals(prev => [...(prev ?? []), made.terminal]);
+            setActive(made.terminal.id);
+        } catch (problem) {
+            setError(reason(problem, 'Could not start the install'));
+        }
+    }
+
+    // A tool that is on this computer is run. One that is not opens the window that installs it or says where it is
+    function pick(tool: string) {
+        if (tools.find(item => item.id === tool)?.installed) run(tool);
+        else setSettingUp(true);
     }
 
     async function answer(approval: Approval, approved: boolean, remember?: boolean, more?: { reason?: string; edits?: PhaseEdit[] }) {
@@ -176,7 +199,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
     function view(terminal: TerminalInfo) {
         return (
             <TerminalView
-                key={terminal.id} projectId={projectId} id={terminal.id} dark={dark} fontSize={fontSize} kept={terminal.kept} put={put?.id === terminal.id ? put : null}
+                key={terminal.id} projectId={projectId} id={terminal.id} name={label(terminal)} dark={dark} fontSize={fontSize} kept={terminal.kept} put={put?.id === terminal.id ? put : null}
                 onEnded={gone => (terminal.kept && !gone ? setTerminals(prev => (prev ?? []).map(other => (other.id === terminal.id ? { ...other, ended: true } : other))) : forget(terminal.id))}
             />
         );
@@ -210,9 +233,10 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
                 )}
                 <button type="button" className="treeButton" aria-label="New terminal" title="New terminal" disabled={busy || terminals === null} onClick={() => start()}><Plus size={15} /></button>
                 {tools.length > 0 && (
-                    <select className="terminalShell" aria-label="Run a coding tool" title="Run a coding tool you already have, such as Claude Code or Codex, in this project. What it changes waits in Changes for you to review, and your locks hold" value="" disabled={busy || terminals === null} onChange={e => e.target.value && run(e.target.value)}>
+                    <select className="terminalShell" aria-label="Run a coding tool" title="Run a coding tool you already have, such as Claude Code or Codex, in this project. What it changes waits in Changes for you to review, and your locks hold" value="" disabled={busy || terminals === null} onChange={e => e.target.value && pick(e.target.value)}>
                         <option value="">Run a tool…</option>
-                        {tools.map(tool => <option key={tool.id} value={tool.id} disabled={!tool.installed}>{tool.installed ? tool.title : `${tool.title} (not on this computer)`}</option>)}
+                        {tools.map(tool => <option key={tool.id} value={tool.id}>{tool.installed ? tool.title : `${tool.title} (set up…)`}</option>)}
+                        <option value={SETUP}>Set up tools…</option>
                     </select>
                 )}
                 {shells.length > 1 && (
@@ -223,6 +247,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             </div>
 
             {error && <div className="agentError editNote" role="alert">{error}</div>}
+            {settingUp && <ToolSetup onInstall={install} onRun={run} onClose={() => { setSettingUp(false); getOutside(projectId).then(found => setTools(found.tools)).catch(() => {}); }} />}
             {asking && (
                 <div className="outsideAsk">
                     <ApprovalCard agentName={asking.sitting.title} approval={asking.approval} waiting={waitingCards} onAnswer={answer} />

@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { sendToChat, terminalBlock } from '../sendToChat';
+import ContextMenu from './ContextMenu';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -24,6 +26,7 @@ const WINDOW_KEYS = new Set(['b', 'j', 'p', 's']);
 type TerminalViewProps = {
     projectId: string;
     id: string;
+    name?: string;  // what its tab says, to say where a block sent to the chat came from
     dark: boolean;
     fontSize: number;
     put?: { text: string } | null;  // a command to put at the prompt, such as one picked from the ones run before
@@ -31,7 +34,11 @@ type TerminalViewProps = {
     onEnded: (gone: boolean) => void;  // its shell ended, or with gone true it was closed somewhere else and is no longer there
 };
 
-export default function TerminalView({ projectId, id, dark, fontSize, put, kept, onEnded }: TerminalViewProps) {
+export default function TerminalView({ projectId, id, name = 'Terminal', dark, fontSize, put, kept, onEnded }: TerminalViewProps) {
+    const [menu, setMenu] = useState<{ x: number; y: number; selected: string } | null>(null);  // the menu on a right click, and what was selected then
+    const named = useRef(name);
+
+    named.current = name;
     const host = useRef<HTMLDivElement>(null);
     const shown = useRef<{ terminal: Terminal; joined: Joined; fit: () => void } | null>(null);
     const ended = useRef(onEnded);
@@ -89,6 +96,14 @@ export default function TerminalView({ projectId, id, dark, fontSize, put, kept,
 
             const key = e.key.toLowerCase();
 
+            if (key === 'l' && e.shiftKey) {  // Ctrl+Shift+L sends what is selected to the chat, the same as in the editor
+                const block = terminalBlock(id, named.current, terminal.getSelection());
+
+                if (block) sendToChat(block);
+                e.preventDefault();
+                return false;
+            }
+
             if (key === 'c' && terminal.hasSelection()) {  // with something selected Ctrl+C copies it. With nothing selected it stops what is running
                 navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {});
                 terminal.clearSelection();
@@ -130,5 +145,19 @@ export default function TerminalView({ projectId, id, dark, fontSize, put, kept,
         shown.current.terminal.focus();
     }, [put]);
 
-    return <div ref={host} className="terminalHost" data-testid="terminal" />;
+    const block = menu ? terminalBlock(id, name, menu.selected) : null;
+
+    return (
+        <>
+            <div ref={host} className="terminalHost" data-testid="terminal" onContextMenu={e => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, selected: shown.current?.terminal.getSelection() ?? '' }); }} />
+            {menu && (
+                <ContextMenu at={menu} onClose={() => setMenu(null)} items={[
+                    { name: 'Send to chat', keys: 'Ctrl+Shift+L', disabled: !block, run: () => block && sendToChat(block) },
+                    { name: 'Copy', keys: 'Ctrl+C', disabled: !menu.selected, run: () => { navigator.clipboard?.writeText(menu.selected).catch(() => {}); } },
+                    { name: 'Paste', keys: 'Ctrl+V', run: () => { navigator.clipboard?.readText().then(text => shown.current?.terminal.paste(text)).catch(() => {}); shown.current?.terminal.focus(); } },
+                    { name: 'Select all', run: () => shown.current?.terminal.selectAll() },
+                ]} />
+            )}
+        </>
+    );
 }

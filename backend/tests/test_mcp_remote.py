@@ -222,9 +222,9 @@ def test_a_sign_in_that_can_no_longer_be_renewed_asks_for_a_new_one(service, cli
 
 def test_a_service_that_does_not_let_apps_sign_up_is_connected_with_a_pasted_key(service, client, session):
     service.registers = False
-    refused = client.post("/mcp/remote", json={"url": SERVER})
+    asked = client.post("/mcp/remote", json={"url": SERVER})
 
-    assert refused.status_code == 422 and "Paste a key from it instead" in refused.json()["detail"]
+    assert asked.status_code == 200 and asked.json()["connected"] is False and asked.json()["needs_key"] is True  # the page asks for the key there and then
 
     vault.save(session, None, "TOOLS_KEY", "first-key")
     connected = client.post("/mcp/remote", json={"url": SERVER, "secret": "TOOLS_KEY"}).json()
@@ -235,6 +235,27 @@ def test_a_service_that_does_not_let_apps_sign_up_is_connected_with_a_pasted_key
     wrong = client.post("/mcp/remote", json={"url": SERVER, "secret": "TOOLS_KEY"})
 
     assert wrong.status_code == 422 and "did not accept the key" in wrong.json()["detail"]
+
+
+def test_a_key_pasted_on_the_page_is_kept_as_a_secret_and_connects_the_service(service, client, session):
+    service.registers = False
+    name = client.post("/mcp/remote", json={"url": SERVER}).json()["name"]
+
+    connected = client.post("/mcp/remote", json={"url": SERVER, "name": name, "key": "  first-key  "}).json()
+    kept = mcp.key_name(name)
+
+    assert connected["connected"] is True and "key" not in connected
+    assert client.get("/mcp").json()[0]["secrets"] == [kept] and vault.load(session, None)[kept] == "first-key"
+    assert "first-key" not in client.get("/mcp").text
+
+    wrong = client.post("/mcp/remote", json={"url": SERVER, "name": name, "key": "a-wrong-key"})
+
+    assert wrong.status_code == 422 and "did not accept the key" in wrong.json()["detail"]
+
+
+def test_github_is_known_to_need_a_key_and_where_to_make_one():
+    assert mcp.key_at("https://api.githubcopilot.com/mcp/") == "https://github.com/settings/personal-access-tokens"
+    assert mcp.key_at("https://mcp.example.com") is None
 
 
 # The library.

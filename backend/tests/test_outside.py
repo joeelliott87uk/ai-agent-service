@@ -122,12 +122,12 @@ async def answered(sitting, name, given, decide):
 # ---- which tools there are and how each is started ----
 
 def test_the_known_tools_are_listed_with_whether_each_is_on_this_computer(monkeypatch):
-    monkeypatch.setattr(outside.shutil, "which", lambda program: "/usr/bin/claude" if program == "claude" else None)
+    monkeypatch.setattr(outside.shutil, "which", lambda program, path=None: "/usr/bin/claude" if program == "claude" and path is None else None)
 
     listed = {tool["id"]: tool for tool in outside.shown_tools()}
 
-    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True}
-    assert listed["codex"]["installed"] is False
+    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True, "where": "/usr/bin/claude", "said": "", "install": "npm install -g @anthropic-ai/claude-code", "own": False}
+    assert listed["codex"]["installed"] is False and listed["codex"]["install"] == "npm install -g @openai/codex"
 
 
 def test_the_owner_can_add_a_tool_of_their_own(monkeypatch):
@@ -135,7 +135,7 @@ def test_the_owner_can_add_a_tool_of_their_own(monkeypatch):
 
     mine = next(tool for tool in outside.shown_tools() if tool["id"] == "my-tool")
 
-    assert mine == {"id": "my-tool", "title": "My Tool", "installed": True, "asks_first": False}
+    assert (mine["id"], mine["title"], mine["installed"], mine["own"]) == ("my-tool", "My Tool", True, False)
 
 
 def test_claude_code_is_pointed_at_this_apps_tool_server_and_told_to_ask_before_each_change(tmp_path):
@@ -160,9 +160,9 @@ def test_codex_is_given_the_tool_server_on_its_command_line_and_no_files_are_mad
 
 
 def test_a_tool_that_is_not_installed_is_refused_with_what_to_do(session, project, monkeypatch):
-    monkeypatch.setattr(outside.shutil, "which", lambda program: None)
+    monkeypatch.setattr(outside.shutil, "which", lambda program, path=None: None)
 
-    with pytest.raises(outside.Refused, match="Install it and sign in to it once"):
+    with pytest.raises(outside.Refused, match="Open Set up tools to install it, or to say where it is"):
         outside.start(session, project, "claude", "http://127.0.0.1:8000")
 
     assert session.query(ToolSession).count() == 0
@@ -392,7 +392,7 @@ def test_the_page_starts_a_tool_sees_it_running_and_the_tool_reaches_its_server(
     seen = client.get(f"/projects/{project.id}/outside").json()
 
     assert [(sitting["title"], sitting["terminal"], sitting["approvals"]) for sitting in seen["sittings"]] == [("Helper", made.json()["terminal"]["id"], [])]
-    assert {"id": "helper", "title": "Helper", "installed": True, "asks_first": False} in seen["tools"]
+    assert any((tool["id"], tool["installed"]) == ("helper", True) for tool in seen["tools"])
 
     token = next(iter(outside.by_token))
     listed = client.post(f"/outside/{token}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -406,3 +406,54 @@ def test_the_page_starts_a_tool_sees_it_running_and_the_tool_reaches_its_server(
     stop(folder, session.query(ToolSession).one())
 
     assert client.post(f"/outside/{token}/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).status_code == 404  # the word dies with the sitting
+
+
+# ---- setting a tool up: found in the usual places, pointed at, installed, or added ----
+
+def test_a_tool_is_found_in_a_usual_place_that_is_not_on_the_servers_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(outside.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    monkeypatch.delenv("APPDATA", raising=False)
+    place = tmp_path / ".local" / "bin"
+    place.mkdir(parents=True)
+    program = place / ("claude.exe" if terminals.WINDOWS else "claude")
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+
+    assert outside.where("claude") == str(program)
+    assert outside.where("codex") is None
+
+
+def test_the_owner_says_where_a_tool_is_and_adds_one_of_their_own_through_the_page(session, project, folder, monkeypatch, tmp_path):
+    app.dependency_overrides[get_session] = lambda: session
+    monkeypatch.setattr(outside.shutil, "which", lambda program, path=None: None)
+    monkeypatch.setattr(outside.Path, "home", lambda: tmp_path)
+    program = tmp_path / "claude-here"
+    program.write_text("", encoding="utf-8")
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    before = client.get("/settings/coding-tools").json()
+
+    assert [tool["installed"] for tool in before["tools"]] == [False, False] and before["paths"] == {} and before["added"] == []
+
+    after = client.put("/settings/coding-tools", json={"paths": {"claude": f' "{program}" ', "codex": "  "}, "added": [{"title": "My Tool", "line": f'"{sys.executable}" tool.py {{mcp_url}}'}]}).json()
+    listed = {tool["id"]: tool for tool in after["tools"]}
+
+    assert listed["claude"]["installed"] is True and listed["claude"]["where"] == str(program) and after["paths"] == {"claude": str(program)}
+    assert listed["codex"]["installed"] is False
+    assert listed["own-my-tool"]["own"] is True and listed["own-my-tool"]["title"] == "My Tool"
+    assert client.put("/settings/coding-tools", json={"paths": {}, "added": []}, headers={"origin": "https://elsewhere.example"}).status_code == 403
+
+
+def test_a_tool_is_installed_in_a_terminal_the_owner_can_watch(session, project, monkeypatch):
+    app.dependency_overrides[get_session] = lambda: session
+    monkeypatch.setattr(outside, "KNOWN", [{**outside.KNOWN[0], "install": "echo installing"}])
+    a_tool(monkeypatch, "nothing-here --flag")
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    made = client.post(f"/projects/{project.id}/outside/install", json={"tool": "claude"})
+    none = client.post(f"/projects/{project.id}/outside/install", json={"tool": "helper"})
+
+    assert made.status_code == 201 and made.json()["terminal"]["name"] == "Install Claude Code"
+    assert wait_for(lambda: b"installing" in terminals.find(project.id, made.json()["terminal"]["id"]).kept)
+    assert none.status_code == 422 and "There is no install command for that tool" in none.json()["detail"]

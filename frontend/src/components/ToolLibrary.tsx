@@ -27,6 +27,8 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
     const [error, setError] = useState('');
     const [busy, setBusy] = useState('');  // the name or address being worked on
     const [waiting, setWaiting] = useState<{ name: string; address: string } | null>(null);  // a sign-in that is open in another window
+    const [wants, setWants] = useState<{ name: string; url: string; at: string | null } | null>(null);  // a service that needs a key pasted
+    const [pasted, setPasted] = useState('');
     const [address, setAddress] = useState('');
     const [keyName, setKeyName] = useState('');
     const [program, setProgram] = useState({ name: '', command: '', needs: '' });
@@ -82,12 +84,12 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
     signedIn.current = Object.fromEntries(servers.map(server => [server.name, Boolean(server.signed_in) || server.secrets.length > 0 || !server.url]));
 
     // Connects a server at an address. When the service wants the owner signed in, its own page is opened for that
-    async function connect(url: string, name: string | null = null, secret: string | null = null) {
+    async function connect(url: string, name: string | null = null, secret: string | null = null, key: string | null = null) {
         setBusy(url);
         setError('');
 
         try {
-            const made = await connectToolServer(url, name, secret);
+            const made = await connectToolServer(url, name, secret, key);
 
             await look();
 
@@ -95,6 +97,10 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
                 setFound(was => ({ ...was, [made.name]: `Working: ${offers(made.tools ?? [])}` }));
                 setAddress('');
                 setKeyName('');
+                setWants(null);
+                setPasted('');
+            } else if (made.needs_key) {
+                setWants({ name: made.name, url, at: made.key_at ?? null });  // no sign-in to open: the key is asked for here
             } else if (made.sign_in) {
                 setWaiting({ name: made.name, address: made.sign_in });
                 window.open(made.sign_in, 'tool-server-sign-in', 'width=560,height=760');
@@ -149,6 +155,19 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
                         Sign in to {waiting.name} in the window that opened. If none did, <a href={waiting.address} target="_blank" rel="noreferrer">open its sign-in page</a>.
                         <button type="button" className="linkButton" onClick={() => setWaiting(null)}>Stop waiting</button>
                     </div>
+                )}
+
+                {wants && (
+                    <form className="toolKey" aria-label={`Key for ${wants.name}`} onSubmit={e => { e.preventDefault(); connect(wants.url, wants.name, null, pasted.trim()); }}>
+                        <div className="toolKeyText">
+                            <strong>{wants.name} is connected with a key.</strong> It has no sign-in page an app can open.{' '}
+                            {wants.at ? <>Make a key at <a href={wants.at} target="_blank" rel="noreferrer">{wants.at.replace('https://', '')}</a>, </> : 'Make a key in your account there, '}
+                            give it only what your agents should be able to do, and paste it here. It is kept with your secrets and never shown again.
+                        </div>
+                        <input type="password" value={pasted} aria-label={`Key from ${wants.name}`} placeholder="Paste the key" autoComplete="off" spellCheck={false} onChange={e => setPasted(e.target.value)} />
+                        <button type="submit" className="secondaryButton" disabled={busy !== '' || pasted.trim().length < 8}>{busy === wants.url ? 'Connecting…' : 'Connect'}</button>
+                        <button type="button" className="linkButton" onClick={() => { setWants(null); setPasted(''); }}>Cancel</button>
+                    </form>
                 )}
 
                 <h3>Connected</h3>
