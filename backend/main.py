@@ -36,6 +36,7 @@ from app.api.secrets import router as secrets_router
 from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
 from app.api.inline import router as inline_router
+from app.api.intel import router as intel_router
 from app.api.outside import router as outside_router
 from app.runtime import outside
 from app.api.settings import router as settings_router
@@ -167,6 +168,7 @@ app.include_router(mcp_router)
 app.include_router(settings_router)
 app.include_router(stream_router)
 app.include_router(inline_router)
+app.include_router(intel_router)
 app.include_router(outside_router)
 app.include_router(terminals_router)
 app.include_router(tools_router)
