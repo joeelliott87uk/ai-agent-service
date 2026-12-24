@@ -1186,3 +1186,37 @@ export async function resolveCodeNote(id: string, noteId: string): Promise<void>
   const response = await fetch(`/api/projects/${id}/comments/${noteId}/resolve`, { method: 'POST' });
   if (!response.ok) throw await readError(response, 'Could not resolve that comment');
 }
+
+// One thing a language server says is wrong with the code: where, how bad, and why. Lines and columns count from 1
+export type Problem = { path: string; line: number; column: number; end_line: number; end_column: number; kind: 'error' | 'warning' | 'info' | 'hint'; message: string; source: string; code: string };
+
+// A language this app can understand, with whether its server is on this computer and how it is installed
+export type IntelLanguage = { id: string; title: string; endings: string[]; installed: boolean; running: boolean; install: string };
+
+export async function getIntel(projectId: string): Promise<{ languages: IntelLanguage[]; problems: Problem[] }> {
+  const response = await fetch(`/api/projects/${projectId}/intel`);
+  if (!response.ok) throw new Error('Could not load the problems');
+  return response.json();
+}
+
+// Tells the language servers what a file holds in the editor now, saved or not. Says which language it is, when one
+// claims it, and whether that language's server is here
+export async function showInIntel(projectId: string, path: string, text: string): Promise<{ language: string | null; installed: boolean }> {
+  const response = await fetch(`/api/projects/${projectId}/intel/file`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, text }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not check that file');
+  return response.json();
+}
+
+export async function installLanguage(projectId: string, language: string): Promise<{ terminal: TerminalInfo }> {
+  const response = await fetch(`/api/projects/${projectId}/intel/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ language }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not start the install');
+  return response.json();
+}

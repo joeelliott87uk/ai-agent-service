@@ -118,7 +118,8 @@ def test_servers_are_found_by_their_files_in_the_project_and_the_folders_under_i
     assert (react["command"], react["folder"], react["state"], react["light"], react["ready"]) == ("npm run dev", "frontend", "stopped", "amber", False)
     assert react["needs"] == [{"name": "npm is installed", "met": True, "fix": None}, {"name": "Its packages are installed", "met": False, "fix": "npm install"}]
     assert api["command"] == "python -m uvicorn main:api --reload --port {port}"  # the port is chosen when it starts
-    assert api["needs"][1] == {"name": "Its packages are installed", "met": False, "fix": "python -m pip install -r requirements.txt"}
+    assert api["needs"][1]["name"].startswith("Its packages are installed")  # which ones are missing depends on the computer the test runs on
+    assert (api["needs"][1]["met"], api["needs"][1]["fix"]) == (False, "python -m pip install -r requirements.txt")
 
 
 @pytest.mark.parametrize("lock, script, uses, command, name", [

@@ -6481,3 +6481,108 @@ body.resizing{
 .toolSetupButtons .secondaryButton{
     width: 6.5rem;
 }
+
+/* Problems: what the language servers say is wrong, file by file */
+
+.problemsView{
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 0.25rem 0 0.5rem;
+    font-size: 0.8rem;
+}
+
+.problemsFile{
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0.375rem 0.75rem 0.125rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.problemsCount{
+    font-weight: 400;
+    color: #777777;
+}
+
+.problemsList{
+    list-style: none;
+}
+
+.problemRow{
+    display: grid;
+    grid-template-columns: 0.875rem minmax(0, 1fr) auto 7rem;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.1875rem 0.75rem 0.1875rem 1.25rem;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.problemRow:hover{
+    background: #f2f2f2;
+}
+
+.problemRow.error svg{
+    color: #c62828;
+}
+
+.problemRow.warning svg{
+    color: #b26a00;
+}
+
+.problemRow.info svg,
+.problemRow.hint svg{
+    color: #1565c0;
+}
+
+.problemText{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.problemFrom,
+.problemPlace{
+    color: #777777;
+    white-space: nowrap;
+}
+
+.problemPlace{
+    text-align: right;
+}
+
+.problemsMissing{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0.375rem 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+}
+
+.problemsMissing .secondaryButton{
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: inherit;
+}
+
+.statusButton{
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.statusButton:hover{
+    text-decoration: underline;
+}

@@ -3,8 +3,10 @@ import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
-import { askAddress, setProjectAgent, type Agent, type Pointed, type Project } from '../api';
+import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
+import { summary, useIntel } from '../intel';
+import ProblemsView from './ProblemsView';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -178,6 +180,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
     const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
     const pointing = usePointing(project.id);
+    const intel = useIntel(project.id);  // what the language servers know about the project
+    const [problemsTurn, setProblemsTurn] = useState(0);  // goes up each time the list of problems is asked for
     const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
     const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
     // A block sent to the chat, from the editor or a terminal: it goes with the next message, the agents panel is
@@ -226,6 +230,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
     ], {
         touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
+        problems: intel.problems, onText: intel.tell,
         onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
     });
 
@@ -382,7 +387,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} showMore={problemsTurn ? { id: 'problems', turn: problemsTurn } : null} more={[{ id: 'problems', name: intel.problems.length ? `Problems (${intel.problems.length})` : 'Problems', body: <ProblemsView problems={intel.problems} missing={intel.missing} onOpen={(path, line) => files.open(path, line)} onInstall={language => installLanguage(project.id, language).then(made => showTerminal(made.terminal.id)).catch(() => {})} /> }]} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
                             </section>
                         </>
                     )}
@@ -418,6 +423,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
             <footer className="ideStatus">
                 {files.status ?? <span className="statusSpace" />}
+                <button type="button" className="statusItem statusButton" title="Show the problems the language servers found" onClick={() => { reshape({ bottom: true }); setProblemsTurn(Date.now()); }}>{summary(intel.problems)}</button>
                 <span className="statusItem">{project.agents.length === 1 ? '1 agent in this project' : `${project.agents.length} agents in this project`}</span>
             </footer>
 

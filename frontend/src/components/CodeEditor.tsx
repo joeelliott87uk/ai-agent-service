@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { rewriteCode, suggestCode, type CodeNote, type FileMarks, type CodeSettings } from '../api';
+import { rewriteCode, suggestCode, type CodeNote, type FileMarks, type CodeSettings, type Problem } from '../api';
 import { suggester } from '../assist';
 import RewriteBar from './RewriteBar';
 import { EDITOR_ACTION } from './editorActions';
@@ -55,6 +55,8 @@ type CodeEditorProps = {
     go?: { line: number; turn: number } | null;  // a line to bring into view and put the cursor on. A new turn goes there again
     onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // the selected lines, to point an agent at
     onResolveNote?: (id: string) => void;
+    problems?: Problem[];  // what the language servers say is wrong in this file, underlined where it is
+    onText?: (path: string, text: string) => void;  // told what the file holds each time it is shown or changed, for the language servers
     marks?: FileMarks | null;  // the lines an agent changed that still wait to be reviewed, marked down the side
     onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
@@ -67,11 +69,14 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, problems, onText, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
     const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+    const texts = useRef(onText);
+
+    texts.current = onText;
     const [rewriting, setRewriting] = useState<{ range: monaco.Range; lines: [number, number] } | null>(null);  // the selection a model is being asked to rewrite
     const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path });
 
@@ -178,7 +183,7 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
         if (model === null) {
             model = monaco.editor.createModel(file.content, undefined, uri);
             model.updateOptions({ tabSize: settings.tab_size });
-            model.onDidChangeContent(() => calls.current.onChange(file.path, model!.getValue()));
+            model.onDidChangeContent(() => { calls.current.onChange(file.path, model!.getValue()); texts.current?.(file.path, model!.getValue()); });
         } else if (revisions.current.get(file.path) !== file.revision) {
             model.setValue(file.content);  // read from disk again, so what is on disk replaces what was typed
         }
@@ -187,7 +192,23 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
         editor.current?.setModel(model);
         editor.current?.focus();
         tell();
+        texts.current?.(file.path, model.getValue());
     }, [projectId, file.path, file.revision]);
+
+    // What is wrong in this file, underlined in the colour of how bad it is, with the reason on hover
+    useEffect(() => {
+        const model = monaco.editor.getModel(address(projectId, file.path));
+
+        if (!model) return;
+
+        const lines = model.getLineCount();
+        const level = { error: monaco.MarkerSeverity.Error, warning: monaco.MarkerSeverity.Warning, info: monaco.MarkerSeverity.Info, hint: monaco.MarkerSeverity.Hint };
+
+        monaco.editor.setModelMarkers(model, 'intel', (problems ?? []).filter(problem => problem.line <= lines).map(problem => ({
+            severity: level[problem.kind], message: problem.message, source: problem.source, code: problem.code || undefined,
+            startLineNumber: problem.line, startColumn: problem.column, endLineNumber: Math.min(problem.end_line, lines), endColumn: problem.end_column,
+        })));
+    }, [projectId, file.path, file.revision, JSON.stringify(problems ?? [])]);
 
     // Comes after the file is shown, so the lines it marks are there to be marked.
     // What an agent changed in this file and the owner has not settled yet, as a bar down the side of those lines: green

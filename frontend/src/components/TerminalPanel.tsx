@@ -41,6 +41,8 @@ type TerminalPanelProps = {
     dark: boolean;
     fontSize: number;
     show?: { id: string } | null;  // a terminal started somewhere else on the page, such as a server's, to be shown now
+    more?: { id: string; name: string; body: ReactNode }[];  // other tabs that are not terminals, such as the list of problems
+    showMore?: { id: string; turn: number } | null;  // one of those to bring to the front. A new turn brings it again
     extra?: { name: string; body: ReactNode } | null;  // one more tab that is not a terminal, such as the commands an agent runs. It is read only and cannot be closed
 };
 
@@ -51,7 +53,7 @@ const EXTRA = 'extra';  // the id the extra tab goes by
 // The owner's terminals in a project: one tab each, and the one that is chosen shown under them. They run on the
 // server, so the ones that were open are here again when the panel or the page is opened again. Opening the panel with
 // none running starts one
-export default function TerminalPanel({ projectId, dark, fontSize, show, extra = null }: TerminalPanelProps) {
+export default function TerminalPanel({ projectId, dark, fontSize, show, extra = null, more = [], showMore = null }: TerminalPanelProps) {
     const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null);
     const [shells, setShells] = useState<string[]>([]);
     const [shell, setShell] = useState<string | null>(() => kept(SHELL_KEPT));
@@ -113,6 +115,8 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             setBusy(false);
         }
     }
+
+    useEffect(() => { if (showMore) setActive(showMore.id); }, [showMore?.turn]);
 
     // Runs a tool's install command in a terminal, where it can be watched
     async function install(tool: string) {
@@ -234,6 +238,11 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
                             <button type="button" className="editTabClose" aria-label={`Close ${label(terminal)}`} title="Ends this terminal and whatever is running in it" onClick={() => close(terminal.id)}><X size={13} /></button>
                         </div>
                     ))}
+                    {more.map(tab => (
+                        <div key={tab.id} className={`editTab ${active === tab.id ? 'active' : ''}`}>
+                            <button type="button" role="tab" aria-selected={active === tab.id} className="editTabName" onClick={() => setActive(tab.id)}>{tab.name}</button>
+                        </div>
+                    ))}
                     {extra && (
                         <div className={`editTab ${active === EXTRA ? 'active' : ''}`}>
                             <button type="button" role="tab" aria-selected={active === EXTRA} className="editTabName readOnly" title="Read only: what the agent runs, as it runs it" onClick={() => setActive(EXTRA)}>{extra.name}</button>
@@ -274,7 +283,7 @@ export default function TerminalPanel({ projectId, dark, fontSize, show, extra =
             ))}
             {recalling && shown && <TerminalHistory projectId={projectId} onClose={() => setRecalling(false)} onPick={text => { setPut({ id: shown.id, text }); setRecalling(false); }} />}
 
-            {extra && active === EXTRA ? extra.body : shown ? (
+            {more.some(tab => tab.id === active) ? more.find(tab => tab.id === active)!.body : extra && active === EXTRA ? extra.body : shown ? (
                 <LoadGuard message="The terminal could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
                     <Suspense fallback={<div className="ideSoon">Loading the terminal…</div>}>
                         {beside && terminals && terminals.length > 1 ? (

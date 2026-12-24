@@ -4,6 +4,7 @@ import {
     CODE_DEFAULTS, FileChanged, deleteFromProject, getCodeSettings, getFileMarks, getProjectFile, getProjectFiles, makeProjectFolder, moveInProject, restoreToProject,
     saveCodeSettings, saveProjectFile, type CodeSettings, type CodeNote, type FileMarks, type Project, type ProjectEntry, type ProjectFolder,
 } from '../api';
+import type { Problem } from '../api';
 import { askEditor } from './editorActions';
 import CodeSettingsModal, { THEME_NAMES } from './CodeSettingsModal';
 import CommandPalette, { type Command } from './CommandPalette';
@@ -68,6 +69,8 @@ export type AgentsWork = {
     notes?: CodeNote[];  // comments agents left on the project's code
     onResolveNote?: (id: string) => void;
     onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // lines the owner wants an agent pointed at
+    problems?: Problem[];  // what the language servers say is wrong in the project
+    onText?: (path: string, text: string) => void;  // told what a file holds each time it is shown or changed
 };
 
 const NO_WORK: AgentsWork = { touched: {}, tick: '' };
@@ -598,7 +601,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                     <Suspense fallback={<div className="editEmpty">Loading the editor…</div>}>
                         <CodeEditor
                             projectId={project.id} file={{ path: shown.path, content: shown.current, revision: shown.revision }} open={files.map(file => file.path)} settings={settings} marks={marks}
-                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote}
+                            notes={(agents.notes ?? []).filter(note => note.path === shown.path)} go={go && go.path === shown.path ? go : null} onSelection={agents.onSelection} onResolveNote={agents.onResolveNote} problems={(agents.problems ?? []).filter(problem => problem.path === shown.path)} onText={agents.onText}
                             onChange={(path, content) => { typed.current[path] = content; update(path, { current: content }); }}
                             onSave={() => save()} onQuickOpen={() => setFinding(true)} onCommands={() => setCommanding(true)} onPlace={setPlace}
                         />
