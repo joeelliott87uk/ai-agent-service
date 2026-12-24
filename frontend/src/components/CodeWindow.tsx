@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Problem, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
 import { summary, useIntel } from '../intel';
 import ProblemsView from './ProblemsView';
+import GitView from './GitView';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -30,6 +31,7 @@ const DiffView = lazy(() => import('./DiffView'));
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
     { id: 'changes', name: 'Changes', icon: GitCompare },
+    { id: 'git', name: 'Git', icon: GitBranch },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -383,6 +385,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
                             {side.id === 'changes' && <ChangesView problems={intel.problems} onProblems={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }} changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
+                            {side.id === 'git' && <GitView project={project} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}

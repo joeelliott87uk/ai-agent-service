@@ -6621,3 +6621,97 @@ body.resizing{
     color: #c62828;
     text-align: left;
 }
+
+/* Git: signing in to GitHub and putting a project there */
+
+.gitView{
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+}
+
+.gitHub{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.gitHubRow{
+    display: grid;
+    grid-template-columns: 0.5625rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.gitHubWho{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gitHubRow .linkButton,
+.gitHubCode .linkButton{
+    padding: 0;
+    font-size: 0.8rem;
+}
+
+.gitHubWide{
+    width: 100%;
+    justify-content: center;
+}
+
+.gitHubCode{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+    text-align: center;
+}
+
+.gitHubCode strong{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.5rem;
+    letter-spacing: 0.1em;
+}
+
+.gitPublish{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.gitPublish label{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.gitPublish input:not([type="checkbox"]){
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.gitPublish .gitCheck{
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.85rem;
+    color: inherit;
+}
+
+.cloneTop{
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    margin: 0.75rem 0;
+}
