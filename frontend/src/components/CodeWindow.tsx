@@ -3,7 +3,7 @@ import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Bot, Files, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
-import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Project } from '../api';
+import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Problem, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
 import { summary, useIntel } from '../intel';
 import ProblemsView from './ProblemsView';
@@ -181,6 +181,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const changes = useChanges(project.id, shape.side === 'changes' || diff !== null);
     const pointing = usePointing(project.id);
     const intel = useIntel(project.id);  // what the language servers know about the project
+    const [uses, setUses] = useState<{ path: string; line: number; column: number }[]>([]);  // every use of a name the owner asked about
+    const [moreTab, setMoreTab] = useState('problems');
     const [problemsTurn, setProblemsTurn] = useState(0);  // goes up each time the list of problems is asked for
     const notes = useCodeNotes(project.id, signatureOf(changes.jobs));
     const tests = useProjectTests(project.id, shape.side === 'changes', started => started && showTerminal(started.id));
@@ -231,6 +233,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     ], {
         touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
         problems: intel.problems, onText: intel.tell,
+        onUses: places => { setUses(places); setMoreTab('uses'); reshape({ bottom: true }); setProblemsTurn(Date.now()); },
         onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
     });
 
@@ -255,6 +258,15 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function reviewMine() {
         reshape({ right: true });
         setAsk({ id: Date.now(), text: REVIEW_MINE, context: [MY_CHANGES] });
+    }
+
+    // Hands problems to the agent in the chat: what each one is and where, with the files they are in pointed at
+    function fixWithAgent(wanted: Problem[]) {
+        const listed = wanted.slice(0, 30).map(problem => `- ${problem.path}, line ${problem.line}: ${problem.message}${problem.code ? ` (${[problem.source, problem.code].filter(Boolean).join(' ')})` : ''}`).join('\n');
+        const paths = [...new Set(wanted.map(problem => problem.path))].slice(0, 8);
+
+        reshape({ right: true });
+        setAsk({ id: Date.now(), text: `Fix ${wanted.length === 1 ? 'this problem' : 'these problems'} the editor reports, changing as little as you can and nothing else:\n${listed}`, context: paths.map(path => ({ kind: 'file' as const, label: path, path })) });
     }
 
     function showSteps(jobId: string) {
@@ -387,7 +399,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                         <>
                             <Edge name="Height of the terminal panel" across={false} grows={-1} size={shape.bottomHeight} onSize={size('bottomHeight')} />
                             <section className="ideBottom" aria-label="Terminal" style={{ height: shape.bottomHeight }}>
-                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} showMore={problemsTurn ? { id: 'problems', turn: problemsTurn } : null} more={[{ id: 'problems', name: intel.problems.length ? `Problems (${intel.problems.length})` : 'Problems', body: <ProblemsView problems={intel.problems} missing={intel.missing} onOpen={(path, line) => files.open(path, line)} onInstall={language => installLanguage(project.id, language).then(made => showTerminal(made.terminal.id)).catch(() => {})} /> }]} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
+                                <TerminalPanel projectId={project.id} dark={files.dark} fontSize={files.fontSize} show={terminal} showMore={problemsTurn ? { id: moreTab, turn: problemsTurn } : null} more={[...(uses.length ? [{ id: 'uses', name: `Uses (${uses.length})`, body: <ProblemsView title="Uses" empty="" problems={uses.map(place => ({ ...place, end_line: place.line, end_column: place.column, kind: 'info' as const, message: 'Used here', source: '', code: '' }))} missing={[]} onOpen={(path, line) => files.open(path, line)} onInstall={() => {}} /> }] : []), { id: 'problems', name: intel.problems.length ? `Problems (${intel.problems.length})` : 'Problems', body: <ProblemsView problems={intel.problems} missing={intel.missing} onAsk={project.agents.length > 0 ? fixWithAgent : null} onOpen={(path, line) => files.open(path, line)} onInstall={language => installLanguage(project.id, language).then(made => showTerminal(made.terminal.id)).catch(() => {})} /> }]} extra={watched ? { name: watched.working ? `${watched.agent} (working)` : `${watched.agent}'s commands`, body: <AgentCommands key={watched.id} projectId={project.id} job={watched} /> } : null} />
                             </section>
                         </>
                     )}
@@ -423,7 +435,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
             <footer className="ideStatus">
                 {files.status ?? <span className="statusSpace" />}
-                <button type="button" className="statusItem statusButton" title="Show the problems the language servers found" onClick={() => { reshape({ bottom: true }); setProblemsTurn(Date.now()); }}>{summary(intel.problems)}</button>
+                <button type="button" className="statusItem statusButton" title="Show the problems the language servers found" onClick={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }}>{summary(intel.problems)}</button>
                 <span className="statusItem">{project.agents.length === 1 ? '1 agent in this project' : `${project.agents.length} agents in this project`}</span>
             </footer>
 

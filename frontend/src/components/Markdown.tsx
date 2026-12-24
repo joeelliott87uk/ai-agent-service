@@ -2,7 +2,8 @@ import { Children, isValidElement, memo, useEffect, useRef, useState } from 'rea
 import type { ReactElement, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, CornerDownLeft } from 'lucide-react';
+import { applyCode, useEditorOpen } from '../applyCode';
 
 type MarkdownProps = { text: string };
 
@@ -27,6 +28,7 @@ const CodeBlock = memo(function CodeBlock({ children }: { children: ReactNode })
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const code = textOf(children).replace(/\n$/, '');
     const language = languageOf(children);
+    const canApply = useEditorOpen();  // only in Code, with a file open to take it
 
     useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -46,6 +48,12 @@ const CodeBlock = memo(function CodeBlock({ children }: { children: ReactNode })
         <div className="codeBlock">
             <div className="codeHeader">
                 <span className="codeLanguage">{language}</span>
+                {canApply && (
+                    <button type="button" className="codeCopy" title="Puts this in the file in the editor, at the cursor or in place of what is selected. Ctrl+Z takes it back" onClick={() => applyCode(code)}>
+                        <CornerDownLeft size={14} />
+                        Apply
+                    </button>
+                )}
                 <button type="button" className="codeCopy" onClick={copy}>
                     {state === 'copied' ? <Check size={14} /> : <Copy size={14} />}
                     {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}

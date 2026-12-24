@@ -6586,3 +6586,20 @@ body.resizing{
 .statusButton:hover{
     text-decoration: underline;
 }
+
+.problemLine{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.problemsAsk{
+    padding: 0 0.75rem 0 0;
+    font-size: inherit;
+    font-weight: 400;
+    white-space: nowrap;
+}
+
+.problemsFile .problemsAsk{
+    margin-left: auto;
+}

@@ -53,6 +53,25 @@ describe('the Problems list', () => {
     expect(onInstall).toHaveBeenCalledWith('python');
   });
 
+  it('hands one problem, or all of a file\'s, to an agent to fix', async () => {
+    const user = userEvent.setup();
+    const onAsk = vi.fn();
+    render(<ProblemsView problems={problems} missing={[]} onOpen={vi.fn()} onInstall={vi.fn()} onAsk={onAsk} />);
+
+    await user.click(screen.getByRole('button', { name: 'Ask the agent to fix: x is not used' }));
+    expect(onAsk).toHaveBeenLastCalledWith([problems[1]]);
+
+    await user.click(screen.getByRole('button', { name: 'Ask the agent to fix all 2' }));
+    expect(onAsk).toHaveBeenLastCalledWith([problems[0], problems[1]]);
+    expect(screen.getByRole('button', { name: 'Ask the agent to fix it' })).toBeInTheDocument();
+  });
+
+  it('offers no agent when the project has none', () => {
+    render(<ProblemsView problems={problems} missing={[]} onOpen={vi.fn()} onInstall={vi.fn()} />);
+
+    expect(screen.queryByRole('button', { name: /Ask/ })).not.toBeInTheDocument();
+  });
+
   it('says so plainly when the open files have nothing wrong', () => {
     render(<ProblemsView problems={[]} missing={[]} onOpen={vi.fn()} onInstall={vi.fn()} />);
 

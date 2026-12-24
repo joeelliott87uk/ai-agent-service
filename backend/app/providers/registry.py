@@ -30,6 +30,14 @@ def _now():
     return time.time()
 
 
+def forget_models(name):
+    """Has one provider's models listed afresh the next time they are asked for."""
+    _state.pop(name, None)
+
+    for model_id in [model_id for model_id in _instances if model_id.startswith("your-plan:")]:
+        _instances.pop(model_id)
+
+
 def clear_cache():
     _state.clear()
     _instances.clear()

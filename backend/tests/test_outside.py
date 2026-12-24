@@ -127,7 +127,7 @@ def test_the_known_tools_are_listed_with_whether_each_is_on_this_computer(monkey
 
     listed = {tool["id"]: tool for tool in outside.shown_tools()}
 
-    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True, "where": "/usr/bin/claude", "said": "", "install": "npm install -g @anthropic-ai/claude-code", "own": False, "can_sign_in": True, "as_agent": True}
+    assert listed["claude"] == {"id": "claude", "title": "Claude Code", "installed": True, "asks_first": True, "where": "/usr/bin/claude", "said": "", "install": "npm install -g @anthropic-ai/claude-code", "own": False, "can_sign_in": True, "as_agent": True, "models": [], "takes_models": True}
     assert listed["codex"]["installed"] is False and listed["codex"]["install"] == "npm install -g @openai/codex"
 
 
@@ -510,3 +510,14 @@ def test_a_tools_own_sign_in_is_run_in_a_terminal_without_this_apps_keys(session
     assert wait_for(lambda: b"signing in with ['auth', 'login'] no-key" in terminals.find(project.id, made.json()["terminal"]["id"]).kept)
     assert client.post(f"/projects/{project.id}/outside/sign-in", json={"tool": "codex"}).status_code == 422  # not on this computer
     assert outside.KNOWN[0]["sign_in"] and outside.KNOWN[1]["sign_in"]
+
+
+def test_the_owner_lists_the_models_to_choose_between_for_a_tool_and_they_are_kept(session, project, monkeypatch):
+    app.dependency_overrides[get_session] = lambda: session
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    saved = client.put("/settings/coding-tools", json={"paths": {}, "added": [], "models": {"claude": [" opus ", "sonnet", "opus", ""], "codex": []}}).json()
+
+    assert saved["models"] == {"claude": ["opus", "sonnet"]}
+    assert next(tool for tool in saved["tools"] if tool["id"] == "claude")["models"] == ["opus", "sonnet"]
+    assert client.put("/settings/coding-tools", json={"paths": {}, "added": []}).json()["models"] == {"claude": ["opus", "sonnet"]}  # left out, they stay

@@ -63,6 +63,49 @@ def close(project_id: uuid.UUID, path: str, session: Session = Depends(get_sessi
         raise refused(error)
 
 
+class Asked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)
+    method: str = Field(min_length=1, max_length=80)
+    params: dict = Field(default_factory=dict)
+
+
+class FileEdits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)
+    edits: list[dict] = Field(max_length=5000)
+
+
+class Edits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    files: list[FileEdits] = Field(min_length=1, max_length=500)
+
+
+@router.post("/projects/{project_id}/intel/ask")
+async def ask(project_id: uuid.UUID, body: Asked, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Something the editor asks about a place in a file: what a name is, where it is defined, what could come next."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return {"result": await asyncio.to_thread(intel.ask, project, body.path, body.method, body.params)}
+    except intel.Refused as error:
+        raise refused(error)
+
+
+@router.post("/projects/{project_id}/intel/apply")
+async def apply(project_id: uuid.UUID, body: Edits, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Makes changes a server worked out, such as a rename, to the files on disk."""
+    project = project_for(session, project_id, user)
+
+    try:
+        return {"changed": await asyncio.to_thread(intel.apply, project, [item.model_dump() for item in body.files])}
+    except intel.Refused as error:
+        raise refused(error)
+
+
 @router.post("/projects/{project_id}/intel/install", status_code=201)
 def install(project_id: uuid.UUID, body: Wanted, session: Session = Depends(get_session), user=Depends(current_user)):
     """Runs a language server's install command in a terminal in the project."""

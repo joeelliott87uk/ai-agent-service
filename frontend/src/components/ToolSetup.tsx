@@ -18,17 +18,18 @@ export default function ToolSetup({ onInstall, onSignIn, onRun, onClose }: ToolS
     const [choices, setChoices] = useState<ToolChoices | null>(null);
     const [typed, setTyped] = useState<Record<string, string>>({});  // where each tool is, as it is being typed
     const [own, setOwn] = useState({ title: '', line: '' });
+    const [listed, setListed] = useState<Record<string, string>>({});  // the models of each tool, as they are being typed
     const [error, setError] = useState('');
 
     const look = () => getToolChoices().then(setChoices).catch(problem => setError(reason(problem)));
 
     useEffect(() => { look(); }, []);
 
-    async function save(paths: Record<string, string>, added: ToolChoices['added']) {
+    async function save(paths: Record<string, string>, added: ToolChoices['added'], models?: Record<string, string[]>) {
         setError('');
 
         try {
-            setChoices(await saveToolChoices(paths, added));
+            setChoices(await saveToolChoices(paths, added, models));
         } catch (problem) {
             setError(reason(problem));
         }
@@ -47,7 +48,8 @@ export default function ToolSetup({ onInstall, onSignIn, onRun, onClose }: ToolS
                 <h2>Set up coding tools</h2>
                 <p className="headshotHint">
                     These run on your own plan with each. Press Sign in once for each, and it remembers after that. A tool that is signed in can also be
-                    the model behind an agent: choose it, named your-plan, as the agent's model, and chat with that agent as usual.
+                    the model behind an agent: choose it, named your-plan, as the agent's model, and chat with that agent as usual. List the models you
+                    want to pick between under a tool, and each becomes its own choice, so one agent can run on one and another on another.
                 </p>
                 {error && <div className="agentError" role="alert">{error}</div>}
 
@@ -69,6 +71,12 @@ export default function ToolSetup({ onInstall, onSignIn, onRun, onClose }: ToolS
                                 : <span />}
                         {tool.own && <button type="button" className="linkButton" onClick={() => save(choices.paths, choices.added.filter(item => item.title !== tool.title))}>Remove</button>}
                         {!tool.installed && tool.install && <div className="toolSetupNote">Install runs <code>{tool.install}</code> in a terminal here.</div>}
+                        {tool.installed && tool.takes_models && (
+                            <form className="toolSetupWhere" onSubmit={e => { e.preventDefault(); save(choices.paths, choices.added, { ...(choices.models ?? {}), [tool.id]: (listed[tool.id] ?? '').split(',').map(name => name.trim()).filter(Boolean) }); }}>
+                                <input value={listed[tool.id] ?? (tool.models ?? []).join(', ')} aria-label={`Models to choose between for ${tool.title}`} title="Each one you list becomes a model you can give an agent, named your-plan with the tool and the model. Use the names the tool itself takes for its models" placeholder="Models to choose between, by the names it takes, with commas between" spellCheck={false} autoComplete="off" onChange={e => setListed({ ...listed, [tool.id]: e.target.value })} />
+                                <button type="submit" className="secondaryButton">Save</button>
+                            </form>
+                        )}
                         {!tool.installed && !tool.own && (
                             <form className="toolSetupWhere" onSubmit={e => { e.preventDefault(); save({ ...choices.paths, [tool.id]: typed[tool.id] ?? '' }, choices.added); }}>
                                 <input value={typed[tool.id] ?? tool.said ?? ''} aria-label={`Where ${tool.title} is`} placeholder="Already installed? Paste the full path to its program" spellCheck={false} autoComplete="off" onChange={e => setTyped({ ...typed, [tool.id]: e.target.value })} />

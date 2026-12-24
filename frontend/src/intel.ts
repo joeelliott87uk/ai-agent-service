@@ -67,7 +67,7 @@ export function useIntel(projectId: string) {
                     if (!said.language) return;
 
                     setWatching(true);
-                    setMissing(now => (said.installed ? now.filter(id => id !== said.language) : now.includes(said.language!) ? now : [...now, said.language!]));
+                    setMissing(now => [...new Set([...now.filter(id => id !== said.language || !said.installed), ...(said.missing ?? (said.installed ? [] : [said.language!]))])]);
                 })
                 .catch(() => {});
         }, TELL_MS);

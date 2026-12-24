@@ -37,6 +37,8 @@ LANGUAGES = [
         "id": "python", "title": "Python", "files": {".py": "python", ".pyi": "python"}, "program": "pyright-langserver", "words": ["--stdio"], "install": "npm install -g pyright",
         "settings": {"python": {"pythonPath": "{python}"}, "python.analysis": {"diagnosticMode": "workspace", "autoSearchPaths": True, "useLibraryCodeForTypes": True}},
     },
+    # A second server for the same files: this one formats Python, lints it, and offers the fix for what it finds
+    {"id": "ruff", "title": "Ruff (formats and lints Python)", "files": {".py": "python", ".pyi": "python"}, "program": "ruff", "words": ["server"], "install": "python -m pip install ruff"},
     {
         "id": "typescript", "title": "TypeScript and JavaScript",
         "files": {".ts": "typescript", ".tsx": "typescriptreact", ".mts": "typescript", ".cts": "typescript", ".js": "javascript", ".jsx": "javascriptreact", ".mjs": "javascript", ".cjs": "javascript"},
@@ -89,6 +91,14 @@ def language_of(path):
             return language, language["files"][ending]
 
     return None, None
+
+
+def languages_of(path):
+    """Every language entry that claims a file, each with what the protocol calls the file. More than one can: one
+    server may understand a language and another format it."""
+    ending = Path(path).suffix.lower()
+
+    return [(language, language["files"][ending]) for language in languages() if ending in language["files"]]
 
 
 def found(language):
@@ -165,6 +175,7 @@ class Server:
         self.ready = threading.Event()
         self.ended = False
         self.changed = 0  # goes up each time what is wrong with any file changes
+        self.can = {}  # what this server said it can do, when it was greeted
         launch = terminals.one_command(outside.joined([program, *language["words"]])) if terminals.WINDOWS else [program, *language["words"]]
         self.process = subprocess.Popen(launch, cwd=str(self.root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=terminals.clean_environment(self.root))
         threading.Thread(target=self.listen, daemon=True, name=f"language-{language['id']}").start()
@@ -255,14 +266,22 @@ class Server:
 
     def greet(self):
         root = self.root.as_uri()
-        self.ask("initialize", {
+        greeted = self.ask("initialize", {
             "processId": os.getpid(), "rootUri": root, "rootPath": str(self.root), "workspaceFolders": [{"uri": root, "name": self.root.name}],
             "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": False, "versionSupport": False}, "synchronization": {"didSave": True}},
-                "workspace": {"configuration": True, "workspaceFolders": True},
+                "textDocument": {
+                    "publishDiagnostics": {"relatedInformation": False, "versionSupport": False}, "synchronization": {"didSave": True},
+                    "hover": {"contentFormat": ["markdown", "plaintext"]}, "definition": {"linkSupport": False}, "references": {}, "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+                    "completion": {"completionItem": {"snippetSupport": False, "documentationFormat": ["markdown", "plaintext"]}, "contextSupport": True},
+                    "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown", "plaintext"], "parameterInformation": {"labelOffsetSupport": True}}},
+                    "rename": {"prepareSupport": False}, "formatting": {},
+                    "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor", "source", "source.organizeImports", "source.fixAll"]}}},
+                },
+                "workspace": {"configuration": True, "workspaceFolders": True, "workspaceEdit": {"documentChanges": True}},
             },
             "initializationOptions": self.options,
         }, START_SECONDS)
+        self.can = (greeted or {}).get("capabilities") or {}
         self.tell("initialized", {})
         self.tell("workspace/didChangeConfiguration", {"settings": self.settings})
         self.ready.set()
@@ -340,32 +359,157 @@ def inside(project, path):
 
 
 def show(project, path, text):
-    """The editor shows a file, or its text has changed. Says which language it is and whether that language's server
-    is on this computer."""
+    """The editor shows a file, or its text has changed. Says which language it is, whether a server for it is on this
+    computer, and which of the servers that would look at it are not."""
     target = inside(project, path)
-    language, kind = language_of(path)
+    claimed = languages_of(path)
 
-    if language is None:
-        return {"language": None, "installed": False}
+    if not claimed:
+        return {"language": None, "installed": False, "missing": []}
 
     if len(text) > MOST_TEXT:
-        return {"language": language["id"], "installed": bool(found(language)), "too_large": True}
+        return {"language": claimed[0][0]["id"], "installed": bool(found(claimed[0][0])), "missing": [], "too_large": True}
 
-    server = server_for(project, language)
+    missing = []
 
-    if server is not None:
-        server.show(target, kind, text)
+    for language, kind in claimed:
+        server = server_for(project, language)
 
-    return {"language": language["id"], "installed": server is not None}
+        if server is None:
+            missing.append(language["id"])
+        else:
+            server.show(target, kind, text)
+
+    return {"language": claimed[0][0]["id"], "installed": len(missing) < len(claimed), "missing": missing}
 
 
 def close(project, path):
     target = inside(project, path)
-    language, _ = language_of(path)
-    server = running.get((project.id, language["id"])) if language else None
 
-    if server is not None:
-        server.close(address(target))
+    for language, _ in languages_of(path):
+        server = running.get((project.id, language["id"]))
+
+        if server is not None:
+            server.close(address(target))
+
+
+# ---- questions the editor asks about a place in a file ----
+
+# Each thing that can be asked, and what a server says it can do when it can answer it
+ASKED = {
+    "textDocument/hover": "hoverProvider", "textDocument/definition": "definitionProvider", "textDocument/references": "referencesProvider",
+    "textDocument/documentSymbol": "documentSymbolProvider", "textDocument/completion": "completionProvider", "textDocument/signatureHelp": "signatureHelpProvider",
+    "textDocument/rename": "renameProvider", "textDocument/formatting": "documentFormattingProvider", "textDocument/codeAction": "codeActionProvider",
+}
+ASK_SECONDS = 8
+
+
+def with_paths(value, root):
+    """An answer with every address in it also given as a path in the project, which is how the page names a file. An
+    address outside the project gets no path. A set of changes to files is also given as one list, file by file,
+    whichever of the two shapes the server sent it in."""
+    def path_for(uri):
+        try:
+            return path_of(uri).resolve().relative_to(root).as_posix()
+        except (ValueError, OSError):
+            return None
+
+    if isinstance(value, list):
+        return [with_paths(item, root) for item in value]
+
+    if not isinstance(value, dict):
+        return value
+
+    made = {key: with_paths(inner, root) for key, inner in value.items() if key != "changes"}
+
+    for key in ("uri", "targetUri"):
+        if isinstance(value.get(key), str):
+            made["path"] = path_for(value[key])
+
+    if isinstance(value.get("changes"), dict) or isinstance(value.get("documentChanges"), list):
+        files = [{"path": path_for(uri), "edits": edits} for uri, edits in (value.get("changes") or {}).items()]
+        files += [{"path": path_for((item.get("textDocument") or {}).get("uri") or ""), "edits": item.get("edits") or []} for item in value.get("documentChanges") or [] if isinstance(item, dict) and "textDocument" in item]
+        made["files"] = [item for item in files if item["path"]]
+
+    return made
+
+
+def ask(project, path, method, params):
+    """Asks the servers that look at a file something about it, and gives back what they say. Lists from several
+    servers are joined, and for anything else the first answer stands."""
+    if method not in ASKED:
+        raise Refused("That is not something that can be asked.")
+
+    target = inside(project, path)
+    root = Path(project.path).resolve()
+    answers = []
+
+    for language, _ in languages_of(path):
+        server = running.get((project.id, language["id"]))
+
+        if server is None or server.ended or not server.can.get(ASKED[method]) or address(target) not in server.open:
+            continue
+
+        server.used = time.monotonic()
+        said = server.ask(method, {**(params or {}), "textDocument": {"uri": address(target)}}, ASK_SECONDS)
+
+        if said is not None:
+            answers.append(with_paths(said, root))
+
+    if not answers:
+        return None
+
+    if all(isinstance(said, list) for said in answers):
+        return [item for said in answers for item in said]
+
+    return answers[0]
+
+
+def place(text, position):
+    """Where in a text a line and character are, as the protocol counts them."""
+    lines = text.split("\n")
+    line = min(int(position.get("line", 0)), len(lines))
+
+    return sum(len(before) + 1 for before in lines[:line]) + min(int(position.get("character", 0)), len(lines[line]) if line < len(lines) else 0)
+
+
+def changed(text, edits):
+    """A text with a server's edits made to it, the last in the file first so the places of the others stay true."""
+    spans = sorted(((place(text, (edit.get("range") or {}).get("start") or {}), place(text, (edit.get("range") or {}).get("end") or {}), str(edit.get("newText") or "")) for edit in edits), reverse=True)
+
+    for start, end, new in spans:
+        text = text[:start] + new + text[end:]
+
+    return text
+
+
+def apply(project, files):
+    """Makes a set of changes to files on disk: a rename across the project, or a fix that reaches into other files.
+    Every file is checked first, so either all of it is done or none: a file outside the project or one the owner has
+    locked stops the whole of it."""
+    from app.runtime import locks
+
+    ready = []
+
+    for item in files:
+        target = inside(project, item["path"])
+
+        try:
+            locks.check(project.path, str(target))
+        except locks.Locked as error:
+            raise Refused(str(error))
+
+        try:
+            before = target.read_bytes().decode("utf-8")  # as bytes, so the line endings it has are seen and kept
+        except (OSError, UnicodeDecodeError):
+            raise Refused(f"{item['path']} could not be read, so nothing was changed.")
+
+        ready.append((target, changed(before.replace("\r\n", "\n"), item.get("edits") or []), "\r\n" in before))
+
+    for target, after, windows_lines in ready:
+        target.write_text(after.replace("\n", "\r\n") if windows_lines else after, encoding="utf-8", newline="")
+
+    return [item["path"] for item in files]
 
 
 def problems(project):

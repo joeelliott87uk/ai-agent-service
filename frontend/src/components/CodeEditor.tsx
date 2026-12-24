@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { rewriteCode, suggestCode, type CodeNote, type FileMarks, type CodeSettings, type Problem } from '../api';
 import { suggester } from '../assist';
 import RewriteBar from './RewriteBar';
+import { joinLanguageServers, usesAt } from '../intelProviders';
+import { APPLY_CODE, editorIsOpen } from '../applyCode';
+import type { Place } from '../intelShapes';
 import { EDITOR_ACTION } from './editorActions';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -56,7 +59,9 @@ type CodeEditorProps = {
     onSelection?: (chosen: { path: string; first: number; last: number; text: string }) => void;  // the selected lines, to point an agent at
     onResolveNote?: (id: string) => void;
     problems?: Problem[];  // what the language servers say is wrong in this file, underlined where it is
-    onText?: (path: string, text: string) => void;  // told what the file holds each time it is shown or changed, for the language servers
+    onText?: (path: string, text: string) => void;
+    onGo?: (place: Place) => void;  // opens another file of the project at a line, for going to where a name is defined
+    onUses?: (places: Place[]) => void;  // shown every use of the name at the cursor  // told what the file holds each time it is shown or changed, for the language servers
     marks?: FileMarks | null;  // the lines an agent changed that still wait to be reviewed, marked down the side
     onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
@@ -69,14 +74,16 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, problems, onText, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, problems, onText, onGo, onUses, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
     const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
     const texts = useRef(onText);
+    const going = useRef({ onGo, onUses });
 
     texts.current = onText;
+    going.current = { onGo, onUses };
     const [rewriting, setRewriting] = useState<{ range: monaco.Range; lines: [number, number] } | null>(null);  // the selection a model is being asked to rewrite
     const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path });
 
@@ -125,6 +132,33 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
                 calls.current.onSelection?.({ path: calls.current.path, first: whole.startLineNumber, last, text: model.getValueInRange(whole) });
             },
         });
+        joinLanguageServers(place => going.current.onGo?.(place));
+        made.addAction({
+            id: 'find-every-use', label: 'Find every use', keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.F12], contextMenuGroupId: 'navigation', contextMenuOrder: 1.6,
+            run: async shown => {
+                const model = shown.getModel();
+                const position = shown.getPosition();
+
+                if (model && position) going.current.onUses?.(await usesAt(model, position));
+            },
+        });
+
+        // Code an agent wrote in the chat is put in at the cursor, in place of whatever is selected, as one step
+        const put = (event: Event) => {
+            const text = (event as CustomEvent<string>).detail;
+            const chosen = made.getSelection();
+
+            if (!chosen || !made.getModel()) return;
+
+            made.pushUndoStop();
+            made.executeEdits('apply-code', [{ range: chosen, text, forceMoveMarkers: true }]);
+            made.pushUndoStop();
+            made.focus();
+        };
+
+        window.addEventListener(APPLY_CODE, put);
+        editorIsOpen(true);
+
         // A model rewrites what is selected, where it stands. With nothing selected it is the line the cursor is on
         made.addAction({
             id: 'rewrite-selection', label: 'Rewrite the selection with a model', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], contextMenuGroupId: 'navigation', contextMenuOrder: 0.5,
@@ -162,6 +196,8 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
 
         return () => {
             window.removeEventListener(EDITOR_ACTION, act);
+            window.removeEventListener(APPLY_CODE, put);
+            editorIsOpen(false);
             calls.current.onPlace?.(null);
             made.dispose();
             monaco.editor.getModels().filter(model => model.uri.scheme === 'project').forEach(model => model.dispose());
