@@ -27,7 +27,7 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
     const [error, setError] = useState('');
     const [busy, setBusy] = useState('');  // the name or address being worked on
     const [waiting, setWaiting] = useState<{ name: string; address: string } | null>(null);  // a sign-in that is open in another window
-    const [wants, setWants] = useState<{ name: string; url: string; at: string | null } | null>(null);  // a service that needs a key pasted
+    const [wants, setWants] = useState<{ name: string; url: string; at: string | null; note?: string | null } | null>(null);  // a service that needs a key pasted
     const [pasted, setPasted] = useState('');
     const [address, setAddress] = useState('');
     const [keyName, setKeyName] = useState('');
@@ -100,7 +100,7 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
                 setWants(null);
                 setPasted('');
             } else if (made.needs_key) {
-                setWants({ name: made.name, url, at: made.key_at ?? null });  // no sign-in to open: the key is asked for here
+                setWants({ name: made.name, url, at: made.key_at ?? null, note: made.key_note });  // no sign-in to open: the key is asked for here
             } else if (made.sign_in) {
                 setWaiting({ name: made.name, address: made.sign_in });
                 window.open(made.sign_in, 'tool-server-sign-in', 'width=560,height=760');
@@ -162,7 +162,7 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
                         <div className="toolKeyText">
                             <strong>{wants.name} is connected with a key.</strong> It has no sign-in page an app can open.{' '}
                             {wants.at ? <>Make a key at <a href={wants.at} target="_blank" rel="noreferrer">{wants.at.replace('https://', '')}</a>, </> : 'Make a key in your account there, '}
-                            give it only what your agents should be able to do, and paste it here. It is kept with your secrets and never shown again.
+                            and paste it here. It is kept with your secrets and never shown again. {wants.note ?? 'Give it what your agents should be able to do, and no more.'}
                         </div>
                         <input type="password" value={pasted} aria-label={`Key from ${wants.name}`} placeholder="Paste the key" autoComplete="off" spellCheck={false} onChange={e => setPasted(e.target.value)} />
                         <button type="submit" className="secondaryButton" disabled={busy !== '' || pasted.trim().length < 8}>{busy === wants.url ? 'Connecting…' : 'Connect'}</button>
@@ -189,6 +189,7 @@ export default function ToolLibrary({ onClose }: { onClose: () => void }) {
                             ) : (
                                 <button type="button" className="secondaryButton" disabled={busy !== ''} onClick={() => check(server.name)}>{busy === server.name ? 'Checking…' : 'Check'}</button>
                             )}
+                            {server.url && server.secrets.length > 0 && <button type="button" className="linkButton toolChange" title="Paste a different key, for example one that allows more" onClick={() => setWants({ name: server.name, url: server.url!, at: server.key_at ?? null, note: server.key_note })}>Change key</button>}
                             <button type="button" className="treeButton" aria-label={`Remove ${server.name}`} title="Remove" onClick={() => act(() => deleteToolServer(server.name), 'Could not remove the tool server')}><Trash2 size={14} /></button>
                         </li>
                     ))}

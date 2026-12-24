@@ -168,7 +168,12 @@ def shells():
     return found
 
 
-NOT_PASSED_ON = {"DATABASE_URL"}  # where this service keeps its own data. A project that reads the same name would write into it
+# What a terminal is not given of this service's own settings. DATABASE_URL is where the service keeps its own data: a
+# project that reads the same name would write into it. The GitHub ones are the token this service uses for its own
+# work on GitHub, which is usually cut down to a few repositories: git and gh take such a token over the owner's own
+# sign-in, so with it in a terminal the owner could do less than they can anywhere else, such as not make a repository.
+# A project that sets any of these in its own .env still gets its own.
+NOT_PASSED_ON = {"DATABASE_URL", "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 PROJECT_FILE = ".env"  # a project's own settings, which its terminals are given the way an editor gives them
 
 

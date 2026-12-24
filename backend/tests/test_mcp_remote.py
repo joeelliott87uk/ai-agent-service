@@ -256,6 +256,7 @@ def test_a_key_pasted_on_the_page_is_kept_as_a_secret_and_connects_the_service(s
 def test_github_is_known_to_need_a_key_and_where_to_make_one():
     assert mcp.key_at("https://api.githubcopilot.com/mcp/") == "https://github.com/settings/personal-access-tokens"
     assert mcp.key_at("https://mcp.example.com") is None
+    assert "Administration to Read and write" in mcp.key_note("https://api.githubcopilot.com/mcp/") and mcp.key_note("https://mcp.example.com") is None
 
 
 # The library.

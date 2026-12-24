@@ -124,6 +124,25 @@ describe('the MCP library', () => {
     await vi.waitFor(() => expect(screen.queryByRole('form', { name: 'Key for github' })).not.toBeInTheDocument());
   });
 
+  it('lets the key of a service be changed, and says what the key must allow', async () => {
+    const user = userEvent.setup();
+    const github = { name: 'github', command: '', secrets: ['GITHUB_MCP_KEY'], url: 'https://api.githubcopilot.com/mcp/', enabled: true, signed_in: false, key_at: 'https://github.com/settings/personal-access-tokens', key_note: 'To let them make new repositories, give it access to All repositories and set Administration to Read and write.' };
+    vi.mocked(api.getToolServers).mockResolvedValue([github]);
+    vi.mocked(api.connectToolServer).mockResolvedValue({ name: 'github', connected: true, tools });
+    render(<ToolLibrary onClose={vi.fn()} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Change key' }));
+
+    const form = within(screen.getByRole('form', { name: 'Key for github' }));
+
+    expect(form.getByText(/set Administration to Read and write/)).toBeInTheDocument();
+
+    await user.type(form.getByLabelText('Key from github'), 'a-key-that-allows-more');
+    await user.click(form.getByRole('button', { name: 'Connect' }));
+
+    expect(api.connectToolServer).toHaveBeenCalledWith('https://api.githubcopilot.com/mcp/', 'github', null, 'a-key-that-allows-more');
+  });
+
   it('checks a server, keeps one out of the agents\' way, and removes one', async () => {
     const user = userEvent.setup();
     render(<ToolLibrary onClose={vi.fn()} />);

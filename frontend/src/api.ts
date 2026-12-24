@@ -789,14 +789,14 @@ export async function generateHeadshot(request: HeadshotRequest): Promise<{ url:
 // url is set for a server at an address on the internet, and command for one that is a program on this computer.
 // signed_in says whether the owner has signed in to a server at an address, and is null for a program.
 // enabled false keeps it connected and offers none of its tools to agents
-export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null };
+export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null; key_at?: string | null; key_note?: string | null };  // key_note is what to know about making a key for it, such as what the key must allow
 
 // A service known to run a tool server of its own, to connect with one press. connected_as is its name here once it is
 export type CatalogEntry = { name: string; title: string; url: string; about: string; connected_as: string | null };
 
 // How connecting a server at an address went: connected, with what it offers, or the address of the service's own sign-in page
 // needs_key says the service has no sign-in an app can use, and wants a key made there; key_at is where to make one, when known
-export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null };
+export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null; key_note?: string | null };
 
 export async function getToolCatalog(): Promise<CatalogEntry[]> {
   const response = await fetch('/api/mcp/catalog');
