@@ -23,7 +23,7 @@ def test_tools_are_sent_as_strict_functions_and_nothing_else():
         "name": "add",
         "strict": True,
         "description": "Add",
-        "parameters": {"type": "object"},
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},  # closed up as the tool was made
     }]
 
 

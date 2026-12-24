@@ -199,8 +199,8 @@ def tools(engine, project_id, author, run_id):
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "The file, as a path inside the project."},
-                    "line": {"type": "integer", "minimum": 1, "description": "The line the comment is about, or the first of them."},
-                    "end_line": {"type": "integer", "minimum": 1, "description": "The last line, when it is about more than one."},
+                    "line": {"type": "integer", "description": "The line the comment is about, or the first of them. Lines are counted from 1."},
+                    "end_line": {"type": "integer", "description": "The last line, when it is about more than one."},
                     "comment": {"type": "string", "description": "What you have to say about those lines."},
                 },
                 "required": ["path", "line", "comment"],

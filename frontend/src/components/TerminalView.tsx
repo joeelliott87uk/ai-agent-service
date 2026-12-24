@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { remember } from '../history';
-import { joinTerminal, replayGuard, type Joined } from '../terminal';
+import { joinTerminal, linksIn, replayGuard, type Joined } from '../terminal';
 
 // What draws a terminal is xterm.js, the same as in VS Code. It is loaded from this app's own files, and only when a
 // terminal is first shown.
@@ -91,6 +91,18 @@ export default function TerminalView({ projectId, id, name = 'Terminal', dark, f
         terminal.loadAddon(fitter);
         terminal.open(host.current!);
         terminal.onData(guard.typed);
+        // A web address a program prints, such as the one a server says it is running at, opens on a click
+        terminal.registerLinkProvider({
+            provideLinks(row, done) {
+                const text = terminal.buffer.active.getLine(row - 1)?.translateToString(true) ?? '';
+
+                done(linksIn(text).map(link => ({
+                    text: link.url,
+                    range: { start: { x: link.start + 1, y: row }, end: { x: link.end, y: row } },
+                    activate: () => { window.open(link.url, '_blank', 'noopener'); },
+                })));
+            },
+        });
         terminal.attachCustomKeyEventHandler(e => {
             if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey)) return true;
 

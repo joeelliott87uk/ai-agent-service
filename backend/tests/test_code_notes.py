@@ -262,3 +262,81 @@ def test_an_agent_runs_the_tests_only_after_a_yes_and_is_told_the_end_of_what_th
 
     assert told.startswith("Unit tests: failed with exit code 1.") and "2 passed, 1 failed" in told
     assert checks.listing(project)[0]["state"] == "failed"  # and the page shows the same result
+
+
+# ---- found with a real model: OpenAI refuses a whole request when one tool's shape is not strict ----
+
+def not_strict(shape, where="/"):
+    """Where a tool's arguments break the rules the strictest model sets: every object closed, every property required."""
+    wrong = []
+
+    if shape.get("type") == "object":
+        if shape.get("additionalProperties") is not False:
+            wrong.append(f"{where}: additionalProperties must be false")
+
+        if sorted(shape.get("required") or []) != sorted(shape.get("properties") or {}):
+            wrong.append(f"{where}: every property must be required")
+
+        for name, inner in (shape.get("properties") or {}).items():
+            wrong += not_strict(inner, f"{where}{name}/")
+
+    if shape.get("type") == "array" and isinstance(shape.get("items"), dict):
+        wrong += not_strict(shape["items"], f"{where}items/")
+
+    return wrong
+
+
+def test_every_tool_an_agent_is_given_has_the_strict_shape_whatever_provider_it_is_for(session, project):
+    from app.runtime import mcp, workflows
+    from app.tools.catalog import build_tools
+
+    class Row:
+        name = "server"
+
+    class Server:
+        def listed(self):
+            return [{"name": "anything", "inputSchema": {"type": "object", "properties": {"loose": {"type": "string"}}}}]
+
+    given = [*code_notes.tools(session.get_bind(), project.id, "Luna", None), workflows.proposal_tool(lambda *args, **kwargs: None), *mcp.offered(Row(), Server())]
+    given += build_tools(None)
+
+    assert len(given) > 8
+    assert {tool.name: not_strict(tool.parameters) for tool in given if not_strict(tool.parameters)} == {}
+
+
+def test_a_tool_written_loosely_is_closed_up_as_it_is_made_and_a_strict_one_is_left_alone():
+    from app.runtime.types import Tool, closed
+
+    loose = {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "mode": {"type": "string", "enum": ["a", "b"]}, "where": {"type": "object", "properties": {"x": {"type": "number"}}}, "many": {"type": "array", "items": {"type": "object", "properties": {"n": {"type": "integer"}}}}}, "required": ["path"]}
+    made = Tool(name="t", description="d", parameters=loose, function=lambda **given: given).parameters
+
+    assert not_strict(made) == [] and made["required"] == ["path", "line", "mode", "where", "many"]
+    assert made["properties"]["path"] == {"type": "string"} and made["properties"]["line"]["type"] == ["integer", "null"]
+    assert made["properties"]["mode"]["enum"] == ["a", "b", None]
+    assert loose["required"] == ["path"]  # what it was made from is not changed under whoever wrote it
+
+    strict = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}
+
+    assert closed(strict) == strict
+    assert closed({"type": "object", "properties": {}}) == {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+
+
+def test_a_comment_on_one_line_is_made_with_the_last_line_left_as_nothing(session, project, folder):
+    comment = next(tool for tool in code_notes.tools(session.get_bind(), project.id, "Luna", None) if tool.name == "comment_on_code")
+
+    assert comment.parameters["properties"]["end_line"]["type"] == ["integer", "null"] and "end_line" in comment.parameters["required"]
+    assert "line 2." in comment.function(path="src/app.py", line=2, end_line=None, comment="Read this from a setting.")
+
+
+def test_an_argument_left_out_and_one_given_as_null_are_the_same_to_a_tool():
+    import asyncio
+
+    from app.runtime.loop import check_arguments, execute
+    from app.runtime.types import Tool
+
+    tool = Tool(name="t", description="d", parameters={"type": "object", "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path"]}, function=lambda path, limit=50: f"{path} {limit}")
+
+    assert check_arguments(tool, {"path": "a"}) is None and check_arguments(tool, {"path": "a", "limit": None}) is None  # as one model sends it, and as another does
+    assert check_arguments(tool, {"limit": 3}) == "'path' is a required property" and check_arguments(tool, {"path": "a", "more": 1}) is not None
+    assert asyncio.run(execute(tool, {"path": "a"})) == "a 50" and asyncio.run(execute(tool, {"path": "a", "limit": None})) == "a 50"
+    assert asyncio.run(execute(tool, {"path": "a", "limit": 3})) == "a 3"

@@ -17,3 +17,4 @@ backend/bench_runs.jsonl
 backend/currency_rate.json
 backend/smoke.png
 *.tsbuildinfo
+backend/logs/

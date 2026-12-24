@@ -1,5 +1,8 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
@@ -53,8 +56,28 @@ from app.providers.registry import load_models
 from app.tools import browser_tools, dev_server
 
 
+def keep_a_log():
+    """Writes what the server logs to a file as well as its window: backend/logs/server.log, and the one before it when
+    that fills. A failure is then there to be read afterwards, by the owner or by whoever is helping them."""
+    try:
+        folder = Path(__file__).parent / "logs"
+        folder.mkdir(exist_ok=True)
+        kept = RotatingFileHandler(folder / "server.log", maxBytes=2_000_000, backupCount=1, encoding="utf-8")
+        kept.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        kept.set_name("server-log-file")
+
+        for name in ("uvicorn.error", "app"):
+            logger = logging.getLogger(name)
+
+            if not any(handler.get_name() == "server-log-file" for handler in logger.handlers):
+                logger.addHandler(kept)
+    except OSError:
+        pass  # a log that cannot be written must not stop the server
+
+
 @asynccontextmanager
 async def lifespan(app):
+    keep_a_log()
     init_db()
 
     with SessionLocal() as session:

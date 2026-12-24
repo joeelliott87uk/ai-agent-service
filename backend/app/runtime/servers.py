@@ -180,6 +180,50 @@ def can_import(python, modules, clock=time.monotonic):
     return answer
 
 
+REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+ASK_INSTALLED = (
+    "import sys, importlib.metadata as m\n"
+    "missing = []\n"
+    "for name in sys.argv[1:]:\n"
+    "    try: m.version(name)\n"
+    "    except m.PackageNotFoundError: missing.append(name)\n"
+    "print(' '.join(missing))"
+)
+
+
+def listed_packages(file):
+    """The packages a requirements file names, without versions, comments, options or lines that point somewhere else."""
+    try:
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ()
+
+    found = [REQUIREMENT.match(line.split("#", 1)[0]) for line in lines if not line.lstrip().startswith(("-", "#", "git+", "http"))]
+
+    return tuple(dict.fromkeys(match.group(1) for match in found if match))[:200]
+
+
+def missing_packages(python, names, clock=time.monotonic):
+    """Which of these packages this Python does not have, asked of the Python itself and kept briefly. None when it
+    could not be asked."""
+    if not names:
+        return ()
+
+    key = ("has", python, names)
+    when, answer = checked.get(key, (None, None))
+
+    if when is None or clock() - when > CHECKS_KEPT_SECONDS:
+        try:
+            done = subprocess.run([python, "-c", ASK_INSTALLED, *names], capture_output=True, timeout=CHECK_SECONDS)
+            answer = tuple(done.stdout.decode("utf-8", "replace").split()) if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            answer = None
+
+        checked[key] = (clock(), answer)
+
+    return answer
+
+
 def python_server(folder, project):
     for file in PYTHON_FILES:
         try:
@@ -196,6 +240,10 @@ def python_server(folder, project):
             python, real = own_python(folder, project)
             listed = (folder / "requirements.txt").is_file()
             install = f"{python} -m pip install -r requirements.txt" if listed else f"{python} -m pip install {' '.join(kind['needs'])}"
+            # Every package the project itself lists has to be there, not only the ones any server of this kind needs:
+            # one missing, and the server starts and then stops at the first file that imports it
+            lacking = missing_packages(real, listed_packages(folder / "requirements.txt")) if real and listed else ()
+            ready = bool(real) and can_import(real, kind["needs"]) and not lacking
             module = file[:-3].replace("/", ".")
             # A file that imports its own folder by name, as in "from backend.config import settings", only runs from
             # the folder above, as backend.main. Started from inside its folder it stops at that import
@@ -210,7 +258,7 @@ def python_server(folder, project):
                 **({"runs_in": ""} if rooted else {}),  # the folder the command is run in, when it is not the one the server was found in
                 "needs": [
                     need("Python is installed", real),
-                    need("Its packages are installed", real and can_import(real, kind["needs"]), install if real else None),
+                    need("Its packages are installed" if ready or not lacking else f"Its packages are installed (missing: {', '.join(lacking[:6])}{' and more' if len(lacking) > 6 else ''})", ready, install if real else None),
                 ],
             }
 
@@ -270,6 +318,17 @@ THIS_COMPUTER = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
 NEVER_INSIDE = ("deny", "sameorigin")  # what a page says when it will not be shown inside another site's page
 
 
+def ways_to(address):
+    """The same address by each way this computer can be named. "localhost" is two places, an old one and a new one, and
+    a server listens at whichever its maker chose: Vite on Windows takes the new one, most others the old. A browser
+    tries both, so this does too."""
+    for name in ("//localhost", "//0.0.0.0"):
+        if name + ":" in address or address.endswith(name) or name + "/" in address:
+            return [address.replace(name, other, 1) for other in ("//127.0.0.1", "//[::1]")]
+
+    return [address]
+
+
 def answering(address, seconds=ANSWER_SECONDS):
     """How an address on this computer answers, so the live view can say why it shows nothing: whether anything answers
     there at all, what it answered, and whether the page lets itself be shown inside another page. A browser says the
@@ -283,12 +342,20 @@ def answering(address, seconds=ANSWER_SECONDS):
     if not here:  # the name is read the way the request will read it, so a name that only starts like this computer's does not pass
         raise Refused("Only an address on this computer can be looked at.")
 
-    try:
-        with ASKER.open(urllib.request.Request(address.replace("//localhost", "//127.0.0.1", 1), method="GET"), timeout=seconds) as reply:
-            status, said = reply.status, reply.headers
-    except urllib.error.HTTPError as error:  # it answered, with something other than a page
-        status, said = error.code, error.headers
-    except (OSError, ValueError):
+    status = said = None
+
+    for tried in ways_to(address):
+        try:
+            with ASKER.open(urllib.request.Request(tried, method="GET"), timeout=seconds) as reply:
+                status, said = reply.status, reply.headers
+        except urllib.error.HTTPError as error:  # it answered, with something other than a page
+            status, said = error.code, error.headers
+        except (OSError, ValueError):
+            continue
+
+        break
+
+    if status is None:
         return {"answers": False, "status": None, "shows_inside": False}
 
     inside = (said.get("X-Frame-Options") or "").strip().lower() not in NEVER_INSIDE and "frame-ancestors" not in (said.get("Content-Security-Policy") or "").lower()

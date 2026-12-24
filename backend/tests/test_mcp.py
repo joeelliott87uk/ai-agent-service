@@ -161,3 +161,39 @@ def test_a_server_with_one_tool_for_everything_is_judged_by_the_operation_each_c
 
     assert can_remember("host_execute", {"arguments": '{"operation": "vps_snapshots_create"}'}) is True
     assert can_remember("host_execute", {"arguments": '{"operation": "vps_backups_restore"}'}) is False  # asked every time
+
+
+# ---- found after phase 5 was tried with real services ----
+
+def test_tool_names_too_long_or_the_same_are_told_apart_and_odd_entries_are_left_out():
+    class Row:
+        name = "github"
+
+    class Server:
+        def listed(self):
+            long = "x" * 70
+            return [{"name": long + "_one"}, {"name": long + "_two"}, {"name": "a.b"}, {"name": "a b"}, "not a tool", {"description": "no name"}]
+
+    made = mcp.offered(Row(), Server())
+    names = [tool.name for tool in made]
+
+    assert len(made) == 4 and len(set(names)) == 4 and all(len(name) <= 64 for name in names)
+
+
+def test_a_server_that_breaks_in_an_unexpected_way_never_stops_a_chat(session, monkeypatch):
+    mcp.save(session, None, "broken", "python broken.py", [])
+    monkeypatch.setattr(mcp, "running", lambda row, secrets: (_ for _ in ()).throw(KeyError("what a server sent")))
+
+    assert mcp.tools(session, None) == []
+
+
+def test_only_so_many_connected_tools_are_offered_at_once(session, monkeypatch):
+    class Many:
+        def listed(self):
+            return [{"name": f"tool_{number}"} for number in range(60)]
+
+    mcp.save(session, None, "one", "python one.py", [])
+    mcp.save(session, None, "two", "python two.py", [])
+    monkeypatch.setattr(mcp, "running", lambda row, secrets: Many())
+
+    assert len(mcp.tools(session, None)) == mcp.MOST_OFFERED

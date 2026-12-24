@@ -10,6 +10,13 @@ LOG = logging.getLogger("uvicorn.error")
 GENERIC_ERROR = "The run failed unexpectedly. The server log has the details."
 
 
+def explained(error):
+    """What went wrong, in the error's own words, so the owner does not have to go to the log to find out."""
+    said = " ".join(str(error).split())[:400]
+
+    return f"The run failed: {type(error).__name__}{': ' + said if said else ''}. The server log (backend/logs/server.log) has the rest."
+
+
 class Job:
     """One chat that runs in the background, so closing or refreshing the page does not end it."""
 
@@ -57,10 +64,10 @@ class Jobs:
             job.status = "failed"
             job.error = "The run was cancelled."
             raise
-        except Exception:
+        except Exception as error:
             LOG.exception("A background run failed")
             job.status = "failed"
-            job.error = GENERIC_ERROR
+            job.error = explained(error)
         finally:
             job.finished = time.monotonic()
 

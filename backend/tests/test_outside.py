@@ -457,3 +457,38 @@ def test_a_tool_is_installed_in_a_terminal_the_owner_can_watch(session, project,
     assert made.status_code == 201 and made.json()["terminal"]["name"] == "Install Claude Code"
     assert wait_for(lambda: b"installing" in terminals.find(project.id, made.json()["terminal"]["id"]).kept)
     assert none.status_code == 422 and "There is no install command for that tool" in none.json()["detail"]
+
+
+def test_a_tool_is_never_handed_this_apps_own_paid_keys_so_it_uses_the_plan_it_is_signed_in_with(session, project, folder, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "this-apps-own-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "this-apps-other-key")
+    monkeypatch.setenv("KEPT_SETTING", "still-here")
+    seen = {}
+    real = terminals.start
+
+    def watched(*args, **kwargs):
+        made = real(*args, **kwargs)
+        seen.update(made.shell_environment if hasattr(made, "shell_environment") else {})
+        seen["without"] = kwargs.get("without")
+
+        return made
+
+    monkeypatch.setattr(outside.terminals, "start", watched)
+    row, sitting = started(session, project, monkeypatch, folder)
+
+    assert "ANTHROPIC_API_KEY" in seen["without"] and "OPENAI_API_KEY" in seen["without"]  # a tool the owner added: every paid key is held back
+    assert "ANTHROPIC_API_KEY" in outside.KNOWN[0]["own_keys"] and "OPENAI_API_KEY" in outside.KNOWN[1]["own_keys"]
+    assert terminals.held_back({"Anthropic_Api_Key": "x", "PATH": "/bin", "KEPT_SETTING": "y"}, ("ANTHROPIC_API_KEY",)) == {"PATH": "/bin", "KEPT_SETTING": "y"}
+
+    stop(folder, row)
+
+
+def test_a_terminal_started_without_a_setting_does_not_have_it(session, project, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "this-apps-own-key")
+    monkeypatch.setenv("KEPT_SETTING", "still-here")
+    show = f'"{sys.executable}" -c "import os; print(os.environ.get(\'ANTHROPIC_API_KEY\', \'no-key\'), os.environ.get(\'KEPT_SETTING\'))"'
+
+    made = terminals.start(project, run=show, name="Shows", without=("anthropic_api_key",))
+
+    assert wait_for(lambda: b"no-key still-here" in made.kept)
+    assert b"this-apps-own-key" not in made.kept
