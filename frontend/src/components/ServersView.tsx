@@ -26,7 +26,7 @@ export default function ServersView({ run, onTerminal }: ServersViewProps) {
 
     return (
         <section className="accessView" aria-label="Servers">
-            <p className="codeHint">Found by the files in this project and the folders under it. Green is ready, amber needs one thing put right, red cannot start.</p>
+            <p className="codeHint">Found by the files in this project and the folders under it. Green is ready or answering, amber needs one thing put right, red cannot start.</p>
             {run.error && <div className="agentError" role="alert">{run.error}</div>}
 
             <div className="accessList">
@@ -61,6 +61,12 @@ export default function ServersView({ run, onTerminal }: ServersViewProps) {
                                 </li>
                             ))}
                         </ul>
+                        {server.proof && (
+                            <div className={`serverProof ${server.proof.answered ? 'met' : ''}`} role="note" aria-label={`Last check of ${server.name}`}>
+                                <div className="serverProofLine">{server.proof.answered ? <Check size={13} /> : <X size={13} />}<span>{server.proof.answered ? 'Started and answered when checked' : 'Did not start when checked'}</span></div>
+                                {server.proof.why && <pre>{server.proof.why}</pre>}
+                            </div>
+                        )}
                     </div>
                 ))}
                 {servers.length === 0 && <div className="codeNone">Nothing here was recognised as a server. Add the command that starts yours.</div>}
@@ -77,7 +83,10 @@ export default function ServersView({ run, onTerminal }: ServersViewProps) {
                     </div>
                 </form>
             ) : (
-                <button type="button" className="secondaryButton" onClick={() => setAdding(EMPTY)}>Add a server of your own</button>
+                <div className="serverActions">
+                    <button type="button" className="secondaryButton" disabled={busy || servers.length === 0} title="Starts each one, waits for it to answer and stops it again" onClick={run.prove}>{busy ? 'Working…' : 'Check that they start'}</button>
+                    <button type="button" className="secondaryButton" onClick={() => setAdding(EMPTY)}>Add a server of your own</button>
+                </div>
             )}
         </section>
     );

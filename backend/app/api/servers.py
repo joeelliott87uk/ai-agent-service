@@ -91,6 +91,14 @@ def start_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Dep
     return done(lambda: servers.start(project, body.key).shown())
 
 
+@router.post("/projects/{project_id}/servers/prove")
+def prove_servers(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Starts each server that is not running, waits for it to answer, and stops it again. Says for each whether it did."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: servers.prove(project))
+
+
 @router.post("/projects/{project_id}/servers/stop", status_code=204)
 def stop_server(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
     servers.stop(project_for(session, project_id, user), body.key)
@@ -131,5 +139,8 @@ def new_project(body: NewProject, session: Session = Depends(get_session), user=
     """Makes a new project of the chosen stack and starts setting it up. Answers with the project, and the terminal its
     set-up runs in when it has one."""
     project, terminal = done(lambda: stacks.create(session, owner_of(user), body.name, body.stack, body.where, body.git))
+
+    if servers.PROVE_NEW_PROJECTS:
+        servers.prove_once_set_up(project, terminal)  # so a project that does not start is known now, not in the middle of work
 
     return {"project": projects.shown(session, project), "terminal": terminal.shown() if terminal else None}

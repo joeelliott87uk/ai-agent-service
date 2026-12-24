@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.persistence.database import get_session
-from app.runtime import folders, stacks, terminals
+from app.runtime import folders, stacks, terminals, servers
 from app.tools import file_tools
 from main import app
 
@@ -13,7 +13,9 @@ pytestmark = pytest.mark.skipif(terminals.WINDOWS, reason="these run real comman
 
 
 @pytest.fixture(autouse=True)
-def nothing_left_running():
+def nothing_left_running(monkeypatch):
+    monkeypatch.setattr(servers, "PROVE_NEW_PROJECTS", False)  # proving starts real servers, which has its own tests
+
     yield
 
     terminals.close_all()

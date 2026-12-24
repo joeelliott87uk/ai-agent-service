@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.persistence.database import get_session
+from app.persistence.models import Project
 from app.runtime import folders, servers, terminals
 from app.tools import file_tools
 from main import app
@@ -17,6 +18,7 @@ pytestmark = pytest.mark.skipif(terminals.WINDOWS, reason="these run real comman
 def nothing_left_running():
     servers.running.clear()
     servers.checked.clear()
+    servers.proved.clear()
 
     yield
 
@@ -370,3 +372,138 @@ def test_only_an_address_on_this_computer_is_looked_at(client, folder):
         assert client.get(f"/projects/{project}/servers/answering", params={"address": address}).status_code == 422, address
 
     assert client.get(f"/projects/{project}/servers/answering", params={"address": f"http://127.0.0.1:{servers.free_port()}"}).json()["answers"] is False
+
+
+# A Python server whose code imports its own folder by name.
+
+def python_app(folder, imports):
+    (folder / "backend").mkdir(parents=True, exist_ok=True)
+    (folder / "backend" / "main.py").write_text(f"from fastapi import FastAPI\n{imports}\n\napp = FastAPI()\n", encoding="utf-8")
+
+
+def test_a_server_that_imports_its_own_folder_by_name_is_started_from_the_folder_above(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(servers, "can_import", lambda python, modules: True)
+    python_app(folder, "from backend.config import settings")
+    kept = folder / "backend" / ".venv" / "bin"
+    kept.mkdir(parents=True)
+    (kept / "python").write_text("", encoding="utf-8")
+
+    server = client.get(f"/projects/{opened(client, folder)['id']}/servers").json()[0]
+
+    assert (server["key"], server["folder"], server["runs_in"]) == ("FastAPI:backend", "backend", "")  # found in backend, run from the project
+    assert server["command"] == "backend/.venv/bin/python -m uvicorn backend.main:app --reload --port {port}"  # its own Python, as seen from there
+
+
+@pytest.mark.parametrize("imports", ["from config import settings", "import backends.config", "from .config import settings", "# from backend.config import settings is how it used to be"[2:].replace("from", "frm")])
+def test_a_server_that_does_not_is_started_in_its_own_folder_as_before(client, folder, monkeypatch, imports):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(servers, "can_import", lambda python, modules: True)
+    python_app(folder, imports)
+
+    server = client.get(f"/projects/{opened(client, folder)['id']}/servers").json()[0]
+
+    assert "runs_in" not in server and server["command"] == "python -m uvicorn main:app --reload --port {port}"
+
+
+def test_a_server_found_at_the_top_of_the_project_is_never_moved_above_it(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(servers, "can_import", lambda python, modules: True)
+    (folder / "main.py").write_text(f"from fastapi import FastAPI\nimport {folder.name}.config\napp = FastAPI()\n", encoding="utf-8")
+
+    assert "runs_in" not in client.get(f"/projects/{opened(client, folder)['id']}/servers").json()[0]
+
+
+def test_the_command_of_such_a_server_really_runs_in_the_folder_above(client, folder, monkeypatch):
+    monkeypatch.setattr(servers.shutil, "which", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(servers, "can_import", lambda python, modules: True)
+    monkeypatch.setattr(servers, "PYTHON_KINDS", ({**servers.PYTHON_KINDS[0], "start": "pwd; echo {module}; sleep 30"},))  # stands in for the server: it says where it was run
+    python_app(folder, "import backend.config")
+    project = opened(client, folder)
+    terminal = client.post(f"/projects/{project['id']}/servers/start", json={"key": "FastAPI:backend"}).json()
+
+    said = wait_for(lambda: (lambda text: text if "backend.main" in text else None)(terminals.find(uuid.UUID(project["id"]), terminal["id"]).text()))
+
+    assert f"{folder}\r\n" in said and f"{folder / 'backend'}" not in said
+
+
+# A server that is running with nothing answering, and proving that servers start.
+
+def test_a_server_that_runs_and_does_not_answer_shows_amber_not_green(client, folder):
+    project = opened(client, folder)
+    path = f"/projects/{project['id']}/servers"
+    dead = servers.free_port()
+    client.put(f"{path}/own", json={"servers": [{"name": "Api", "folder": "", "command": f"echo Uvicorn running on http://127.0.0.1:{dead}; sleep 60"}]})
+    client.post(f"{path}/start", json={"key": "own:0"})
+
+    found = wait_for(lambda: next((server for server in client.get(path).json() if server["address"]), None))
+
+    assert (found["state"], found["answers"], found["light"]) == ("running", False, "amber")
+
+
+def test_a_server_that_runs_and_answers_shows_green(client, folder, page):
+    address, _ = page
+    project = opened(client, folder)
+    path = f"/projects/{project['id']}/servers"
+    client.put(f"{path}/own", json={"servers": [{"name": "Site", "folder": "", "command": f"echo ready at {address}; sleep 60"}]})
+    client.post(f"{path}/start", json={"key": "own:0"})
+
+    found = wait_for(lambda: next((server for server in client.get(path).json() if server["address"]), None))
+
+    assert (found["answers"], found["light"]) == (True, "green")
+
+
+def test_proving_starts_each_server_says_which_answered_and_why_one_did_not_and_leaves_them_stopped(client, folder, page):
+    address, _ = page
+    project = opened(client, folder)
+    path = f"/projects/{project['id']}/servers"
+    (folder / "not-there").mkdir()
+    client.put(f"{path}/own", json={"servers": [
+        {"name": "Site", "folder": "", "command": f"echo ready at {address}; sleep 60"},
+        {"name": "Api", "folder": "", "command": "echo Traceback; echo \"ModuleNotFoundError: No module named 'backend'\"; exit 1"},
+        {"name": "Gone", "folder": "not-there", "command": "sleep 1"},
+    ]})
+    (folder / "not-there").rmdir()  # it was there when the server was added, and has gone since
+
+    found = client.post(f"{path}/prove").json()
+
+    assert [(proof["name"], proof["answered"]) for proof in found] == [("Site", True), ("Api", False), ("Gone (not-there)", False)]
+    assert found[0]["address"] == address and found[0]["why"] is None
+    assert found[1]["why"].endswith("ModuleNotFoundError: No module named 'backend'")  # what it printed last, where the reason is
+    assert found[2]["why"] == "Not started: its folder is in the project is not so yet."
+
+    after = client.get(path).json()
+
+    assert [server["state"] for server in after] == ["stopped", "stopped", "stopped"] and terminals.open_terminals == {}
+    assert [server["proof"]["answered"] for server in after] == [True, False, False]  # shown with each server from then on
+
+
+def test_a_server_that_never_says_where_it_is_fails_its_proof_in_the_time_given(client, folder, session):
+    project = opened(client, folder)
+    client.put(f"/projects/{project['id']}/servers/own", json={"servers": [{"name": "Quiet", "folder": "", "command": "sleep 60"}]})
+
+    found = servers.prove(session.get(Project, uuid.UUID(project["id"])), seconds=1, pause=0.1)
+
+    assert found == [{"key": "own:0", "name": "Quiet", "answered": False, "address": None, "why": "It printed nothing in 1 seconds."}]
+
+
+def test_a_new_project_has_its_servers_proved_once_its_set_up_has_finished(client, folder, session, page):
+    address, _ = page
+    project = opened(client, folder)
+    client.put(f"/projects/{project['id']}/servers/own", json={"servers": [{"name": "Site", "folder": "", "command": f"echo ready at {address}; sleep 60"}]})
+    made = session.get(Project, uuid.UUID(project["id"]))
+    set_up = terminals.start(made, run="sleep 0.3", name="Setting up")
+
+    servers.prove_once_set_up(made, set_up, pause=0.1).join(timeout=30)
+
+    assert servers.proved[(made.id, "own:0")]["answered"] is True
+
+
+def test_a_set_up_that_failed_is_not_followed_by_a_proof(client, folder, session):
+    project = opened(client, folder)
+    made = session.get(Project, uuid.UUID(project["id"]))
+    set_up = terminals.start(made, run="exit 2", name="Setting up")
+
+    servers.prove_once_set_up(made, set_up, pause=0.1).join(timeout=30)
+
+    assert (made.id, "own:0") not in servers.proved and servers.proved == {}

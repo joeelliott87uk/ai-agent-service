@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { fixServer, getServers, setOwnServers, startServer, stopServer, type OwnServer, type ProjectServer, type TerminalInfo } from './api';
+import { proveServers, fixServer, getServers, setOwnServers, startServer, stopServer, type OwnServer, type ProjectServer, type TerminalInfo } from './api';
 
 const LOOK_MS = 2000;  // how often the page asks how the servers stand: whether each is ready, running, and where
 
@@ -57,6 +57,8 @@ export function useServers(projectId: string, onTerminal: (terminal: TerminalInf
     servers, error, busy, going, startable,
     start: (key: string) => act([() => startServer(projectId, key)], 'Could not start the server'),
     stop: (key: string) => act([() => stopServer(projectId, key)], 'Could not stop the server'),
+    // Tries every server: starts it, waits for it to answer, stops it. What was found shows with each one
+    prove: () => act([() => proveServers(projectId).then(() => undefined)], 'Could not check the servers'),
     fix: (key: string, need: string) => act([() => fixServer(projectId, key, need)], 'Could not run that'),
     // Every server that is ready, started or started again with one press
     startAll: () => act(startable.map(server => () => startServer(projectId, server.key)), 'Could not start the servers'),
@@ -73,6 +75,7 @@ export function serverLabel(server: ProjectServer) {
 
 // How a server stands, in a few words
 export function serverState(server: ProjectServer) {
+  if (server.state === 'running' && server.address && server.answers === false) return `Started, but nothing is answering at ${server.address}`;
   if (server.state === 'running') return server.address ? `Running at ${server.address}` : 'Starting';
   if (server.state === 'setting up') return 'Setting up';
   if (server.state === 'ended') return server.code ? `Stopped with an error (code ${server.code})` : 'Stopped';

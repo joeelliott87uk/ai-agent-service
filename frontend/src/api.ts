@@ -831,7 +831,11 @@ export type ProjectServer = {
   code: number | null;
   terminal: string | null;
   address: string | null;
+  answers: boolean | null;  // whether anything answers at its address while it runs. null until it has said where it is
+  proof: ServerProof | null;  // what was found the last time it was proved to start
 };
+// Whether a server started and answered when it was tried, and what it printed last if it did not
+export type ServerProof = { answered: boolean; address: string | null; why: string | null };
 export type OwnServer = { name: string; folder: string; command: string };
 
 async function sendServers<T>(projectId: string, what: string, method: string, body: object, fallback: string): Promise<T> {
@@ -857,6 +861,8 @@ export async function askAddress(projectId: string, address: string): Promise<Ad
 
 // Starts a server, or starts it again if it is running. Answers with the terminal it runs in
 export const startServer = (projectId: string, key: string) => sendServers<TerminalInfo>(projectId, '/start', 'POST', { key }, 'Could not start the server');
+// Starts each server that is not running, waits for it to answer, and stops it again
+export const proveServers = (projectId: string) => sendServers<unknown>(projectId, '/prove', 'POST', {}, 'Could not check the servers');
 export const stopServer = (projectId: string, key: string) => sendServers<void>(projectId, '/stop', 'POST', { key }, 'Could not stop the server');
 export const fixServer = (projectId: string, key: string, need: string) => sendServers<TerminalInfo>(projectId, '/fix', 'POST', { key, need }, 'Could not run that');
 export const setOwnServers = (projectId: string, servers: OwnServer[]) => sendServers<ProjectServer[]>(projectId, '/own', 'PUT', { servers }, 'Could not save your servers');
