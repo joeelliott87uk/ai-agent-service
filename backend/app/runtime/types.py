@@ -28,6 +28,42 @@ class ToolResult:
     views: list | None = None  # more pictures for the model alone to look at, such as ones it asked to compare. The user is not shown these
 
 
+def closed(shape):
+    """A tool's arguments in the one shape every provider's models accept: each object takes only the properties it
+    names and requires all of them, and one that was optional may be given as null instead of left out. Providers
+    differ in how loose a shape they take, and the strictest refuses a whole request over one loose tool, so every tool
+    is put in this shape as it is made, however it was written. A shape already like this comes back unchanged."""
+    if not isinstance(shape, dict):
+        return shape
+
+    made = dict(shape)
+
+    if made.get("type") == "object" or "properties" in made:
+        properties = {name: closed(inner) for name, inner in (made.get("properties") or {}).items()}
+        required = list(made.get("required") or [])
+
+        for name, inner in properties.items():
+            if name not in required and isinstance(inner, dict):
+                kind = inner.get("type")
+
+                if isinstance(kind, str):
+                    inner = {**inner, "type": [kind, "null"]}
+                elif isinstance(kind, list) and "null" not in kind:
+                    inner = {**inner, "type": [*kind, "null"]}
+
+                if "enum" in inner and None not in inner["enum"]:
+                    inner = {**inner, "enum": [*inner["enum"], None]}
+
+                properties[name] = inner
+
+        made.update(type="object", properties=properties, required=[*required, *[name for name in properties if name not in required]], additionalProperties=False)
+
+    if isinstance(made.get("items"), dict):
+        made["items"] = closed(made["items"])
+
+    return made
+
+
 @dataclass
 class Tool:
     name: str
@@ -40,6 +76,7 @@ class Tool:
     parallel: bool = False  # True when calls to it in one turn can safely run at the same time as each other
 
     def __post_init__(self):
+        self.parameters = closed(self.parameters)
         Draft202012Validator.check_schema(self.parameters)
 
 

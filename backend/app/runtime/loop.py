@@ -91,11 +91,41 @@ class Stopped(Exception):
     """The user asked the run to stop while it was waiting on something."""
 
 
+def with_left_out(shape, arguments):
+    """The arguments with nothing in each place a model left out that may be nothing. One model sends null for what it
+    has no value for and another leaves it out: both mean the same, and both are taken."""
+    if not isinstance(arguments, dict) or not isinstance(shape, dict):
+        return arguments
+
+    made = dict(arguments)
+
+    for name, inner in (shape.get("properties") or {}).items():
+        kinds = inner.get("type") if isinstance(inner, dict) else None
+
+        if name not in made and isinstance(kinds, list) and "null" in kinds:
+            made[name] = None
+        elif isinstance(made.get(name), dict):
+            made[name] = with_left_out(inner, made[name])
+
+    return made
+
+
+def as_called(function, arguments):
+    """The arguments a tool's function is called with: one given as nothing is left out where the function has its own
+    value for when it is not given, so null and left out reach it the same way."""
+    try:
+        takes = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return arguments
+
+    return {name: value for name, value in arguments.items() if value is not None or name not in takes or takes[name].default is inspect.Parameter.empty}
+
+
 def check_arguments(tool, arguments):
     if not isinstance(arguments, dict):
         return f"arguments must be a JSON object, got {type(arguments).__name__}"
 
-    error = best_match(Draft202012Validator(tool.parameters).iter_errors(arguments))
+    error = best_match(Draft202012Validator(tool.parameters).iter_errors(with_left_out(tool.parameters, arguments)))
     if error is None:
         return None
 
@@ -104,6 +134,8 @@ def check_arguments(tool, arguments):
 
 
 async def execute(tool, arguments):
+    arguments = as_called(tool.function, arguments)
+
     if inspect.iscoroutinefunction(tool.function):
         return await tool.function(**arguments)
 
