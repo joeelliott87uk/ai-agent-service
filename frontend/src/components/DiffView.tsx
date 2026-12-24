@@ -12,15 +12,17 @@ type DiffViewProps = {
     fontSize: number;
     moved: number;  // goes up when a file was accepted or put back, so this one is read again
     busy: boolean;
+    left: number;  // how many files wait to be reviewed, this one included when it does
     onAccept: () => void;
     onReject: () => void;
+    onSkip: (() => void) | null;  // on to the next one that waits, leaving this one undecided. null when no other waits
 };
 
 const WHY = { 'too large': 'This file is too large to show side by side.', 'not text': 'This file is not text, so it cannot be shown side by side.' };
 
 // One file an agent changed, as it was before the job on the left and as it is now on the right. Nothing is typed
 // here: the file is accepted as it is or put back as it was, and edited in its own tab
-export default function DiffView({ projectId, jobId, file, path, theme, fontSize, moved, busy, onAccept, onReject }: DiffViewProps) {
+export default function DiffView({ projectId, jobId, file, path, theme, fontSize, moved, busy, left, onAccept, onReject, onSkip }: DiffViewProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
     const [found, setFound] = useState<ChangedFile | null>(null);
@@ -85,6 +87,8 @@ export default function DiffView({ projectId, jobId, file, path, theme, fontSize
                 {file?.changed_since && <span className="diffNote">Changed again since the job</span>}
                 {file?.state === 'put back' && <span className="diffNote">Put back as it was</span>}
                 <span className="statusSpace" />
+                {left > 0 && <span className="diffNote">{left} to review</span>}
+                {onSkip && <button type="button" className="secondaryButton" disabled={busy} title="Leave this one for later and show the next" onClick={onSkip}>Skip</button>}
                 <button type="button" className="secondaryButton" disabled={busy || settled || Boolean(file?.locked_by)} title={file?.locked_by ? 'Locked, so it is never put back' : 'Put this file back as it was before the job'} onClick={onReject}>Put back</button>
                 <button type="button" className="primaryButton" disabled={busy || settled || file?.accepted} onClick={onAccept}>{file?.accepted ? 'Accepted' : 'Accept'}</button>
             </div>

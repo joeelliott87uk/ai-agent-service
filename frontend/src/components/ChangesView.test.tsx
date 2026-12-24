@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ChangesView from './ChangesView';
-import { useChanges } from '../changes';
+import { following, queue, useChanges } from '../changes';
 import * as api from '../api';
 import type { JobFile, ProjectJob } from '../api';
 
@@ -43,6 +43,10 @@ async function loaded(name: string) {
   return within(await screen.findByRole('group', { name }));
 }
 
+async function history(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'History' }));
+}
+
 beforeEach(() => {
   shown.mockReset();
   vi.mocked(api.getProjectJobs).mockReset().mockResolvedValue([port, readme]);
@@ -52,40 +56,30 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
 });
 
-describe('what agents changed in a project', () => {
-  it('lists each job with its files, how each stands and how many still wait', async () => {
+describe('working through what agents changed', () => {
+  it('shows only what still waits, from the job that finished first', async () => {
     render(<View />);
 
-    await screen.findByRole('group', { name: 'Atlas: Move to port 9000' });
+    await loaded('Atlas: Write the readme');
 
-    const first = card('Atlas: Move to port 9000');
+    const cards = screen.getAllByRole('group', { name: /^Atlas: / }).map(found => found.getAttribute('aria-label'));
 
-    expect(first.getByText('Atlas, 3 files to review')).toBeInTheDocument();
-    expect(first.getByRole('button', { name: 'Show src/app.py, changed' })).toHaveTextContent('Mapp.pysrc');
-    expect(first.getByRole('button', { name: 'Show src/routes.py, added' })).toHaveTextContent('A');
-    expect(first.getByRole('button', { name: 'Show src/old.py, deleted' })).toHaveTextContent('D');
-    expect(first.getByText('+12')).toBeInTheDocument();
-    expect(card('Atlas: Write the readme').getByText('Atlas, 1 file to review')).toBeInTheDocument();
+    expect(cards).toEqual(['Atlas: Write the readme', 'Atlas: Move to port 9000']);
+    expect(screen.getByRole('button', { name: 'To review (4)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'Show README.md, changed' })).not.toBeInTheDocument();  // accepted already
+    expect(screen.getByRole('button', { name: 'Show logo.bin, changed' })).toBeInTheDocument();
   });
 
-  it('says so when no agent has changed anything', async () => {
-    vi.mocked(api.getProjectJobs).mockResolvedValue([]);
-    render(<View />);
-
-    expect(await screen.findByText('No agent has changed anything in this project yet.')).toBeInTheDocument();
-  });
-
-  it('opens a file side by side when its row is pressed, and marks the one that is open', async () => {
+  it('starts at the first file that waits when Review next is pressed', async () => {
     const user = userEvent.setup();
-    render(<View open={{ jobId: 'j-2', path: 'src/routes.py' }} />);
+    render(<View />);
 
-    await user.click(await screen.findByRole('button', { name: 'Show src/app.py, changed' }));
+    await user.click(await screen.findByRole('button', { name: 'Review next' }));
 
-    expect(shown).toHaveBeenCalledWith('j-2', 'src/app.py');
-    expect(screen.getByRole('button', { name: 'Show src/routes.py, added' }).closest('li')).toHaveClass('active');
+    expect(shown).toHaveBeenCalledWith('j-1', 'logo.bin');
   });
 
-  it('accepts one file, and the count goes down', async () => {
+  it('takes a file off the list once it is accepted', async () => {
     const user = userEvent.setup();
     vi.mocked(api.acceptJobFiles).mockResolvedValue(job('j-2', port.goal, [file('src/app.py', { accepted: true }), port.files[1], port.files[2]]));
     render(<View />);
@@ -93,22 +87,12 @@ describe('what agents changed in a project', () => {
     await user.click(await screen.findByRole('button', { name: 'Accept src/app.py' }));
 
     expect(api.acceptJobFiles).toHaveBeenCalledWith('p-1', 'j-2', ['src/app.py']);
-    expect(await card('Atlas: Move to port 9000').findByText('Atlas, 2 files to review')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Accept src/app.py' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'To review (3)' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Accept src/app.py' })).not.toBeInTheDocument();
+    expect(card('Atlas: Move to port 9000').getByText('Atlas, 2 files to review')).toBeInTheDocument();
   });
 
-  it('accepts every file of a job that still waits, with one button', async () => {
-    const user = userEvent.setup();
-    vi.mocked(api.acceptJobFiles).mockResolvedValue(job('j-2', port.goal, port.files.map(found => ({ ...found, accepted: true }))));
-    render(<View />);
-
-    await user.click((await loaded('Atlas: Move to port 9000')).getByRole('button', { name: 'Accept every file of this job' }));
-
-    expect(api.acceptJobFiles).toHaveBeenCalledWith('p-1', 'j-2', ['src/app.py', 'src/routes.py', 'src/old.py']);
-    expect(await card('Atlas: Move to port 9000').findByText('Atlas, all reviewed')).toBeInTheDocument();
-  });
-
-  it('puts one file back, and shows it as put back', async () => {
+  it('takes a file off the list once it is put back', async () => {
     const user = userEvent.setup();
     vi.mocked(api.rejectJobFiles).mockResolvedValue(job('j-2', port.goal, [file('src/app.py', { state: 'put back', added: 0, removed: 0 }), port.files[1], port.files[2]]));
     render(<View />);
@@ -116,40 +100,36 @@ describe('what agents changed in a project', () => {
     await user.click(await screen.findByRole('button', { name: 'Put back src/app.py' }));
 
     expect(api.rejectJobFiles).toHaveBeenCalledWith('p-1', 'j-2', ['src/app.py']);
-    expect(await card('Atlas: Move to port 9000').findByRole('button', { name: 'Show src/app.py, put back as it was' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Put back src/app.py' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'To review (3)' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Put back src/app.py' })).not.toBeInTheDocument();
   });
 
-  it('never offers to put back a file that is locked', async () => {
-    render(<View />);
-
-    expect(await screen.findByRole('button', { name: 'Put back logo.bin' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Put back README.md' })).toBeEnabled();
-  });
-
-  it('undoes a whole job only after a yes', async () => {
+  it('accepts everything that waits, job after job, only after a yes', async () => {
     const user = userEvent.setup();
     vi.mocked(window.confirm).mockReturnValueOnce(false);
-    vi.mocked(api.undoProjectJob).mockResolvedValue(job('j-2', port.goal, port.files.map(found => ({ ...found, state: 'put back' as const }))));
+    vi.mocked(api.acceptJobFiles).mockImplementation(async (_, jobId) => (jobId === 'j-1'
+      ? job('j-1', readme.goal, readme.files.map(found => ({ ...found, accepted: true })))
+      : job('j-2', port.goal, port.files.map(found => ({ ...found, accepted: true })))));
     render(<View />);
 
-    await user.click((await loaded('Atlas: Move to port 9000')).getByRole('button', { name: 'Undo this job' }));
+    await user.click(await screen.findByRole('button', { name: 'Accept all' }));
 
-    expect(api.undoProjectJob).not.toHaveBeenCalled();
+    expect(api.acceptJobFiles).not.toHaveBeenCalled();
 
-    await user.click(card('Atlas: Move to port 9000').getByRole('button', { name: 'Undo this job' }));
+    await user.click(screen.getByRole('button', { name: 'Accept all' }));
 
-    expect(api.undoProjectJob).toHaveBeenCalledWith('p-1', 'j-2');
-    expect(await card('Atlas: Move to port 9000').findByText('Atlas, all reviewed')).toBeInTheDocument();
-    expect(card('Atlas: Move to port 9000').getByRole('button', { name: 'Undo this job' })).toBeDisabled();
+    expect(await screen.findByText('Nothing to review. When an agent finishes a job, what it changed shows here.')).toBeInTheDocument();
+    expect(vi.mocked(api.acceptJobFiles).mock.calls).toEqual([['p-1', 'j-1', ['logo.bin']], ['p-1', 'j-2', ['src/app.py', 'src/routes.py', 'src/old.py']]]);
+    expect(screen.getByRole('button', { name: 'To review' })).toBeInTheDocument();
   });
 
-  it('will not undo a job that is still working', async () => {
-    vi.mocked(api.getProjectJobs).mockResolvedValue([job('j-3', 'Still at it', [file('src/app.py')], { status: 'running', working: true })]);
+  it('leaves a job that is still working out of the list, and says it is coming', async () => {
+    vi.mocked(api.getProjectJobs).mockResolvedValue([job('j-3', 'Still at it', [file('src/app.py'), file('src/new.py')], { status: 'running', working: true }), readme]);
     render(<View />);
 
-    expect((await loaded('Atlas: Still at it')).getByText('Atlas, working')).toBeInTheDocument();
-    expect(card('Atlas: Still at it').getByRole('button', { name: 'Undo this job' })).toBeDisabled();
+    expect(await screen.findByRole('status')).toHaveTextContent('Atlas is still working: 2 files changed so far. It joins this list when the job stops.');
+    expect(screen.getByRole('button', { name: 'To review (1)' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Atlas: Still at it' })).not.toBeInTheDocument();
   });
 
   it('says why when something could not be done', async () => {
@@ -160,5 +140,110 @@ describe('what agents changed in a project', () => {
     await user.click(await screen.findByRole('button', { name: 'Put back src/app.py' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('That job did not change src/app.py.');
+  });
+});
+
+describe('the history of what agents changed', () => {
+  it('lists every job, newest first, with its files and how each stands', async () => {
+    const user = userEvent.setup();
+    render(<View />);
+    await history(user);
+
+    const first = card('Atlas: Move to port 9000');
+
+    expect(screen.getAllByRole('group', { name: /^Atlas: / })[0]).toHaveAttribute('aria-label', 'Atlas: Move to port 9000');
+    expect(first.getByText('Atlas, 3 files to review')).toBeInTheDocument();
+    expect(first.getByRole('button', { name: 'Show src/app.py, changed' })).toHaveTextContent('Mapp.pysrc');
+    expect(first.getByRole('button', { name: 'Show src/routes.py, added' })).toHaveTextContent('A');
+    expect(first.getByRole('button', { name: 'Show src/old.py, deleted' })).toHaveTextContent('D');
+    expect(first.getByText('+12')).toBeInTheDocument();
+    expect(card('Atlas: Write the readme').getByRole('button', { name: 'Accept README.md' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('says so when no agent has changed anything', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectJobs).mockResolvedValue([]);
+    render(<View />);
+    await history(user);
+
+    expect(screen.getByText('No agent has changed anything in this project yet.')).toBeInTheDocument();
+  });
+
+  it('opens a file side by side when its row is pressed, and marks the one that is open', async () => {
+    const user = userEvent.setup();
+    render(<View open={{ jobId: 'j-2', path: 'src/routes.py' }} />);
+    await history(user);
+
+    await user.click(screen.getByRole('button', { name: 'Show src/app.py, changed' }));
+
+    expect(shown).toHaveBeenCalledWith('j-2', 'src/app.py');
+    expect(screen.getByRole('button', { name: 'Show src/routes.py, added' }).closest('li')).toHaveClass('active');
+  });
+
+  it('keeps a file that was put back in the list, marked as put back', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.rejectJobFiles).mockResolvedValue(job('j-2', port.goal, [file('src/app.py', { state: 'put back', added: 0, removed: 0 }), port.files[1], port.files[2]]));
+    render(<View />);
+    await history(user);
+
+    await user.click(screen.getByRole('button', { name: 'Put back src/app.py' }));
+
+    expect(await screen.findByRole('button', { name: 'Show src/app.py, put back as it was' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Put back src/app.py' })).toBeDisabled();
+  });
+
+  it('never offers to put back a file that is locked', async () => {
+    const user = userEvent.setup();
+    render(<View />);
+    await history(user);
+
+    expect(screen.getByRole('button', { name: 'Put back logo.bin' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Put back README.md' })).toBeEnabled();
+  });
+
+  it('undoes a whole job only after a yes', async () => {
+    const user = userEvent.setup();
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    vi.mocked(api.undoProjectJob).mockResolvedValue(job('j-2', port.goal, port.files.map(found => ({ ...found, state: 'put back' as const }))));
+    render(<View />);
+    await history(user);
+
+    await user.click(card('Atlas: Move to port 9000').getByRole('button', { name: 'Undo this job' }));
+
+    expect(api.undoProjectJob).not.toHaveBeenCalled();
+
+    await user.click(card('Atlas: Move to port 9000').getByRole('button', { name: 'Undo this job' }));
+
+    expect(api.undoProjectJob).toHaveBeenCalledWith('p-1', 'j-2');
+    expect(await card('Atlas: Move to port 9000').findByText('Atlas, all reviewed')).toBeInTheDocument();
+    expect(card('Atlas: Move to port 9000').getByRole('button', { name: 'Undo this job' })).toBeDisabled();
+  });
+
+  it('will not undo or accept a job that is still working', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectJobs).mockResolvedValue([job('j-3', 'Still at it', [file('src/app.py')], { status: 'running', working: true })]);
+    render(<View />);
+    await history(user);
+
+    expect((await loaded('Atlas: Still at it')).getByText('Atlas, working')).toBeInTheDocument();
+    expect(card('Atlas: Still at it').getByRole('button', { name: 'Undo this job' })).toBeDisabled();
+    expect(card('Atlas: Still at it').getByRole('button', { name: 'Accept every file of this job' })).toBeDisabled();
+  });
+});
+
+describe('the order things are reviewed in', () => {
+  const working = job('j-3', 'Still at it', [file('src/late.py')], { status: 'running', working: true });
+
+  it('is the job that finished first, file by file, and never a job still working', () => {
+    expect(queue([working, port, readme])).toEqual([
+      { jobId: 'j-1', path: 'logo.bin' }, { jobId: 'j-2', path: 'src/app.py' }, { jobId: 'j-2', path: 'src/routes.py' }, { jobId: 'j-2', path: 'src/old.py' },
+    ]);
+  });
+
+  it('goes on to the next one, round to the first again, and stops when no other waits', () => {
+    expect(following([port, readme], { jobId: 'j-2', path: 'src/app.py' })).toEqual({ jobId: 'j-2', path: 'src/routes.py' });
+    expect(following([port, readme], { jobId: 'j-2', path: 'src/old.py' })).toEqual({ jobId: 'j-1', path: 'logo.bin' });
+    expect(following([port, readme], { jobId: 'j-1', path: 'README.md' })).toEqual({ jobId: 'j-1', path: 'logo.bin' });  // settled already, so from the top
+    expect(following([readme], { jobId: 'j-1', path: 'logo.bin' })).toBeNull();
   });
 });

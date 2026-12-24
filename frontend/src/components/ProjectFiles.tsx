@@ -594,6 +594,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         // The file in front of the owner and where they are in it, for an agent to be told
         looking: shown && !view ? { path: shown.path, line: place?.line ?? 1, selected: place?.selected ?? null, unsaved: shown.current !== shown.saved } : null,
         view: setViewing,  // puts a view on top, by its id
+        viewing: view?.id ?? null,  // the view that is on top of the files, when one is
         find: () => setFinding(true),
         command: () => setCommanding(true),
         set: () => setSetting(true),

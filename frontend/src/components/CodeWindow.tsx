@@ -5,7 +5,7 @@ import { Bot, Files, GitCompare, Home as HomeIcon, Lock, PanelBottom, PanelLeft,
 import logo from '../assets/logo.svg';
 import { setProjectAgent, type Agent, type Project } from '../api';
 import Home from '../pages/Home';
-import { nameOf, useChanges } from '../changes';
+import { following, nameOf, queue, useChanges } from '../changes';
 import ChangesView from './ChangesView';
 import type { Command } from './CommandPalette';
 import LoadGuard from './LoadGuard';
@@ -180,7 +180,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     <Suspense fallback={<div className="editEmpty">Loading the change…</div>}>
                         <DiffView
                             key={`${diff.jobId} ${diff.path}`} projectId={project.id} jobId={diff.jobId} path={diff.path} file={diffFile} theme={look.current.theme} fontSize={look.current.fontSize}
-                            moved={changes.moved} busy={changes.busy} onAccept={() => changes.accept(diff.jobId, [diff.path])} onReject={() => changes.reject(diff.jobId, [diff.path])}
+                            moved={changes.moved} busy={changes.busy} left={changes.waiting} onAccept={() => settle('accept')} onReject={() => settle('reject')}
+                            onSkip={following(changes.jobs, diff) ? () => setDiff(following(changes.jobs, diff)) : null}
                         />
                     </Suspense>
                 </LoadGuard>
@@ -203,6 +204,16 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showDiff(jobId: string, path: string) {
         setDiff({ jobId, path });
         files.view('diff');
+    }
+
+    // Accepts the change that is shown or puts it back, then moves on to the next one that waits, so a job is worked
+    // through without going back to the list. With nothing left, the tab closes
+    async function settle(how: 'accept' | 'reject') {
+        if (!diff) return;
+
+        const after = await changes[how](diff.jobId, [diff.path]);
+
+        if (after) setDiff(queue(after)[0] ?? null);
     }
 
     // The page of a server that has just come up is shown without being asked for
@@ -324,7 +335,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                                     projectId: project.id,
                                     projectName: project.name,
                                     agentIds: project.agents.map(agent => agent.id),
-                                    looking: files.looking,
+                                    looking: files.viewing === 'diff' && diff ? { path: diff.path, line: 1, selected: null, unsaved: false } : files.looking,  // a change being reviewed is the open file too
                                     onWorkHere: agentId => setProjectAgent(project.id, agentId, true).then(onChange),
                                     empty: (
                                         <div className="ideNone">

@@ -62,8 +62,11 @@ vi.mock('../components/CodeEditor', () => ({
 
 // The side-by-side view is the editor's too. Here it is enough that the window opens it on the right file
 vi.mock('../components/DiffView', () => ({
-  default: ({ path, file, onAccept }: { path: string; file: { state: string; accepted: boolean } | null; onAccept: () => void }) => (
-    <div data-testid="diff" data-path={path} data-state={file?.state} data-accepted={String(file?.accepted)}><button type="button" onClick={onAccept}>Accept in the view</button></div>
+  default: ({ path, onAccept, onSkip }: { path: string; onAccept: () => void; onSkip: (() => void) | null }) => (
+    <div data-testid="diff" data-path={path}>
+      <button type="button" onClick={onAccept}>Accept in the view</button>
+      {onSkip && <button type="button" onClick={onSkip}>Skip in the view</button>}
+    </div>
   ),
 }));
 
@@ -79,7 +82,7 @@ const job: ProjectJob = {
 vi.mock('../components/TerminalView', () => ({ default: ({ id }: { id: string }) => <div data-testid="terminal" data-id={id} /> }));
 
 // The chat with an agent is Home's own, and is tested there. Here it is enough that the window puts it in its panel
-vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[] } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} /> }));
+vi.mock('./Home', () => ({ default: ({ place }: { place: { agentIds: string[]; looking: { path: string } | null } }) => <div data-testid="chat" data-agents={place.agentIds.join(',')} data-looking={place.looking?.path ?? ''} /> }));
 
 // A project opens on its files. Who is let in and what is locked are views in the same panel, opened from the strip
 async function view(user: ReturnType<typeof userEvent.setup>, name: 'Files' | 'Changes' | 'Locked files' | 'Agents in this project') {
@@ -439,16 +442,18 @@ describe('Code', () => {
     ask.mockRestore();
   });
 
-  it('counts what waits to be reviewed on the Changes icon, and opens a changed file beside how it was', async () => {
+  it('counts what waits to be reviewed on the Changes icon, and moves on to the next file once one is accepted', async () => {
     const user = userEvent.setup();
     vi.mocked(api.getProjectJobs).mockResolvedValue([job]);
-    vi.mocked(api.acceptJobFiles).mockResolvedValue({ ...job, waiting: 1, files: [{ ...job.files[0], accepted: true }, job.files[1]] });
+    vi.mocked(api.acceptJobFiles)
+      .mockResolvedValueOnce({ ...job, waiting: 1, files: [{ ...job.files[0], accepted: true }, job.files[1]] })
+      .mockResolvedValueOnce({ ...job, waiting: 0, files: job.files.map(file => ({ ...file, accepted: true })) });
     renderCode('/code/p-1');
 
     expect(await screen.findByLabelText('2 to review')).toBeInTheDocument();
 
     await view(user, 'Changes');
-    await user.click(within(screen.getByRole('group', { name: 'Luna: Move to port 9000' })).getByRole('button', { name: 'Show src/app.py, changed' }));
+    await user.click(screen.getByRole('button', { name: 'Review next' }));
 
     expect(await screen.findByRole('tab', { name: 'app.py (changes)', selected: true })).toBeInTheDocument();
     expect(await screen.findByTestId('diff')).toHaveAttribute('data-path', 'src/app.py');
@@ -456,12 +461,29 @@ describe('Code', () => {
     await user.click(screen.getByRole('button', { name: 'Accept in the view' }));
 
     expect(api.acceptJobFiles).toHaveBeenCalledWith('p-1', 'j-1', ['src/app.py']);
-    expect(await screen.findByLabelText('1 to review')).toBeInTheDocument();
-    expect(screen.getByTestId('diff')).toHaveAttribute('data-accepted', 'true');
+    expect(await screen.findByRole('tab', { name: 'routes.py (changes)', selected: true })).toBeInTheDocument();
+    expect(screen.getByTestId('diff')).toHaveAttribute('data-path', 'src/routes.py');
+    expect(screen.getByLabelText('1 to review')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Close app.py (changes)' }));
+    await user.click(screen.getByRole('button', { name: 'Accept in the view' }));
 
-    expect(screen.queryByTestId('diff')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.queryByTestId('diff')).not.toBeInTheDocument());  // nothing left, so the tab closes
+    expect(screen.queryByLabelText(/to review$/)).not.toBeInTheDocument();
+    expect(screen.getByText('Nothing to review. When an agent finishes a job, what it changed shows here.')).toBeInTheDocument();
+  });
+
+  it('skips a change without deciding, and counts a change being reviewed as the open file for an agent', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectJobs).mockResolvedValue([job]);
+    renderCode('/code/p-1');
+
+    await view(user, 'Changes');
+    await user.click(await screen.findByRole('button', { name: 'Show src/app.py, changed' }));
+    await user.click(await screen.findByRole('button', { name: 'Skip in the view' }));
+
+    expect(await screen.findByTestId('diff')).toHaveAttribute('data-path', 'src/routes.py');
+    expect(api.acceptJobFiles).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(screen.getByTestId('chat')).toHaveAttribute('data-looking', 'src/routes.py'));
   });
 
   it('says so when the address is of a project that is no longer open', async () => {
