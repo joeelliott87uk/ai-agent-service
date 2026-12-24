@@ -569,3 +569,183 @@ def stop_all(project_id=None):
     with guard:
         for key in [key for key in running if project_id is None or key[0] == project_id]:
             running.pop(key).stop()
+
+
+# ---- the same understanding, for agents ----
+
+SETTLE_SECONDS = 6  # how long a server is given to say what is wrong with a file it has just been shown
+AGENT_NOTE = (
+    "This project is checked by language servers, the same ones that underline errors in the user's editor. "
+    "Before you say a piece of work is done, call code_problems on each file you changed and fix every error it reports that your change caused. "
+    "Use find_definition and find_uses to see how a name is used across the project before you change it, and rename_symbol to rename one everywhere at once."
+)
+
+
+def checked_now(project, path):
+    """Has the servers look at a file as it is on disk, and waits for what they say about it to settle."""
+    target = inside(project, path)
+
+    try:
+        text = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError):
+        raise Refused(f"{path} could not be read.")
+
+    said = show(project, path, text)
+    mine = [server for (project_id, _), server in list(running.items()) if project_id == project.id]
+    seen, until = None, time.monotonic() + SETTLE_SECONDS
+
+    while time.monotonic() < until:  # until nothing new has been said for a moment
+        now = sum(server.changed for server in mine)
+
+        if now == seen and now > 0:
+            break
+
+        seen = now
+        time.sleep(0.6)
+
+    return said
+
+
+def told(found, most=60):
+    lines = [f"{item['path']}:{item['line']}:{item['column']} {item['kind']}: {item['message']}" + (f" ({item['source']} {item['code']})".rstrip() if item["source"] else "") for item in found[:most]]
+
+    return "\n".join(lines) + (f"\nand {len(found) - most} more." if len(found) > most else "")
+
+
+def position_of(project, path, line, name):
+    """Where a name is on a line of a file, as the servers count it. An agent knows the line and the name, not the column."""
+    target = inside(project, path)
+
+    try:
+        lines = target.read_bytes().decode("utf-8").replace("\r\n", "\n").split("\n")
+    except (OSError, UnicodeDecodeError):
+        raise Refused(f"{path} could not be read.")
+
+    if not 1 <= int(line) <= len(lines) or name not in lines[int(line) - 1]:
+        raise Refused(f"{name} is not on line {line} of {path}. Read the file again and give the line it is on.")
+
+    return {"line": int(line) - 1, "character": lines[int(line) - 1].index(name) + min(1, len(name) - 1)}
+
+
+def line_at(project, path, line):
+    try:
+        return inside(project, path).read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").split("\n")[line].strip()[:160]
+    except (OSError, IndexError):
+        return ""
+
+
+def agent_tools(engine, project_id):
+    """What an agent can ask of the language servers in a project. Each works for whatever languages have a server here,
+    and says so plainly when a file's language has none."""
+    from sqlalchemy.orm import Session
+
+    from app.persistence.models import Project
+    from app.runtime.types import Tool
+
+    def project():
+        with Session(engine) as own:
+            found = own.get(Project, project_id)
+
+            if found is None:
+                raise Refused("The project is no longer open.")
+
+            own.expunge(found)
+
+            return found
+
+    def unchecked(said, path):
+        if said["language"] is None:
+            return f"No language server here understands {path}, so it cannot be checked this way."
+
+        return f"{path} is not being checked: the language server for it is not installed on this computer. Tell the user they can install it from the Problems tab." if not said["installed"] else ""
+
+    def code_problems(path=None):
+        try:
+            mine = project()
+
+            if not path:
+                found = problems(mine)
+
+                return told(found) if found else "No problems are known in the project. Only files that have been opened or checked are known about: give a path to check one."
+
+            said = checked_now(mine, path)
+            found = [item for item in problems(mine) if item["path"] == Path(path).as_posix().lstrip("./")]
+
+            return unchecked(said, path) or (told(found) if found else f"No problems found in {path}.")
+        except Refused as error:
+            return f"Error: {error}"
+
+    def places(path, line, name, method, extra=None):
+        mine = project()
+        said = checked_now(mine, path)
+
+        if unchecked(said, path):
+            return None, unchecked(said, path)
+
+        answer = ask(mine, path, method, {"position": position_of(mine, path, line, name), **(extra or {})})
+        found = [item for item in (answer if isinstance(answer, list) else [answer] if answer else []) if isinstance(item, dict) and item.get("path")]
+
+        return (mine, found), ""
+
+    def find_definition(path, line, name):
+        try:
+            got, why = places(path, line, name, "textDocument/definition")
+
+            if got is None:
+                return why
+
+            mine, found = got
+            spans = [(item["path"], ((item.get("targetSelectionRange") or item.get("range") or {}).get("start") or {}).get("line", 0)) for item in found]
+
+            return "\n".join(f"{where}:{at + 1}  {line_at(mine, where, at)}" for where, at in spans) or f"{name} is not defined in this project. It may come from a package."
+        except Refused as error:
+            return f"Error: {error}"
+
+    def find_uses(path, line, name):
+        try:
+            got, why = places(path, line, name, "textDocument/references", {"context": {"includeDeclaration": True}})
+
+            if got is None:
+                return why
+
+            mine, found = got
+            spans = sorted({(item["path"], ((item.get("range") or {}).get("start") or {}).get("line", 0)) for item in found})
+
+            return "\n".join(f"{where}:{at + 1}  {line_at(mine, where, at)}" for where, at in spans[:200]) or f"No uses of {name} were found."
+        except Refused as error:
+            return f"Error: {error}"
+
+    def rename_symbol(path, line, name, new_name):
+        try:
+            mine = project()
+            said = checked_now(mine, path)
+
+            if unchecked(said, path):
+                return unchecked(said, path)
+
+            answer = ask(mine, path, "textDocument/rename", {"position": position_of(mine, path, line, name), "newName": new_name})
+            files = (answer or {}).get("files") or []
+
+            if not files:
+                return f"Error: {name} cannot be renamed here."
+
+            done = apply(mine, files)
+
+            return f"Renamed {name} to {new_name} in {len(done)} file{'' if len(done) == 1 else 's'}: {', '.join(done)}."
+        except Refused as error:
+            return f"Error: {error}"
+
+    text = {"type": "string"}
+    where = {"path": {**text, "description": "The file, as a path inside the project."}, "line": {"type": "integer", "description": "The line the name is on, counted from 1."}, "name": {**text, "description": "The name itself, exactly as it is written on that line."}}
+
+    return [
+        Tool(name="code_problems", description="What the language servers say is wrong: the errors and warnings the user sees underlined in their editor. Give a path to check that file as it is on disk now, or no path for everything known in the project. Call it on each file you change before you say the work is done.", parameters={"type": "object", "properties": {"path": {**text, "description": "A file to check, as a path inside the project. Leave it out for the whole project."}}}, function=code_problems, permission="read_file", timeout=60),
+        Tool(name="find_definition", description="Where a name is defined: the file and line, found by the language server and not by searching text, so it is the right one of several with the same name.", parameters={"type": "object", "properties": where, "required": ["path", "line", "name"]}, function=find_definition, permission="read_file", timeout=60),
+        Tool(name="find_uses", description="Every place in the project a name is used, found by the language server and not by searching text. Use it before changing or removing something, to see what depends on it.", parameters={"type": "object", "properties": where, "required": ["path", "line", "name"]}, function=find_uses, permission="read_file", timeout=60),
+        Tool(name="rename_symbol", description="Rename a function, class, variable or other name everywhere it is used in the project, in one go and without touching other things that happen to be spelt the same.", parameters={"type": "object", "properties": {**where, "new_name": {**text, "description": "What to call it."}}, "required": ["path", "line", "name", "new_name"]}, function=rename_symbol, permission="write_file", timeout=60),
+    ]
+
+
+def in_use(project):
+    """Whether any language here has its server on this computer, which is when an agent is told to use them."""
+    return any(found(language) for language in languages())

@@ -521,7 +521,7 @@ def test_what_was_deleted_more_than_a_week_ago_is_removed_for_good(home, folder,
 def test_the_editor_settings_start_at_the_defaults_and_keep_what_is_set(session):
     from app.runtime import code_settings
 
-    assert code_settings.load(session, None) == {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False}
+    assert code_settings.load(session, None) == {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False, "format_on_save": False}
 
     saved = code_settings.save(session, None, {**code_settings.DEFAULTS, "theme": "vs-dark", "font_size": 15, "nonsense": 1})
 
@@ -802,7 +802,7 @@ def test_a_project_is_opened_agents_let_in_and_files_locked_through_the_api(home
     assert client.post(f"{path}/restore", json={"id": gone["id"]}).status_code == 422
 
     assert client.get("/settings/code").json()["theme"] == "vs"
-    assert client.put("/settings/code", json={"theme": "vs-dark", "font_size": 16}).json() == {"theme": "vs-dark", "font_size": 16, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False}
+    assert client.put("/settings/code", json={"theme": "vs-dark", "font_size": 16}).json() == {"theme": "vs-dark", "font_size": 16, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False, "format_on_save": False}
     assert client.put("/settings/code", json={"theme": "neon"}).status_code == 422 and client.put("/settings/code", json={"font_size": 200}).status_code == 422
 
     listed = client.get(f"{path}/files", params={"path": "models"}).json()

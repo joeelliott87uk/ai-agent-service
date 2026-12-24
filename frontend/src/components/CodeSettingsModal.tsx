@@ -67,6 +67,11 @@ export default function CodeSettingsModal({ settings, onChange, onClose }: CodeS
                     <input type="checkbox" checked={settings.autosave} onChange={e => onChange({ ...settings, autosave: e.target.checked })} />
                 </label>
 
+                <label className="settingRow">
+                    <span>Format a file when I save it with Ctrl+S</span>
+                    <input type="checkbox" checked={settings.format_on_save} onChange={e => onChange({ ...settings, format_on_save: e.target.checked })} />
+                </label>
+
                 <h3 className="settingHead">A model's help in the editor</h3>
                 <label className="settingRow">
                     <span>Model</span>

@@ -80,6 +80,9 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
     const revisions = useRef(new Map<string, number>());
     const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
     const texts = useRef(onText);
+    const tidy = useRef(settings.format_on_save);
+
+    tidy.current = settings.format_on_save;
     const going = useRef({ onGo, onUses });
 
     texts.current = onText;
@@ -112,7 +115,12 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', renderWhitespace: 'selection', ...look(settings),
         });
 
-        made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => calls.current.onSave());
+        // Saving. With the setting on, the file is formatted first by its language's formatter, when it has one
+        made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
+            if (tidy.current) await made.getAction('editor.action.formatDocument')?.run().catch(() => {});
+
+            calls.current.onSave();
+        });
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => calls.current.onQuickOpen());
         made.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, () => calls.current.onCommands());
         // Two things to do from the keyboard or the menu on a right click: point an agent at what is selected, and

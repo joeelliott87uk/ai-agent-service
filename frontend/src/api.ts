@@ -256,8 +256,8 @@ export function restoreToProject(id: string, deleted: string) {
 // How the owner likes the editor. The same in every window
 // assist_model is the model that suggests and rewrites in the editor, from any provider; with none chosen neither is
 // offered. suggest turns on suggestions while typing, each of which is a paid question to that model
-export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; assist_model: string; suggest: boolean };
-export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, assist_model: '', suggest: false };
+export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; assist_model: string; suggest: boolean; format_on_save: boolean };  // format_on_save formats a file with its language's formatter when it is saved with Ctrl+S
+export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, assist_model: '', suggest: false, format_on_save: false };
 
 // What the chosen model would write next at the cursor. Empty when it has nothing to add
 export async function suggestCode(projectId: string, path: string, before: string, after: string, signal?: AbortSignal): Promise<string> {
@@ -789,14 +789,14 @@ export async function generateHeadshot(request: HeadshotRequest): Promise<{ url:
 // url is set for a server at an address on the internet, and command for one that is a program on this computer.
 // signed_in says whether the owner has signed in to a server at an address, and is null for a program.
 // enabled false keeps it connected and offers none of its tools to agents
-export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null };
+export type ToolServer = { name: string; command: string; secrets: string[]; url?: string | null; enabled?: boolean; signed_in?: boolean | null; key_at?: string | null; key_note?: string | null };  // key_note is what to know about making a key for it, such as what the key must allow
 
 // A service known to run a tool server of its own, to connect with one press. connected_as is its name here once it is
 export type CatalogEntry = { name: string; title: string; url: string; about: string; connected_as: string | null };
 
 // How connecting a server at an address went: connected, with what it offers, or the address of the service's own sign-in page
 // needs_key says the service has no sign-in an app can use, and wants a key made there; key_at is where to make one, when known
-export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null };
+export type RemoteConnect = { name: string; connected: boolean; tools?: ServerTool[]; sign_in?: string; needs_key?: boolean; key_at?: string | null; key_note?: string | null };
 
 export async function getToolCatalog(): Promise<CatalogEntry[]> {
   const response = await fetch('/api/mcp/catalog');

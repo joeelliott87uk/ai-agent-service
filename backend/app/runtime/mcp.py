@@ -47,7 +47,8 @@ def table():
 REMOTES = {}  # the servers at an address this process is speaking to, by whose they are and their name
 CATALOG = (  # services known to run a tool server of their own, to connect with one press. Any other is added by its address
     {"name": "hostinger", "title": "Hostinger", "url": "https://mcp.hostinger.com", "about": "Hosting, domains, DNS and servers."},
-    {"name": "github", "title": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "about": "Repositories, issues and pull requests.", "key_at": "https://github.com/settings/personal-access-tokens"},
+    {"name": "github", "title": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "about": "Repositories, issues and pull requests.", "key_at": "https://github.com/settings/personal-access-tokens",
+     "key_note": "The key decides what your agents can do. To let them make new repositories, give it access to All repositories and set Administration to Read and write. To let them push code, set Contents to Read and write as well."},
     {"name": "cloudflare", "title": "Cloudflare", "url": "https://mcp.cloudflare.com/mcp", "about": "Workers, storage, DNS and the rest of an account."},
     {"name": "stripe", "title": "Stripe", "url": "https://mcp.stripe.com", "about": "Payments, customers and invoices."},
     {"name": "notion", "title": "Notion", "url": "https://mcp.notion.com/mcp", "about": "Pages and databases."},
@@ -428,6 +429,7 @@ def shown(row):
     return {
         "name": row.name, "command": row.command, "secrets": list(row.secrets or []), "url": row.url, "enabled": row.enabled is not False,
         "signed_in": bool((row.auth or {}).get("access_token")) if row.url else None,
+        **({"key_at": key_at(row.url), "key_note": key_note(row.url)} if row.url and (key_at(row.url) or key_note(row.url)) else {}),  # where a key for it is made and what the key must allow, for a service that says
     }
 
 
@@ -503,6 +505,11 @@ def key_at(address):
     return next((entry.get("key_at") for entry in CATALOG if entry["url"] == address), None)
 
 
+def key_note(address):
+    """What the owner should know about making a key for a service, when there is something to know."""
+    return next((entry.get("key_note") for entry in CATALOG if entry["url"] == address), None)
+
+
 def connect(session, owner_id, row, redirect):
     """Connects a server at an address in one go. When it answers, what it offers is returned. When it wants the owner
     signed in first, a sign-in is begun and the address of the service's own sign-in page is returned for their browser."""
@@ -515,7 +522,7 @@ def connect(session, owner_id, row, redirect):
         try:
             return {"connected": False, "sign_in": mcp_remote.begin(owner_id, row.name, row.url, redirect, asked.header)}
         except mcp_remote.NeedsKey:
-            return {"connected": False, "needs_key": True, "key_at": key_at(row.url)}  # the page asks for the key there and then
+            return {"connected": False, "needs_key": True, "key_at": key_at(row.url), "key_note": key_note(row.url)}  # the page asks for the key there and then
 
 
 def signed_in(session, word, code):

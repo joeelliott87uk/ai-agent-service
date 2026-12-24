@@ -338,3 +338,17 @@ def test_closing_a_project_forgets_what_was_noted_for_it(client, project):
     assert (terminals.notes() / f"{project['id']}.json").is_file()
     assert client.delete(f"/projects/{project['id']}").status_code == 204
     assert not (terminals.notes() / f"{project['id']}.json").exists()
+
+
+def test_a_terminal_is_not_given_this_services_own_github_token_so_the_owners_own_sign_in_is_used(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "this-services-cut-down-token")
+    monkeypatch.setenv("GH_TOKEN", "the-same")
+    monkeypatch.setenv("OPENAI_API_KEY", "kept")
+
+    given = terminals.clean_environment(tmp_path)
+
+    assert "GITHUB_TOKEN" not in given and "GH_TOKEN" not in given and given["OPENAI_API_KEY"] == "kept"
+
+    (tmp_path / ".env").write_text("GITHUB_TOKEN=the-projects-own\n", encoding="utf-8")
+
+    assert terminals.clean_environment(tmp_path)["GITHUB_TOKEN"] == "the-projects-own"  # a project that sets its own still gets it
