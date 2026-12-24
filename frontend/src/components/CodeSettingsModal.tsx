@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import type { CodeSettings } from '../api';
+import { useEffect, useState } from 'react';
+import { getModels, type CodeSettings } from '../api';
 
 // The themes the editor comes with, by the names people know them by. A theme this list does not name still shows, under its own id
 export const THEME_NAMES: Record<string, string> = { vs: 'Light', 'vs-dark': 'Dark', 'hc-light': 'High contrast light', 'hc-black': 'High contrast dark' };
@@ -25,7 +25,14 @@ export default function CodeSettingsModal({ settings, onChange, onClose }: CodeS
         return () => window.removeEventListener('keydown', handleKey);
     }, [onClose]);
 
+    const [found, setFound] = useState<string[]>([]);  // every chat model this app can reach, from any provider
+
+    useEffect(() => {
+        getModels('chat').then(all => setFound(all.map(model => model.id))).catch(() => {});
+    }, []);
+
     const themes = [...new Set([...Object.keys(THEME_NAMES), settings.theme])];
+    const models = [...new Set([...found, ...(settings.assist_model ? [settings.assist_model] : [])])];  // the one chosen still shows when it cannot be reached now
 
     return (
         <div className="modalOverlay" onMouseDown={e => e.target === e.currentTarget && onClose()}>
@@ -59,6 +66,23 @@ export default function CodeSettingsModal({ settings, onChange, onClose }: CodeS
                     <span>Save a file a moment after typing stops</span>
                     <input type="checkbox" checked={settings.autosave} onChange={e => onChange({ ...settings, autosave: e.target.checked })} />
                 </label>
+
+                <h3 className="settingHead">A model's help in the editor</h3>
+                <label className="settingRow">
+                    <span>Model</span>
+                    <select value={settings.assist_model} aria-label="Model that helps in the editor" onChange={e => onChange({ ...settings, assist_model: e.target.value, suggest: e.target.value ? settings.suggest : false })}>
+                        <option value="">None</option>
+                        {models.map(id => <option key={id} value={id}>{id}</option>)}
+                    </select>
+                </label>
+                <label className="settingRow">
+                    <span>Suggest as I type</span>
+                    <input type="checkbox" checked={settings.suggest} disabled={!settings.assist_model} onChange={e => onChange({ ...settings, suggest: e.target.checked })} />
+                </label>
+                <p className="headshotHint">
+                    With a model chosen, select some code and press Ctrl+K to have it rewritten where it stands. Suggest as I type shows what the
+                    model would write next, greyed out: Tab takes it. Each suggestion is a paid question to that model, asked when you stop typing for a moment, so it is off until you turn it on.
+                </p>
 
                 <div className="modalActions">
                     <button type="button" className="primaryButton" onClick={onClose}>Done</button>

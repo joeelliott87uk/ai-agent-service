@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react';
-import type { CodeNote, FileMarks, CodeSettings } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { rewriteCode, suggestCode, type CodeNote, type FileMarks, type CodeSettings } from '../api';
+import { suggester } from '../assist';
+import RewriteBar from './RewriteBar';
 import { EDITOR_ACTION } from './editorActions';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -70,6 +72,7 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
     const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+    const [rewriting, setRewriting] = useState<{ range: monaco.Range; lines: [number, number] } | null>(null);  // the selection a model is being asked to rewrite
     const calls = useRef({ onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path });
 
     calls.current = { onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote, notes, path: file.path };
@@ -115,6 +118,21 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
                 const last = whole.endColumn === 1 && whole.endLineNumber > whole.startLineNumber ? whole.endLineNumber - 1 : whole.endLineNumber;
 
                 calls.current.onSelection?.({ path: calls.current.path, first: whole.startLineNumber, last, text: model.getValueInRange(whole) });
+            },
+        });
+        // A model rewrites what is selected, where it stands. With nothing selected it is the line the cursor is on
+        made.addAction({
+            id: 'rewrite-selection', label: 'Rewrite the selection with a model', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], contextMenuGroupId: 'navigation', contextMenuOrder: 0.5,
+            run: shown => {
+                const chosen = shown.getSelection();
+                const model = shown.getModel();
+
+                if (!chosen || !model) return;
+
+                const last = chosen.endColumn === 1 && chosen.endLineNumber > chosen.startLineNumber ? chosen.endLineNumber - 1 : chosen.endLineNumber;
+                const range = chosen.isEmpty() ? new monaco.Range(chosen.startLineNumber, 1, chosen.startLineNumber, model.getLineMaxColumn(chosen.startLineNumber)) : monaco.Range.lift(chosen);
+
+                setRewriting({ range, lines: [range.startLineNumber, last] });
             },
         });
         made.addAction({
@@ -245,5 +263,53 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
         }
     }, [projectId, open.join('\n')]);
 
-    return <div ref={host} className="codeEditorHost" data-testid="codeEditor" />;
+    // Suggestions while typing, when the owner has turned them on and chosen a model. They show greyed out at the
+    // cursor: Tab takes one, and typing on ignores it
+    useEffect(() => {
+        if (!settings.suggest || !settings.assist_model) return;
+
+        const next = suggester((before, after, signal) => suggestCode(projectId, calls.current.path, before, after, signal));
+        const provider = monaco.languages.registerInlineCompletionsProvider('*', {
+            provideInlineCompletions: async (model, position, _context, token) => {
+                if (model !== editor.current?.getModel()) return { items: [] };
+
+                const text = model.getValue();
+                const at = model.getOffsetAt(position);
+                const found = await next(text.slice(0, at), text.slice(at), token);
+
+                return { items: found ? [{ insertText: found, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] : [] };
+            },
+            disposeInlineCompletions() {},
+            freeInlineCompletions() {},
+        } as monaco.languages.InlineCompletionsProvider);
+
+        editor.current?.updateOptions({ inlineSuggest: { enabled: true } });
+
+        return () => provider.dispose();
+    }, [settings.suggest, settings.assist_model, projectId]);
+
+    async function rewrite(instruction: string) {
+        const shown = editor.current;
+        const model = shown?.getModel();
+
+        if (!shown || !model || !rewriting) return;
+
+        const text = model.getValue();
+        const [from, to] = [model.getOffsetAt(rewriting.range.getStartPosition()), model.getOffsetAt(rewriting.range.getEndPosition())];
+        const made = await rewriteCode(projectId, calls.current.path, text.slice(0, from), text.slice(from, to), text.slice(to), instruction);
+
+        if (model.isDisposed() || model.getValue() !== text) throw new Error('The file changed while the model was writing, so nothing was replaced. Ask again.');
+
+        shown.pushUndoStop();
+        shown.executeEdits('rewrite', [{ range: rewriting.range, text: made }]);  // one step, so Ctrl+Z takes it back
+        shown.pushUndoStop();
+        shown.focus();
+    }
+
+    return (
+        <>
+            {rewriting && <RewriteBar lines={rewriting.lines} onAsk={rewrite} onClose={() => { setRewriting(null); editor.current?.focus(); }} />}
+            <div ref={host} className="codeEditorHost" data-testid="codeEditor" />
+        </>
+    );
 }

@@ -254,8 +254,33 @@ export function restoreToProject(id: string, deleted: string) {
 }
 
 // How the owner likes the editor. The same in every window
-export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean };
-export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false };
+// assist_model is the model that suggests and rewrites in the editor, from any provider; with none chosen neither is
+// offered. suggest turns on suggestions while typing, each of which is a paid question to that model
+export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; assist_model: string; suggest: boolean };
+export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, assist_model: '', suggest: false };
+
+// What the chosen model would write next at the cursor. Empty when it has nothing to add
+export async function suggestCode(projectId: string, path: string, before: string, after: string, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`/api/projects/${projectId}/suggest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, before: before.slice(-20_000), after: after.slice(0, 5_000) }),
+    signal,
+  });
+  if (!response.ok) throw await readError(response, 'Could not get a suggestion');
+  return (await response.json()).text;
+}
+
+// The selected text rewritten by the chosen model as asked
+export async function rewriteCode(projectId: string, path: string, before: string, selected: string, after: string, instruction: string): Promise<string> {
+  const response = await fetch(`/api/projects/${projectId}/rewrite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, before: before.slice(-20_000), selected, after: after.slice(0, 5_000), instruction }),
+  });
+  if (!response.ok) throw await readError(response, 'Could not rewrite that');
+  return (await response.json()).text;
+}
 
 export async function getCodeSettings(): Promise<CodeSettings> {
   const response = await fetch('/api/settings/code');
