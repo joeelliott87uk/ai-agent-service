@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { givePictures } from '../api';
-import type { Approval } from '../api';
+import type { Approval, PhaseEdit } from '../api';
 import Avatar from './Avatar';
 import { plainTool } from './ActivityLine';
 
@@ -36,7 +36,8 @@ type ApprovalCardProps = {
     agentId?: string;
     headshot?: string;
     approval: Approval;
-    onAnswer: (approval: Approval, approved: boolean, remember?: boolean) => void;
+    onAnswer: (approval: Approval, approved: boolean, remember?: boolean, more?: { reason?: string; edits?: PhaseEdit[] }) => void;
+    onReview?: () => void;  // opens what the agent changed, for a card that asks for a phase's work to be approved
     waiting?: number;  // how many cards are waiting in all, this one included. The page shows them one at a time
 };
 
@@ -115,12 +116,16 @@ function isLong(text: string) {
     return text.length > 80 || text.includes('\n');
 }
 
-export default function ApprovalCard({ agentName, agentId = '', headshot = '', approval, onAnswer, waiting = 1 }: ApprovalCardProps) {
+export default function ApprovalCard({ agentName, agentId = '', headshot = '', approval, onAnswer, onReview, waiting = 1 }: ApprovalCardProps) {
     const who = approval.worker || agentName;  // a helper's or builder's card carries its own name
     const [given, setGiven] = useState<string[]>([]);  // the user's own pictures added on this card
     const [giving, setGiving] = useState(false);
     const [giveError, setGiveError] = useState('');
     const [over, setOver] = useState(false);
+    const [denying, setDenying] = useState(false);  // the reason for a no is being written
+    const [reason, setReason] = useState('');
+    const [edits, setEdits] = useState<Record<number, PhaseEdit>>({});  // the user's changes to a proposed workflow's phases, by phase
+    const [editing, setEditing] = useState<number | null>(null);  // the phase whose name and instructions are being rewritten
     const pushesTo = approval.tool === 'run_command' && typeof approval.arguments.pushes_directly_to === 'string' ? approval.arguments.pushes_directly_to : '';
     const onServer = approval.tool === 'server_command';
     const action = pushesTo ? `push directly to ${pushesTo}` : ACTIONS[approval.tool] ?? `use ${plainTool(approval.tool)}`;
@@ -140,6 +145,22 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
         .filter(detail => detail.text !== '');
 
     const design = proposed ? designOf(approval.arguments.design) : null;
+    // Only what really differs from what was proposed is sent: a phase taken out, a new name or instructions, or a
+    // review stop turned on or off
+    const changed = Object.values(edits).filter(edit => {
+        const phase = phases[edit.index];
+
+        return phase && (edit.remove
+            || (edit.name !== undefined && edit.name.trim() !== '' && edit.name.trim() !== phase.name)
+            || (edit.instructions !== undefined && edit.instructions.trim() !== '' && edit.instructions.trim() !== phase.instructions)
+            || (edit.review !== undefined && edit.review !== (phase.gate === 'approval')));
+    });
+
+    const reasoned = proposed || approval.tool === 'complete_phase';  // a plan or a finished step: a no to one of these is asked what should change, since the agent goes back to it
+
+    function change(index: number, next: Partial<PhaseEdit>) {
+        setEdits(now => ({ ...now, [index]: { ...now[index], index, ...next } }));
+    }
 
     async function give(list: FileList | File[] | null) {
         const chosen = Array.from(list ?? []).filter(file => file.type.startsWith('image/'));
@@ -244,19 +265,45 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                 </div>
             )}
             {approval.tool === 'complete_phase' && (
-                <div className="approvalNote">Look at what was made before you approve. Deny sends it back to this phase.</div>
+                <div className="approvalNote">
+                    Look at what was made before you approve. Deny sends it back to this phase, with your reason.
+                    {onReview && <button type="button" className="linkButton" onClick={onReview}>Review the changes</button>}
+                </div>
             )}
 
             {phases.length > 0 && (
                 <ol className="approvalPhases" aria-label="Phases">
-                    {phases.map((phase, index) => (
-                        <li key={index}>
+                    {phases.map((phase, index) => (edits[index]?.remove ? (
+                        <li key={index} className="approvalPhaseGone">
                             <div className="approvalPhaseName">{phase.name}</div>
-                            <div className="approvalPhaseText">{phase.instructions}</div>
-                            {phase.gate && GATES[phase.gate] && (
-                                <div className="approvalPhaseGate">
-                                    {GATES[phase.gate]}{phase.gate === 'command' && <code> {phase.command}</code>}
+                            <button type="button" className="linkButton" onClick={() => change(index, { remove: false })}>Put back</button>
+                        </li>
+                    ) : (
+                        <li key={index}>
+                            {editing === index ? (
+                                <div className="approvalPhaseEdit">
+                                    <input aria-label={`Name of phase ${index + 1}`} maxLength={80} value={edits[index]?.name ?? phase.name} onChange={e => change(index, { name: e.target.value })} />
+                                    <textarea aria-label={`Instructions of phase ${index + 1}`} rows={3} maxLength={4000} value={edits[index]?.instructions ?? phase.instructions} onChange={e => change(index, { instructions: e.target.value })} />
+                                    <button type="button" className="linkButton" onClick={() => setEditing(null)}>Done</button>
                                 </div>
+                            ) : (
+                                <>
+                                    <div className="approvalPhaseName">{edits[index]?.name?.trim() || phase.name}</div>
+                                    <div className="approvalPhaseText">{edits[index]?.instructions?.trim() || phase.instructions}</div>
+                                </>
+                            )}
+                            <div className="approvalPhaseTools">
+                                <label title="When this phase is done the job stops, and carries on only when you have approved what it made">
+                                    <input type="checkbox" checked={edits[index]?.review ?? phase.gate === 'approval'} onChange={e => change(index, { review: e.target.checked })} />
+                                    Stop here for my review
+                                </label>
+                                {editing !== index && <button type="button" className="linkButton" onClick={() => setEditing(index)}>Edit</button>}
+                                {phases.length - Object.values(edits).filter(edit => edit.remove).length > 1 && <button type="button" className="linkButton" aria-label={`Remove phase ${index + 1}`} onClick={() => change(index, { remove: true })}>Remove</button>}
+                            </div>
+                            {(edits[index]?.review ?? phase.gate === 'approval') ? (
+                                <div className="approvalPhaseGate">{GATES.approval}</div>
+                            ) : phase.gate === 'command' && (
+                                <div className="approvalPhaseGate">{GATES.command}<code> {phase.command}</code></div>
                             )}
                             {(phase.checks ?? []).map((check, at) => (
                                 <div className="approvalPhaseGate" key={at}>Must pass:<code> {check}</code></div>
@@ -265,11 +312,11 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                             {phase.review && <div className="approvalPhaseGate">An independent security review must leave nothing open</div>}
                             {phase.handover_command && <div className="approvalPhaseGate">Must start from a clean folder with:<code> {phase.handover_command}</code></div>}
                         </li>
-                    ))}
+                    )))}
                 </ol>
             )}
             {proposed && (
-                <div className="approvalNote">Once approved, the job follows these phases in order. It cannot skip a phase, a check or an approval.</div>
+                <div className="approvalNote">Once approved, the job follows these phases in order. It cannot skip a phase, a check or an approval. Change a phase here before you approve, or deny and say what the plan should be.</div>
             )}
 
             {replaces && <div className="approvalWarning">This replaces the file if it already exists.</div>}
@@ -308,10 +355,17 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                 <div className="approvalNote">A builder works on a copy of the project. Its work is merged only if it passes the check.</div>
             )}
 
+            {denying && reasoned && (
+                <label className="approvalReason">
+                    What should change? {agentName} is told this. Leave it empty to only say no.
+                    <textarea autoFocus rows={2} maxLength={1000} aria-label="Why not" value={reason} onChange={e => setReason(e.target.value)} />
+                </label>
+            )}
+
             <div className="approvalActions">
-                <button type="button" className="secondaryButton" onClick={() => onAnswer(approval, false)}>
+                <button type="button" className="secondaryButton" onClick={() => (!reasoned ? onAnswer(approval, false) : denying ? (reason.trim() ? onAnswer(approval, false, false, { reason: reason.trim() }) : onAnswer(approval, false)) : setDenying(true))}>
                     <X size={16} />
-                    Deny
+                    {denying ? 'Send back' : 'Deny'}
                 </button>
                 {approval.can_remember && (
                     <button type="button" className="secondaryButton" title="Stops asking for this kind of action for the rest of this chat, including later messages and a job that is paused and carried on" onClick={() => onAnswer(approval, true, true)}>
@@ -319,9 +373,9 @@ export default function ApprovalCard({ agentName, agentId = '', headshot = '', a
                         Approve for this chat
                     </button>
                 )}
-                <button type="button" className="primaryButton" onClick={() => onAnswer(approval, true)}>
+                <button type="button" className="primaryButton" onClick={() => (changed.length > 0 ? onAnswer(approval, true, false, { edits: changed }) : onAnswer(approval, true))}>
                     <Check size={16} />
-                    Approve
+                    {changed.length > 0 ? 'Approve with my changes' : 'Approve'}
                 </button>
             </div>
         </div>

@@ -335,6 +335,7 @@ export async function getChat(
   budget: number | null = null,  // the most this job may spend, in dollars. null for the amount in the settings
   lookingAt: LookingAt | null = null,  // the file open in Code as this is sent, and where in it
   context: Pointed[] = [],  // what the user points at with this message
+  planFirst = false,  // the agent must have a workflow approved before it changes anything
 ): Promise<{ text: string; image: string | null; conversationId: string; log?: WorkLog | null; workflow?: WorkflowState | null; team?: TeamPart[]; helpers?: Helper[] }> {
   const response = await fetch('/api/chat/start', {
     method: 'POST',
@@ -349,6 +350,7 @@ export async function getChat(
       workflow_id: workflowId ?? undefined,
       max_changed_lines: maxChangedLines ?? undefined,
       looking_at: lookingAt ?? undefined,
+      plan_first: planFirst || undefined,
       context: context.length ? context.map(({ label: _label, ...item }) => item) : undefined,  // the label is only how it reads on the page
     }),
   });
@@ -392,11 +394,15 @@ export async function getApprovals(agentId: string): Promise<Approval[]> {
   return response.json();
 }
 
-export async function decideApproval(id: string, approved: boolean, remember = false): Promise<void> {
+// A change to one phase of a proposed workflow, made as it is approved. review is whether the job stops there for the user
+export type PhaseEdit = { index: number; name?: string; instructions?: string; review?: boolean; remove?: boolean };
+
+// more: why not, which the agent is told, or changes to a proposed workflow's phases, made as it is approved
+export async function decideApproval(id: string, approved: boolean, remember = false, more: { reason?: string; edits?: PhaseEdit[] } = {}): Promise<void> {
   const response = await fetch(`/api/approvals/${id}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ approved, remember }),
+    body: JSON.stringify({ approved, remember, reason: more.reason || undefined, edits: more.edits?.length ? more.edits : undefined }),
   });
   if (!response.ok) throw new Error('That request is no longer waiting');
 }

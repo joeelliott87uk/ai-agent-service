@@ -35,6 +35,7 @@ from app.tools import dev_server
 from app.runtime.recall import recall_output_tool
 from app.runtime import reasoning
 from app.runtime.runs import detail_for, heard, runs
+from app.runtime.snapshots import MUTATING, read_only
 from app.runtime.swarm import Swarm
 from app.runtime.team import Team
 from app.tools.share_tools import share_file_tool
@@ -64,6 +65,15 @@ LOOKING_NOTE = (
     "Read it before you answer about it. It is where they are looking, not the edge of the question: when what they ask "
     "reaches past this one file, such as whether it is needed, what uses it or how it fits the rest, look at the files "
     "around it and at how the project uses it before you answer, and answer for the project, not for the file alone."
+)
+PLAN_FIRST_NOTE = (
+    "The user wants a plan before anything is changed in this job. Read what you need to, then call propose_workflow: lay the work out in phases, say what each one produces, "
+    "and put an approval gate after every phase whose result the user should look at before you go on. Until they have approved it, every step that would change a file is refused. "
+    "If they send it back with a reason, change the plan and propose it again."
+)
+PLAN_FIRST_HELD = (
+    "Error: this job needs a plan first and none has been approved yet, so nothing was changed. "
+    "Call propose_workflow with the phases of the work, and carry on once the user has approved it."
 )
 TRUST_AUTONOMOUS = True  # an autonomous agent works in its own workspace without asking; network commands and pull requests still ask
 
@@ -146,6 +156,7 @@ class ChatRequest(BaseModel):
     max_changed_lines: int | None = Field(default=None, ge=0, le=100_000)  # this job's own change limit, over the workflow's. 0 for none
     looking_at: LookingAt | None = None  # the file the user has open in Code, so "line 10" needs no explaining
     context: list[Pointed] = Field(default_factory=list, max_length=code_notes.MOST_POINTED)  # what the user points at with this message
+    plan_first: bool = False  # the agent must have a workflow approved before it changes anything in this job
 
     @model_validator(mode="after")
     def needs_something_to_say(self):
@@ -329,6 +340,9 @@ async def chat(request: ChatRequest, session):
 
     project = code_notes.project_at(session, workspace) if in_their_folder else None
 
+    if request.plan_first and resume is None:
+        system = f"{system}\n\n{PLAN_FIRST_NOTE}"
+
     shown_up_to = {"tree": None}  # where the last phase approval left off, so each card shows only what is new since
 
     engine = session.get_bind()
@@ -421,6 +435,15 @@ async def chat(request: ChatRequest, session):
 
         return run.workflow
 
+    def hold(call):
+        """With plan first, a step that would change a file is refused until a workflow is in force for the job."""
+        if flow is not None or run.workflow is not None:
+            return None
+
+        changes = call.name in MUTATING and not (call.name == "run_command" and read_only((call.arguments or {}).get("command")))
+
+        return PLAN_FIRST_HELD if changes else None
+
     try:
         # Said once, with the message it arrived with, and not in the standing instructions: there it would still be
         # telling the agent to read a document long after it had, and the agent would read it over and over
@@ -442,7 +465,8 @@ async def chat(request: ChatRequest, session):
                 *(pictures.tools(workspace) if pictures else []),
                 *(code_notes.tools(engine, project.id, agent.name, run_id) if project is not None else []),  # in a project: comments on the owner's code, and the project's tests
             ],
-            workflow=flow, swarm=helpers, team=team, adopt=adopt if agent.autonomous and flow is None else None,
+            workflow=flow, swarm=helpers, team=team, adopt=adopt if (agent.autonomous or request.plan_first) and flow is None else None,
+            hold=hold if request.plan_first else None,
         )
     except BaseException:
         give_up(session, run_id)

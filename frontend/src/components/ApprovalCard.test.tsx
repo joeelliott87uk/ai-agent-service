@@ -324,3 +324,93 @@ it('says plainly on the card when a command is for the live server', () => {
   expect(screen.getByText(/runs on your own server over SSH, not in the sandbox/)).toBeInTheDocument();
   expect(screen.getByText(/run a command on your live server/)).toBeInTheDocument();
 });
+
+describe('a plan or a finished step, sent back or changed', () => {
+  const plan = {
+    id: 'a-20', tool: 'propose_workflow',
+    arguments: {
+      name: 'Build the site', scope: 'Only files in this project.', max_changed_lines: 0,
+      phases: [
+        { name: 'Plan', instructions: 'Write the site plan.', gate: 'none', command: '', checks: [], look: false },
+        { name: 'Build', instructions: 'Build the pages.', gate: 'approval', command: '', checks: [], look: false },
+        { name: 'Report', instructions: 'Say what was built.', gate: 'none', command: '', checks: [], look: false },
+      ],
+    },
+  };
+
+  it('asks what should change before a plan is sent back, and sends the reason', async () => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn();
+    render(<ApprovalCard agentName="MacKenzie" approval={plan} onAnswer={onAnswer} />);
+
+    await user.click(screen.getByRole('button', { name: 'Deny' }));
+
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    await user.type(screen.getByRole('textbox', { name: 'Why not' }), 'One phase is enough.');
+    await user.click(screen.getByRole('button', { name: 'Send back' }));
+
+    expect(onAnswer).toHaveBeenCalledWith(plan, false, false, { reason: 'One phase is enough.' });
+  });
+
+  it('sends a plain no when no reason is written', async () => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn();
+    render(<ApprovalCard agentName="MacKenzie" approval={{ id: 'a-21', tool: 'complete_phase', arguments: { phase: 'Build', summary: 'Built.' } }} onAnswer={onAnswer} />);
+
+    await user.click(screen.getByRole('button', { name: 'Deny' }));
+    await user.click(screen.getByRole('button', { name: 'Send back' }));
+
+    expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ id: 'a-21' }), false);
+  });
+
+  it('changes the phases of a plan as it is approved: a review stop, new words, one taken out', async () => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn();
+    render(<ApprovalCard agentName="MacKenzie" approval={plan} onAnswer={onAnswer} />);
+
+    const phases = within(screen.getByRole('list', { name: 'Phases' })).getAllByRole('listitem');
+
+    expect(within(phases[1]).getByRole('checkbox', { name: 'Stop here for my review' })).toBeChecked();
+    expect(within(phases[0]).getByRole('checkbox', { name: 'Stop here for my review' })).not.toBeChecked();
+
+    await user.click(within(phases[0]).getByRole('checkbox', { name: 'Stop here for my review' }));
+
+    expect(phases[0]).toHaveTextContent('Then waits for your approval');
+
+    await user.click(within(phases[1]).getByRole('button', { name: 'Edit' }));
+    await user.clear(screen.getByRole('textbox', { name: 'Instructions of phase 2' }));
+    await user.type(screen.getByRole('textbox', { name: 'Instructions of phase 2' }), 'Build the pages, with a header.');
+    await user.click(within(phases[1]).getByRole('button', { name: 'Done' }));
+    await user.click(screen.getByRole('button', { name: 'Remove phase 3' }));
+    await user.click(screen.getByRole('button', { name: 'Approve with my changes' }));
+
+    expect(onAnswer).toHaveBeenCalledWith(plan, true, false, { edits: [
+      { index: 0, review: true }, { index: 1, instructions: 'Build the pages, with a header.' }, { index: 2, remove: true },
+    ] });
+  });
+
+  it('approves a plan as it was proposed when nothing really changed', async () => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn();
+    render(<ApprovalCard agentName="MacKenzie" approval={plan} onAnswer={onAnswer} />);
+
+    const first = within(screen.getByRole('list', { name: 'Phases' })).getAllByRole('listitem')[0];
+
+    await user.click(within(first).getByRole('checkbox', { name: 'Stop here for my review' }));
+    await user.click(within(first).getByRole('checkbox', { name: 'Stop here for my review' }));  // on and off again
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+
+    expect(onAnswer).toHaveBeenCalledWith(plan, true);
+  });
+
+  it('offers the changes to look at from a finished step, when it is in a project', async () => {
+    const user = userEvent.setup();
+    const onReview = vi.fn();
+    render(<ApprovalCard agentName="MacKenzie" approval={{ id: 'a-22', tool: 'complete_phase', arguments: { phase: 'Build', summary: 'Built.' } }} onAnswer={vi.fn()} onReview={onReview} />);
+
+    await user.click(screen.getByRole('button', { name: 'Review the changes' }));
+
+    expect(onReview).toHaveBeenCalledTimes(1);
+  });
+});

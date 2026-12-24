@@ -377,6 +377,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                                     projectName: project.name,
                                     agentIds: project.agents.map(agent => agent.id),
                                     point: pointing,
+                                    onReview: () => reshape({ side: 'changes', lastSide: 'changes' }),
                                     ask,
                                     looking: files.viewing === 'diff' && diff ? { path: diff.path, line: 1, selected: null, unsaved: false } : files.looking,  // a change being reviewed is the open file too
                                     onWorkHere: agentId => setProjectAgent(project.id, agentId, true).then(onChange),

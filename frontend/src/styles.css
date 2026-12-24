@@ -6063,3 +6063,76 @@ body.resizing{
     white-space: normal;
     overflow: hidden;
 }
+
+/* On an approval card: why not, and changes to a proposed plan */
+
+.approvalReason{
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    font-size: 0.8rem;
+    color: #555555;
+}
+
+.approvalReason textarea,
+.approvalPhaseEdit input,
+.approvalPhaseEdit textarea{
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e5e5;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+    resize: vertical;
+}
+
+.approvalPhaseEdit{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.375rem;
+}
+
+.approvalPhaseTools{
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.25rem;
+    font-size: 0.75rem;
+    color: #555555;
+}
+
+.approvalPhaseTools label{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+}
+
+.approvalPhaseTools .linkButton,
+.approvalPhaseEdit .linkButton,
+.approvalPhaseGone .linkButton,
+.approvalNote .linkButton{
+    padding: 0;
+    font-size: 0.75rem;
+}
+
+.approvalNote .linkButton{
+    margin-left: 0.375rem;
+    font-size: inherit;
+}
+
+.approvalPhaseGone{
+    opacity: 0.6;
+}
+
+.approvalPhaseGone .approvalPhaseName{
+    text-decoration: line-through;
+}
+
+.planFirst{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+}

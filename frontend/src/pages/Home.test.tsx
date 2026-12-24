@@ -1014,4 +1014,28 @@ describe('inside a project, pointing at things', () => {
 
     expect(api.getChat).toHaveBeenCalledTimes(1);  // the same request is not sent twice
   });
+
+  it('asks for a plan first when that is ticked, and remembers the choice', async () => {
+    const user = userEvent.setup();
+    const shown = render(<MemoryRouter><Home place={{ ...lab }} /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Plan first' }));
+    await send(user, 'Luna', 'build the whole site');
+
+    expect(vi.mocked(api.getChat).mock.calls[0][10]).toBe(true);
+
+    shown.unmount();
+    render(<MemoryRouter><Home place={{ ...lab }} /></MemoryRouter>);
+
+    expect(await screen.findByRole('checkbox', { name: 'Plan first' })).toBeChecked();
+    window.localStorage.removeItem('code-plan-first');
+  });
+
+  it('has no plan first outside a project', async () => {
+    render(<MemoryRouter><Home /></MemoryRouter>);
+
+    await screen.findByPlaceholderText('Message Luna...');
+
+    expect(screen.queryByRole('checkbox', { name: 'Plan first' })).not.toBeInTheDocument();
+  });
 });

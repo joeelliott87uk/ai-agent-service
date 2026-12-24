@@ -72,6 +72,7 @@ import {
     type Workflow,
     type WorkflowState,
     type Pointed,
+    type PhaseEdit,
 } from '../api';
 import { watchAgent } from '../live';
 import { ACCEPTED, MAX_DOCUMENTS, MAX_IMAGES, fileProblem, readImage, withoutDocuments, type Attached } from '../images';
@@ -113,6 +114,7 @@ export type ChatPlace = {
     empty: ReactNode;  // shown in place of the chat while no agent is in the project
     onWorkHere: (agentId: string) => Promise<unknown>;
     looking?: LookingAt | null;  // the file open in the editor and where the cursor is, which goes with each message
+    onReview?: () => void;  // opens what the agents changed, from a card that asks for a phase's work to be approved
     point?: Pointing;  // what the user points at with the next message, and how more is found to point at
     ask?: { id: number; text: string; context?: Pointed[] } | null;  // a message the window wants sent now, such as a request to review. A new id is a new request
 };
@@ -127,6 +129,7 @@ export type Pointing = {
     find: (query: string) => Promise<Pointed[]>;
 };
 
+const PLAN_FIRST = 'code-plan-first';  // where the choice is kept between visits
 const AT = /(?:^|\s)@([^\s@]*)$/;  // an @ and what was typed after it, at the end of the message being written
 
 export default function Home({ place }: { place?: ChatPlace }) {
@@ -139,6 +142,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
     const [chats, setChats] = useState<ChatSummary[]>([]);
     const [conversationId, setConversationId] = useState<string | null>(null);
     const [input, setInput] = useState('');
+    const [planFirst, setPlanFirst] = useState(() => { try { return window.localStorage.getItem(PLAN_FIRST) === 'yes'; } catch { return false; } });  // in Code: no change to a file until a plan is approved
     const [offered, setOffered] = useState<Pointed[]>([]);  // what can be pointed at for the @ being typed
     const asked = useRef(0);
     const [attached, setAttached] = useState<Attached[]>([]);
@@ -527,12 +531,12 @@ export default function Home({ place }: { place?: ChatPlace }) {
         }
     }
 
-    async function answerApproval(approval: Approval, approved: boolean, remember = false) {
+    async function answerApproval(approval: Approval, approved: boolean, remember = false, more: { reason?: string; edits?: PhaseEdit[] } = {}) {
         answered.current.add(approval.id);
         setApprovals(prev => prev.filter(item => item.id !== approval.id));
 
         try {
-            if (remember) { await decideApproval(approval.id, approved, true); } else { await decideApproval(approval.id, approved); }
+            if (more.reason || more.edits?.length) { await decideApproval(approval.id, approved, remember, more); } else if (remember) { await decideApproval(approval.id, approved, true); } else { await decideApproval(approval.id, approved); }
         } catch {
             // It already timed out or was answered elsewhere
         }
@@ -654,8 +658,9 @@ export default function Home({ place }: { place?: ChatPlace }) {
 
             if (fromBox) place?.point?.clear();
 
-            const reply = looking || context.length
-                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap, looking, context)
+            const plan = Boolean(place) && !elsewhere && planFirst && !chosen;  // a workflow that was picked is the plan already
+            const reply = looking || context.length || plan
+                ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap, looking, context, plan)
                 : documents.length || cap !== null
                 ? await getChat(text, agentId, conversationId, images, chosen, chosen && limit !== '' ? Number(limit) : null, documents, cap)
                 : chosen && limit !== ''
@@ -923,7 +928,7 @@ export default function Home({ place }: { place?: ChatPlace }) {
 
                 {agent && approvals.slice(0, 1).map(approval => (
                     <div key={approval.id} className="chatRow assistant">
-                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} waiting={approvals.length} />
+                        <ApprovalCard agentName={agent.name} agentId={agent.id} headshot={agent.headshot} approval={approval} onAnswer={answerApproval} onReview={place?.onReview} waiting={approvals.length} />
                     </div>
                 ))}
 
@@ -1065,6 +1070,12 @@ export default function Home({ place }: { place?: ChatPlace }) {
                     <ArrowUp size={18} />
                 </button>
                 <div className="composerDock">
+                    {agent && place && !elsewhere && (
+                        <label className="modelPicker planFirst" title={`${agent.name} must lay the job out in steps and have your yes before it changes any file. For long jobs.`}>
+                            <input type="checkbox" checked={planFirst} disabled={loading} onChange={e => { setPlanFirst(e.target.checked); try { window.localStorage.setItem(PLAN_FIRST, e.target.checked ? 'yes' : 'no'); } catch { /* then it is only for this visit */ } }} />
+                            <span>Plan first</span>
+                        </label>
+                    )}
                     {agent && canChangeModel && models.length > 0 && (
                         <ModelPicker models={models} value={agent.model_id} disabled={loading} suggested={suggested} opens="up" onChange={changeModel} />
                     )}

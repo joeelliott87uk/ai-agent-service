@@ -11,7 +11,7 @@ from app.auth.owners import guard
 from app.persistence.database import get_session
 from app.runtime import folders
 from app.runtime import images as job_images
-from app.runtime.approvals import approvals
+from app.runtime.approvals import REASON_CHARS, approvals
 
 router = APIRouter()
 
@@ -25,9 +25,21 @@ class Pictures(BaseModel):
     files: list[Given] = Field(min_length=1, max_length=job_images.MOST_GIVEN)
 
 
+class PhaseEdit(BaseModel):
+    """One change to a phase of a proposed workflow, made by the user before they approve it."""
+
+    index: int = Field(ge=0, le=100)
+    name: str | None = Field(default=None, max_length=80)
+    instructions: str | None = Field(default=None, max_length=4000)
+    review: bool | None = None  # whether the job stops for the user's review when this phase is done
+    remove: bool = False
+
+
 class Decision(BaseModel):
     approved: bool
     remember: bool = False
+    reason: str | None = Field(default=None, max_length=REASON_CHARS)  # why not, which the agent is told
+    edits: list[PhaseEdit] = Field(default_factory=list, max_length=60)  # changes to a proposed workflow's phases, made as it is approved
 
 
 # These are async on purpose: the waiting chat request lives on the event loop, so it must be answered from there.
@@ -45,7 +57,7 @@ async def decide(approval_id: str, decision: Decision, session: Session = Depend
     if waiting is not None:
         guard(session, waiting.agent_id, user)  # only the owner of the agent that is asking may answer
 
-    if not approvals.decide(approval_id, decision.approved, decision.remember):
+    if not approvals.decide(approval_id, decision.approved, decision.remember, decision.reason, [edit.model_dump() for edit in decision.edits]):
         raise HTTPException(status_code=404, detail="That approval is no longer waiting")
 
 

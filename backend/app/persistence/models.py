@@ -173,6 +173,7 @@ class Approval(Base):
     arguments: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(20), default="waiting")  # waiting, approved, denied, or lapsed when the server stopped first
     remember: Mapped[bool] = mapped_column(default=False)  # True when the yes was for the rest of the job
+    reason: Mapped[str | None] = mapped_column(Text)  # why the user said no, when they gave a reason. The agent is told it
     created_at: Mapped[datetime] = mapped_column(default=now)
     decided_at: Mapped[datetime | None]
 
