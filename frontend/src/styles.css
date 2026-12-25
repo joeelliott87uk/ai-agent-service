@@ -7034,11 +7034,17 @@ body.resizing{
 
 .testLine{
     display: grid;
-    grid-template-columns: 1.25rem minmax(0, 1fr) auto 1.5rem;
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 0.25rem;
     min-height: 1.625rem;
     font-size: 0.8rem;
+}
+
+.testWaysRow{
+    display: flex;
+    justify-content: flex-end;
+    min-width: 1.5rem;
 }
 
 .testLine .light{
@@ -7436,4 +7442,183 @@ textarea.sqlBox{
     font-size: 0.6875rem;
     font-weight: 400;
     white-space: nowrap;
+}
+
+/* The debugger down the left, and its marks in the editor */
+
+.debugBar{
+    display: flex;
+    gap: 0.25rem;
+}
+
+.debugStatus{
+    margin: 0;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.debugStops{
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--ide-dim);
+    font-size: 0.75rem;
+}
+
+.debugStops select,
+.debugBox{
+    width: 100%;
+    height: 1.75rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font: inherit;
+    font-size: 0.75rem;
+}
+
+.debugBox{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.debugList,
+.debugValues{
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.debugFrame{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    height: 1.5rem;
+    padding: 0 0.375rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.debugFrame span:first-child{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.debugFrame:hover,
+.debugFrame.active{
+    background: var(--ide-hover);
+}
+
+.debugFrame.other{
+    color: var(--ide-dim);
+}
+
+.debugValue{
+    display: grid;
+    grid-template-columns: 1.25rem auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 1.375rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+}
+
+.debugNoTwist{
+    width: 1.25rem;
+}
+
+.debugName{
+    color: #7a3e9d;
+}
+
+.ide.dark .debugName{
+    color: #c9a0e8;
+}
+
+.debugIs{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.debugNone{
+    margin: 0;
+}
+
+.debugPoint{
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto 1.5rem;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.5rem;
+    font-size: 0.8rem;
+}
+
+.debugPoint .light{
+    justify-self: center;
+}
+
+.debugPoint .linkButton{
+    max-width: 8rem;
+    overflow: hidden;
+    padding: 0;
+    font-size: 0.6875rem;
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.debugSaid{
+    overflow: auto;
+    height: 11rem;
+    margin: 0 0 0.375rem;
+    padding: 0.5rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.debugSaid .error{
+    color: #c62828;
+}
+
+.debugSaid .asked,
+.debugQuiet{
+    color: var(--ide-dim);
+}
+
+.breakDot{
+    margin-left: 0.25rem;
+    border-radius: 50%;
+    background: #c62828;
+    transform: scale(0.55);
+    cursor: pointer;
+}
+
+.stoppedArrow{
+    margin-left: 0.25rem;
+    background: #d39b00;
+    clip-path: polygon(15% 20%, 55% 20%, 90% 50%, 55% 80%, 15% 80%);
+}
+
+.stoppedLine{
+    background: #fff3c4;
+}
+
+.ide.dark .stoppedLine{
+    background: #4b3f12;
 }

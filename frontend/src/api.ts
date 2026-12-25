@@ -1191,6 +1191,31 @@ export async function runProjectTests(id: string, key: string | null = null): Pr
   return response.json();
 }
 
+// The debugger. A frame is one call on the stack where the program is stopped; mine says its file is in the project
+export type DebugFrame = { id: number; name: string; path: string; line: number; mine: boolean };
+export type DebugPoint = { line: number; condition?: string | null };
+export type DebugState = {
+  status: 'none' | 'starting' | 'running' | 'stopped' | 'ended'; files: string[];  // files is what a file's name can end in for it to be debugged
+  name?: string; code?: number | null; reason?: string; text?: string; frames?: DebugFrame[];
+  output?: { kind: 'out' | 'error'; text: string }[]; output_at?: number;  // what it printed since the place asked from, and the place to ask from next
+  breakpoints?: Record<string, { line: number; verified: boolean; message: string }[]>;
+};
+export type DebugValue = { name: string; value: string; type: string; ref: number };  // ref is not 0 when it has parts to open
+
+async function debugging<T>(id: string, what: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/api/projects/${id}/debug${what}`, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw await readError(response, 'The debugger could not do that');
+  return response.json();
+}
+
+export const getDebug = (id: string, since = 0) => debugging<DebugState>(id, `?since=${since}`);
+export const startDebug = (id: string, what: { file: string } | { tests: string; test: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
+export const debugDo = (id: string, what: 'continue' | 'over' | 'into' | 'out' | 'pause' | 'stop') => debugging<DebugState>(id, '/do', { what });
+export const setDebugBreakpoints = (id: string, path: string, breakpoints: DebugPoint[]) => debugging<DebugState>(id, '/breakpoints', { path, breakpoints });
+export const getDebugScopes = (id: string, frame: number) => debugging<{ name: string; ref: number; expensive: boolean }[]>(id, `/scopes?frame=${frame}`);
+export const getDebugValues = (id: string, ref: number, frame: number | null) => debugging<DebugValue[]>(id, `/variables?ref=${ref}${frame === null ? '' : `&frame=${frame}`}`);
+export const debugEvaluate = (id: string, expression: string, frame: number | null, watch = false) => debugging<{ result: string; type: string; ref: number }>(id, '/evaluate', { expression, frame, watch });
+
 // A database of the project. address has any password hidden; own says the owner connected it by hand
 export type ProjectDatabase = { key: string; name: string; kind: string; address: string; own: boolean };
 export type SavedQuery = { name: string; key: string; sql: string };
