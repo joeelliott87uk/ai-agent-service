@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.mocked(api.publishProject).mockReset().mockResolvedValue({ is_repository: true, remote: 'https://github.com/joe/heather-training.git', name: 'joe/heather-training', address: 'https://github.com/joe/heather-training', private: true, kept_out: ['.env'] });
   vi.mocked(api.getRepositories).mockReset().mockResolvedValue([{ name: 'joe/site', private: true, about: 'My site', updated: '', address: '' }, { name: 'joe/tools', private: false, about: '', updated: '', address: '' }]);
   vi.mocked(api.cloneRepository).mockReset().mockResolvedValue({ id: 'p-9', name: 'site', path: 'C:/work/site' });
-  vi.mocked(api.getStacks).mockReset().mockResolvedValue({ home: 'C:/work', stacks: [] });
+  vi.mocked(api.getStacks).mockReset().mockResolvedValue({ home: 'C:/work', store: [], stacks: [] });
   vi.mocked(api.getGit).mockReset().mockResolvedValue({ is_repository: false });
   vi.mocked(api.getGitBranches).mockReset().mockResolvedValue([{ name: 'feature/port', current: true, remote: false, when: 'now', subject: 'Port' }, { name: 'main', current: false, remote: false, when: 'a day ago', subject: 'First' }]);
   vi.mocked(api.getGitHistory).mockReset().mockResolvedValue([{ id: 'abc1234abc', short: 'abc1234', who: 'Joe', when: '2 hours ago', subject: 'Listen on 9000', refs: '' }]);

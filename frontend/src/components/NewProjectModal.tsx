@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { getStacks, newProject, setOwnStacks, type FolderBrowse, type Project, type Stacks, publishProject, getGitHub } from '../api';
+import { getStacks, newProject, setOwnStacks, setStackPackages, sharePackages, type FolderBrowse, type Project, type Stacks, publishProject, getGitHub } from '../api';
 import FolderBrowser from './FolderBrowser';
 
 type NewProjectModalProps = {
@@ -27,6 +27,7 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
     const [choosing, setChoosing] = useState(false);  // looking for the folder projects go in
     const [place, setPlace] = useState<FolderBrowse | null>(null);
     const [adding, setAdding] = useState<{ name: string; steps: string } | null>(null);
+    const [extra, setExtra] = useState<Record<string, string>>({});  // what is typed for a stack's own packages and not saved yet
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
 
@@ -64,6 +65,12 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
     }
 
     const own = (offered?.stacks ?? []).filter(one => one.own).map(one => ({ name: one.name, steps: one.steps }));
+    const chosen = offered?.stacks.find(one => one.name === stack);
+    // The stacks whose packages the chosen one takes: itself, or the ones it is made of
+    const taking = (chosen ? (chosen.parts.length ? chosen.parts.map(part => offered!.stacks.find(one => one.name === part)) : [chosen]) : []).filter(one => one?.packages).map(one => one!);
+    const stores = (offered?.store ?? []).filter(kind => taking.some(one => one.packages === kind.kind));
+    const typedFor = (one: { name: string; extra: string[] }) => extra[one.name] ?? one.extra.join(' ');
+    const asList = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 
     function make(e: React.FormEvent) {
         e.preventDefault();
@@ -125,6 +132,38 @@ export default function NewProjectModal({ onMade, onClose }: NewProjectModalProp
                         <button type="button" className="linkButton stackOwn" onClick={() => setAdding({ name: '', steps: '' })}>Add a stack of your own</button>
                     )}
                 </div>
+
+                {taking.length > 0 && (
+                    <div className="newField" role="group" aria-label="Packages">
+                        Packages
+                        {taking.map(one => (
+                            <div key={one.name} className="stackPackages">
+                                <label htmlFor={`extra-${one.name}`}>{taking.length > 1 ? `${one.name}: ` : ''}{one.listed.length ? `Comes with ${one.listed.join(', ')}. ` : ''}Add to every new {one.name} project:</label>
+                                <div className="stackPackagesRow">
+                                    <input id={`extra-${one.name}`} value={typedFor(one)} placeholder={one.packages === 'python' ? 'sqlalchemy pydantic-settings' : 'zustand @tanstack/react-query'} spellCheck={false} onChange={e => setExtra({ ...extra, [one.name]: e.target.value })} />
+                                    <button
+                                        type="button" className="secondaryButton" disabled={busy || asList(typedFor(one)).join(' ') === one.extra.join(' ')}
+                                        onClick={() => act(() => setStackPackages(one.name, asList(typedFor(one))), 'Could not save those packages', found => { take(found); setExtra(({ [one.name]: _saved, ...rest }) => rest); })}
+                                    >
+                                        Save
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                        {stores.map(kind => (
+                            <div key={kind.kind} className="stackStore">
+                                {kind.shared ? (
+                                    <span>{kind.title} packages are kept once on this computer ({kind.installer}), so a new project links them in and downloads nothing it has had before.</span>
+                                ) : (
+                                    <>
+                                        <span>{kind.title} packages are downloaded again for every project ({kind.plain}).</span>
+                                        <button type="button" className="linkButton" disabled={busy} title={`Installs ${kind.installer}, which keeps one copy of each package for every project`} onClick={() => act(() => sharePackages(kind.kind), 'Could not set that up', take)}>Keep them once instead</button>
+                                    </>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                )}
 
                 <div className="newField">
                     Goes in
