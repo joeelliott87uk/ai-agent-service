@@ -41,6 +41,7 @@ export default function GitView({ project }: { project: Project }) {
                 </div>
             )}
             {remote?.kept_out && remote.kept_out.length > 0 && <p className="headshotHint">Kept out because they hold secrets: {remote.kept_out.join(', ')}. They are still on your computer.</p>}
+            {remote?.not_sent ? <p className="headshotHint">{remote.not_sent} changed {remote.not_sent === 1 ? 'file is' : 'files are'} not committed yet, so {remote.not_sent === 1 ? 'it was' : 'they were'} not sent. Commit and push to send {remote.not_sent === 1 ? 'it' : 'them'}.</p> : null}
             {remote && !remote.remote && (
                 <form className="gitPublish" aria-label="Publish to GitHub" onSubmit={publish}>
                     <p className="headshotHint">Not on GitHub yet. Publishing makes the repository, points the project at it and sends the code. Files that hold secrets, such as .env, are never sent.</p>

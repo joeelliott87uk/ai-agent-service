@@ -1254,7 +1254,7 @@ export async function applyIntel(projectId: string, files: { path: string; edits
 export type GitHubStatus = { host: string; title: string; installed: boolean; signed_in: boolean; login: string; install: string };
 
 // Where a project lives on GitHub, when it does
-export type ProjectRemote = { is_repository: boolean; remote: string; name: string; address?: string; private?: boolean; kept_out?: string[] };
+export type ProjectRemote = { is_repository: boolean; remote: string; name: string; address?: string; private?: boolean; kept_out?: string[]; not_sent?: number };  // not_sent counts changed files that were not committed, and so were not sent
 export type Repository = { name: string; private: boolean; about: string; updated: string; address: string };
 
 export async function getGitHub(fresh = false): Promise<GitHubStatus> {
