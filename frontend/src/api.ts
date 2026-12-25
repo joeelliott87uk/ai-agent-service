@@ -1191,6 +1191,37 @@ export async function runProjectTests(id: string, key: string | null = null): Pr
   return response.json();
 }
 
+// A command the project has to run: found by its files, or one of the owner's own
+export type RunCommand = { key: string; name: string; folder: string; command: string; own: boolean };
+// files is what a file's name can end in for it to be run by itself
+export type Runs = { commands: RunCommand[]; files: string[] };
+
+export async function getRuns(id: string): Promise<Runs> {
+  const response = await fetch(`/api/projects/${id}/runs`);
+  if (!response.ok) throw await readError(response, 'Could not load the commands');
+  return response.json();
+}
+
+// The owner's own commands: the whole list, replacing the one before
+export async function setOwnRuns(id: string, commands: { name: string; folder: string; command: string }[]): Promise<Runs> {
+  const response = await fetch(`/api/projects/${id}/runs/own`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands }) });
+  if (!response.ok) throw await readError(response, 'Could not save your commands');
+  return response.json();
+}
+
+export async function startRun(id: string, key: string): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/runs/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!response.ok) throw await readError(response, 'Could not run that');
+  return response.json();
+}
+
+// Runs one file of the project, by its kind
+export async function runFile(id: string, path: string): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/runs/file`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+  if (!response.ok) throw await readError(response, 'Could not run that file');
+  return response.json();
+}
+
 // One test: where it starts, how it last ended, and for a failure why and the line it stopped on
 export type TreeTest = { id: string; name: string; line: number | null; state: 'none' | 'passed' | 'failed' | 'skipped'; message: string; at: number | null; seconds: number | null };
 // A set of tests, as one test runner in one folder sees them. found says its tests have been looked for, and covers_now

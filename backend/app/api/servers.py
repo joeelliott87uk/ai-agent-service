@@ -10,7 +10,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import checks, projects, servers, stacks, store, test_tree
+from app.runtime import checks, projects, run_commands as runs, servers, stacks, store, test_tree
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -219,3 +219,54 @@ def run_test_tree(project_id: uuid.UUID, body: TreeRun, session: Session = Depen
     terminal = done(lambda: test_tree.run(project, body.key, ids=body.tests, files=body.files, failed=body.failed))
 
     return {"terminal": terminal.shown(), "tests": test_tree.listing(project)}
+
+
+class OwnRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    folder: str = Field(default="", max_length=300)  # inside the project. Empty is the project's own folder
+    command: str = Field(min_length=1, max_length=1000)
+
+
+class OwnRuns(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    commands: list[OwnRun] = Field(max_length=runs.MOST_OWN)  # the whole list
+
+
+class RunFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1000)  # a file in the project
+
+
+@router.get("/projects/{project_id}/runs")
+def list_runs(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The commands the project has to run, found and the owner's own, and the kinds of file that can be run."""
+    return runs.listing(project_for(session, project_id, user))
+
+
+@router.put("/projects/{project_id}/runs/own")
+def set_own_runs(project_id: uuid.UUID, body: OwnRuns, session: Session = Depends(get_session), user=Depends(current_user)):
+    project = project_for(session, project_id, user)
+
+    done(lambda: runs.set_own(session, project, [command.model_dump() for command in body.commands]))
+
+    return runs.listing(project)
+
+
+@router.post("/projects/{project_id}/runs/start")
+def start_run(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs one of the project's commands in a terminal. Answers with the terminal."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: runs.start(project, body.key)).shown()
+
+
+@router.post("/projects/{project_id}/runs/file")
+def run_file(project_id: uuid.UUID, body: RunFile, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs one file of the project, by its kind, in a terminal. Answers with the terminal."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: runs.start_file(project, body.path)).shown()

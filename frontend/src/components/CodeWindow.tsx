@@ -20,6 +20,7 @@ import LoadGuard from './LoadGuard';
 import LiveView from './LiveView';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import ServerControl from './ServerControl';
+import RunControl, { type RunHandle } from './RunControl';
 import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
 import StepsView from './StepsView';
@@ -163,6 +164,9 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         right: () => reshape({ right: !now.current.right }),
     };
 
+    const runner = useRef<RunHandle>(null);
+    const [runError, setRunError] = useState('');
+
     const more: Command[] = [
         { name: shape.side ? 'Hide the left panel' : 'Show the left panel', keys: 'Ctrl+B', run: toggles.side },
         { name: shape.bottom ? 'Hide the terminal panel' : 'Show the terminal panel', keys: 'Ctrl+J', run: toggles.bottom },
@@ -174,6 +178,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Open the MCP library', run: () => setLibrary(true) },
         { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
         { name: 'Ask an agent to review my changes', run: () => reviewMine() },
+        { name: 'Run the file that is open', keys: 'Ctrl+F5', run: () => runner.current?.runFile() },
         { name: 'Run the tests', run: () => tests.run() },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
@@ -348,6 +353,11 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                 e.preventDefault();
                 toggles.bottom();
             }
+
+            if (e.key === 'F5') {
+                e.preventDefault();  // not the browser's reload
+                runner.current?.runFile();
+            }
         }
 
         window.addEventListener('keydown', handleKey);
@@ -376,6 +386,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     <span>Search files or run a command</span>
                 </button>
                 <div className="ideToggles">
+                    {!project.missing && <RunControl ref={runner} projectId={project.id} file={files.looking?.path ?? null} onTerminal={id => { setRunError(''); showTerminal(id); }} onError={setRunError} />}
                     {!project.missing && <ServerControl run={run} onDetails={() => reshape({ side: 'servers', lastSide: 'servers' })} onLive={showLive} />}
                     <button type="button" className="ideButton" aria-label="Left panel" aria-pressed={Boolean(shape.side)} title="Show or hide the left panel (Ctrl+B)" onClick={toggles.side}><PanelLeft size={16} /></button>
                     <button type="button" className="ideButton" aria-label="Terminal panel" aria-pressed={shape.bottom} title="Show or hide the terminal panel (Ctrl+J)" onClick={toggles.bottom}><PanelBottom size={16} /></button>
@@ -420,6 +431,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
                 <div className="ideMain">
                     {error && <div className="agentError editNote" role="alert">{error}</div>}
+                    {runError && <div className="agentError editNote" role="alert">{runError} <button type="button" className="linkButton" onClick={() => setRunError('')}>Dismiss</button></div>}
                     {project.missing ? <div className="editEmpty">This project's folder is no longer on this computer.</div> : files.editor}
 
                     {shape.bottom && !project.missing && (
