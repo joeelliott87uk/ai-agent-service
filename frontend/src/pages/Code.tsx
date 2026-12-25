@@ -108,9 +108,10 @@ export default function Code() {
             {making && (
                 <NewProjectModal
                     onClose={() => setMaking(false)}
-                    onMade={made => {
+                    onMade={(made, notice) => {
                         setProjects(prev => [made, ...(prev ?? []).filter(other => other.id !== made.id)]);
                         setMaking(false);
+                        if (notice) { setError(notice); return; }  // it stays on this screen so what GitHub said can be read. The project is in the list
                         navigate(`/code/${made.id}`);
                     }}
                 />

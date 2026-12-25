@@ -261,7 +261,10 @@ def publish(project, repo_name, private=True, name="github"):
     if not ok:
         raise Refused(f"{host(name)['title']} would not make the repository: {said[-400:]}")
 
-    return {**where_it_is(project), "kept_out": kept_out, "private": bool(private)}
+    # What was changed and not yet saved to git stays on this computer: only what git has saved is sent
+    waiting = [line for line in git(folder, "status", "--porcelain", seconds=30)[1].splitlines() if line.strip()]
+
+    return {**where_it_is(project), "kept_out": kept_out, "private": bool(private), "not_sent": len(waiting)}
 
 
 def clone(repo, into, name="github"):
@@ -301,7 +304,11 @@ def agent_tools(engine, project_id):
             except Refused as error:
                 return f"Error: {error}"
 
-        return f"The project is on GitHub at {made.get('address') or made['remote']}, {'private' if made['private'] else 'public'}." + (f" These files were kept out because they hold secrets: {', '.join(made['kept_out'])}." if made["kept_out"] else "")
+        return (
+            f"The project is on GitHub at {made.get('address') or made['remote']}, {'private' if made['private'] else 'public'}."
+            + (f" These files were kept out because they hold secrets: {', '.join(made['kept_out'])}." if made["kept_out"] else "")
+            + (f" {made['not_sent']} changed files are not committed yet, so they were not sent." if made["not_sent"] else "")
+        )
 
     return [Tool(
         name="publish_to_github",

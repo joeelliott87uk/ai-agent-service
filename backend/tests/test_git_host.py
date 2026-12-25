@@ -191,3 +191,19 @@ def test_nothing_is_sent_when_a_secrets_file_is_still_kept_by_git_somewhere_in_t
 
     assert refused.status_code == 422 and "Nothing was sent: api/.env would have gone with it" in refused.json()["detail"]
     assert not any(item["args"][:2] == ["repo", "create"] for item in asked(hub))
+
+
+def test_what_is_changed_and_not_committed_is_not_sent_and_the_owner_is_told_how_much(hub, project):
+    signed_in(hub)
+    folder = Path(project.path)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=folder, check=True)
+    (folder / ".gitignore").write_text(".env\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=folder, check=True)
+    subprocess.run(["git", "commit", "-qm", "first"], cwd=folder, check=True)
+    (folder / "main.py").write_text("print(2)\n", encoding="utf-8")
+    (folder / "new.py").write_text("x = 1\n", encoding="utf-8")
+
+    made = TestClient(app).post(f"/projects/{project.id}/github", json={"name": "site"}).json()
+
+    assert made["not_sent"] == 2 and made["kept_out"] == []
+    assert subprocess.run(["git", "log", "--oneline"], cwd=folder, capture_output=True, text=True).stdout.count("\n") == 1  # nothing was committed for them

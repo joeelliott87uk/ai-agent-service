@@ -8,6 +8,8 @@ import type { Project, Stack } from '../api';
 vi.mock('../api', async importOriginal => ({
   ...(await importOriginal<typeof import('../api')>()),
   getStacks: vi.fn(),
+  getGitHub: vi.fn(),
+  publishProject: vi.fn(),
   setOwnStacks: vi.fn(),
   newProject: vi.fn(),
   browseFolders: vi.fn(),
@@ -26,6 +28,8 @@ beforeEach(() => {
   vi.mocked(api.getStacks).mockReset().mockResolvedValue({ home: 'C:\\Programming', stacks });
   vi.mocked(api.setOwnStacks).mockReset();
   vi.mocked(api.newProject).mockReset().mockResolvedValue({ project: made, terminal: null });
+  vi.mocked(api.getGitHub).mockReset().mockResolvedValue({ host: 'github', title: 'GitHub', installed: true, signed_in: false, login: '', install: '' });
+  vi.mocked(api.publishProject).mockReset().mockResolvedValue({ is_repository: true, remote: 'x', name: 'joe/shop' });
   vi.mocked(api.browseFolders).mockReset().mockResolvedValue({ path: 'D:\\Work', name: 'Work', parent: 'D:\\', folders: [], roots: [] });
 });
 
@@ -45,7 +49,7 @@ describe('NewProjectModal', () => {
     await user.click(screen.getByRole('button', { name: 'Make shop' }));
 
     expect(api.newProject).toHaveBeenCalledWith('shop', 'Empty', 'C:\\Programming', true);
-    expect(onMade).toHaveBeenCalledWith(made);
+    expect(onMade).toHaveBeenCalledWith(made, undefined);
   });
 
   it('will not offer a stack this computer lacks something for, and says what', async () => {
@@ -101,5 +105,38 @@ describe('NewProjectModal', () => {
 
     expect(api.setOwnStacks).toHaveBeenLastCalledWith([]);
     expect(await screen.findByRole('radio', { name: /React/ })).toBeChecked();
+  });
+
+  it('offers a GitHub repository only when signed in, and makes a private one named after the project', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<NewProjectModal onMade={onMade} onClose={vi.fn()} />);
+
+    expect(await screen.findByRole('checkbox', { name: /Make a private repository on GitHub for it too \(sign in to GitHub first/ })).toBeDisabled();
+
+    unmount();
+    vi.mocked(api.getGitHub).mockResolvedValue({ host: 'github', title: 'GitHub', installed: true, signed_in: true, login: 'joe', install: '' });
+    render(<NewProjectModal onMade={onMade} onClose={vi.fn()} />);
+
+    await user.type(await screen.findByLabelText('Name'), 'my shop');
+    await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'Make a private repository on GitHub for it too' })).toBeEnabled());
+    await user.click(screen.getByRole('checkbox', { name: 'Make a private repository on GitHub for it too' }));
+    await user.click(screen.getByRole('button', { name: 'Make my shop' }));
+
+    await vi.waitFor(() => expect(api.publishProject).toHaveBeenCalledWith('p-9', 'my-shop', true));
+    expect(onMade).toHaveBeenCalledWith(made, undefined);
+  });
+
+  it('still makes the project when GitHub says no, and passes on why', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getGitHub).mockResolvedValue({ host: 'github', title: 'GitHub', installed: true, signed_in: true, login: 'joe', install: '' });
+    vi.mocked(api.publishProject).mockRejectedValue(new Error('GitHub would not make the repository: Name already exists on this account.'));
+    render(<NewProjectModal onMade={onMade} onClose={vi.fn()} />);
+
+    await user.type(await screen.findByLabelText('Name'), 'shop');
+    await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'Make a private repository on GitHub for it too' })).toBeEnabled());
+    await user.click(screen.getByRole('checkbox', { name: 'Make a private repository on GitHub for it too' }));
+    await user.click(screen.getByRole('button', { name: 'Make shop' }));
+
+    await vi.waitFor(() => expect(onMade).toHaveBeenCalledWith(made, 'The project was made, but it is not on GitHub yet: GitHub would not make the repository: Name already exists on this account. You can publish it from its Git panel.'));
   });
 });
