@@ -92,6 +92,9 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const [settings, setSettings] = useState<CodeSettings>(CODE_DEFAULTS);
     const [naming, setNaming] = useState<Naming | null>(null);
     const [menu, setMenu] = useState<{ entry: ProjectEntry; x: number; y: number } | null>(null);
+    const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);  // the row whose name is being typed over, in place
+    const [dropOn, setDropOn] = useState<string | null>(null);  // the folder a dragged row would land in: '' is the top of the project
+    const dragged = useRef<string | null>(null);
     const [deleted, setDeleted] = useState<{ id: string; path: string } | null>(null);  // the last thing deleted, while it can still be put back from here
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
@@ -355,6 +358,97 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
         return Promise.all(['', ...above].map(load));
     }
 
+    // Renames or moves a file or folder. Everything that was known by the old path is then known by the new one: tabs, what
+    // was typed and not saved, and which folders are open
+    async function moveTo(source: string, target: string) {
+        const done = await moveInProject(project.id, source, target);
+        const after = (path: string) => moved(path, done.from, done.to);
+
+        typed.current = Object.fromEntries(Object.entries(typed.current).map(([path, text]) => [after(path), text]));
+        state.current.expanded = state.current.expanded.map(after);
+        setFiles(prev => prev.map(file => (under(file.path, done.from) ? { ...file, path: after(file.path), name: nameOf(after(file.path)) } : file)));
+        setActive(prev => (prev === null ? null : after(prev)));
+        setExpanded(prev => prev.map(after));
+        setFolders(prev => Object.fromEntries(Object.entries(prev).filter(([path]) => !under(path, done.from))));
+        onProject?.(done.project);
+        await showFoldersAbove(done.to);
+        await refresh();
+
+        return done;
+    }
+
+    // The name typed over a row. A name with a slash in it is refused here: moving is done by dragging or with Move to
+    async function finishRenaming() {
+        if (!renaming) return;
+
+        const name = renaming.value.trim();
+        const folder = parentOf(renaming.path);
+
+        setRenaming(null);
+
+        if (!name || name === nameOf(renaming.path)) return;
+
+        setError('');
+
+        if (/[\\/]/.test(name)) {
+            setError('A name cannot have a slash in it. To move it, drag it or use Move to.');
+            return;
+        }
+
+        try {
+            await moveTo(renaming.path, folder ? `${folder}/${name}` : name);
+        } catch (problem) {
+            setError(reason(problem, 'Could not rename that'));
+        }
+    }
+
+    // Whether what is being dragged may land in this folder: not where it already is, and not a folder inside itself
+    function lands(folder: string) {
+        const source = dragged.current;
+
+        return source !== null && parentOf(source) !== folder && !under(folder, source);
+    }
+
+    function dragOver(e: React.DragEvent, folder: string) {
+        if (!lands(folder)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'move';
+        if (dropOn !== folder) setDropOn(folder);
+    }
+
+    async function dropInto(e: React.DragEvent, folder: string) {
+        const source = dragged.current;
+
+        e.preventDefault();
+        e.stopPropagation();
+        dragged.current = null;
+        setDropOn(null);
+
+        if (source === null || parentOf(source) === folder || under(folder, source)) return;
+
+        setError('');
+
+        try {
+            await moveTo(source, folder ? `${folder}/${nameOf(source)}` : nameOf(source));
+            if (folder) setExpanded(prev => [...new Set([...prev, folder])]);
+        } catch (problem) {
+            setError(reason(problem, 'Could not move that'));
+        }
+    }
+
+    async function copyPath(path: string, whole: boolean) {
+        const separator = project.path.includes('\\') ? '\\' : '/';
+        const text = whole ? `${project.path.replace(/[\\/]+$/, '')}${separator}${path.split('/').join(separator)}` : path;
+
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch {
+            setError('The path could not be copied: the browser did not allow it.');
+        }
+    }
+
     async function finishNaming(asked: Naming) {
         const wanted = asked.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 
@@ -377,20 +471,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                 await showFoldersAbove(made.path);
                 await load(made.path);
             } else if (asked.source && wanted !== asked.source) {
-                const done = await moveInProject(project.id, asked.source, wanted);
-                const after = (path: string) => moved(path, done.from, done.to);
-
-                // Everything that was known by the old path is now known by the new one: tabs, what was typed, open folders
-                typed.current = Object.fromEntries(Object.entries(typed.current).map(([path, text]) => [after(path), text]));
-                state.current.expanded = state.current.expanded.map(after);
-                setFiles(prev => prev.map(file => (under(file.path, done.from) ? { ...file, path: after(file.path), name: nameOf(after(file.path)) } : file)));
-                setActive(prev => (prev === null ? null : after(prev)));
-                setExpanded(prev => prev.map(after));
-                setFolders(prev => Object.fromEntries(Object.entries(prev).filter(([path]) => !under(path, done.from))));
+                await moveTo(asked.source, wanted);
                 setNaming(null);
-                onProject?.(done.project);
-                await showFoldersAbove(done.to);
-                await refresh();
             } else {
                 setNaming(null);
             }
@@ -435,6 +517,10 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     }
 
     function rename(entry: { path: string }) {
+        setRenaming({ path: entry.path, value: nameOf(entry.path) });
+    }
+
+    function moveElsewhere(entry: { path: string }) {
         setNaming({ what: 'move', value: entry.path, source: entry.path });
     }
 
@@ -470,7 +556,8 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                 { name: `Save ${file.name}`, keys: 'Ctrl+S', run: () => { save(); } },
                 { name: `Close ${file.name}`, run: () => close(file.path) },
                 { name: 'Close every file', run: closeAll },
-                { name: `Rename or move ${file.name}`, keys: 'F2', run: () => rename(file) },
+                { name: `Rename ${file.name}`, keys: 'F2', run: () => rename(file) },
+                { name: `Move ${file.name} to another folder`, run: () => moveElsewhere(file) },
                 { name: `Delete ${file.name}`, run: () => { remove(file); } },
                 { name: 'Find in this file', keys: 'Ctrl+F', run: () => askEditor('actions.find') },
                 { name: 'Find and replace in this file', keys: 'Ctrl+H', run: () => askEditor('editor.action.startFindReplaceAction') },
@@ -498,7 +585,27 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
 
                     return (
                         <div key={entry.path} role="none">
-                            <div className={`treeRow ${entry.path === active ? 'active' : ''}`} onContextMenu={e => { e.preventDefault(); setMenu({ entry, x: e.clientX, y: e.clientY }); }}>
+                            <div
+                                className={`treeRow ${entry.path === active ? 'active' : ''} ${entry.kind === 'folder' && dropOn === entry.path ? 'dropInto' : ''}`}
+                                draggable={renaming?.path !== entry.path}
+                                onDragStart={e => { dragged.current = entry.path; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', entry.path); }}
+                                onDragEnd={() => { dragged.current = null; setDropOn(null); }}
+                                onDragOver={e => dragOver(e, entry.kind === 'folder' ? entry.path : parentOf(entry.path))}
+                                onDrop={e => dropInto(e, entry.kind === 'folder' ? entry.path : parentOf(entry.path))}
+                                onContextMenu={e => { e.preventDefault(); e.stopPropagation(); setMenu({ entry, x: e.clientX, y: e.clientY }); }}
+                            >
+                                {renaming?.path === entry.path ? (
+                                    <form className="treeOpen treeRename" style={{ paddingLeft: `${0.5 + depth * 0.875}rem` }} onSubmit={e => { e.preventDefault(); finishRenaming(); }}>
+                                        <span className="treeTwist" />
+                                        {entry.kind === 'folder' ? <Folder size={15} /> : <File size={15} />}
+                                        <input
+                                            autoFocus aria-label={`New name for ${entry.name}`} value={renaming.value} spellCheck={false}
+                                            onFocus={e => { const dot = entry.kind === 'file' ? e.target.value.lastIndexOf('.') : -1; e.target.setSelectionRange(0, dot > 0 ? dot : e.target.value.length); }}
+                                            onChange={e => setRenaming({ path: entry.path, value: e.target.value })} onBlur={() => setRenaming(null)}
+                                            onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setRenaming(null); } }}
+                                        />
+                                    </form>
+                                ) : (
                                 <button
                                     type="button" role="treeitem" aria-expanded={entry.kind === 'folder' ? isOpen : undefined} aria-selected={entry.path === active}
                                     className="treeOpen" style={{ paddingLeft: `${0.5 + depth * 0.875}rem` }} title={entry.path}
@@ -511,6 +618,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                                     {entry.kind === 'file' && TOUCH[agents.touched[entry.path]] && <span className={`treeTouch ${agents.touched[entry.path]}`} title="Changed by an agent, waiting for your review" aria-label="Changed by an agent">{TOUCH[agents.touched[entry.path]]}</span>}
                                     {entry.kind === 'folder' && Object.keys(agents.touched).some(path => path.startsWith(`${entry.path}/`)) && <span className="treeTouch inside" title="An agent changed something in here" aria-label="An agent changed something in here">•</span>}
                                 </button>
+                                )}
                                 <button
                                     type="button" className="treeMore" aria-label={`More for ${entry.name}`} title="Rename, delete and more"
                                     onClick={e => { e.stopPropagation(); const at = e.currentTarget.getBoundingClientRect(); setMenu({ entry, x: at.left, y: at.bottom }); }}
@@ -547,7 +655,10 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                     />
                 </form>
             )}
-            <div className="treeList" role="tree" aria-label={`Files in ${project.name}`}>
+            <div
+                className={`treeList ${dropOn === '' ? 'dropInto' : ''}`} role="tree" aria-label={`Files in ${project.name}`}
+                onDragOver={e => dragOver(e, '')} onDrop={e => dropInto(e, '')} onDragLeave={e => { if (e.currentTarget === e.target) setDropOn(null); }}
+            >
                 {rows('', 0)}
                 {folders['']?.entries.length === 0 && <div className="treeEmpty">This folder is empty.</div>}
             </div>
@@ -633,8 +744,11 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
                 <div className="menuPopup treeMenu" role="menu" aria-label={`Actions for ${menu.entry.name}`} style={{ left: menu.x, top: menu.y }}>
                     <button type="button" role="menuitem" onClick={() => setNaming({ what: 'file', value: beside(menu.entry) })}>New file here</button>
                     <button type="button" role="menuitem" onClick={() => setNaming({ what: 'folder', value: beside(menu.entry) })}>New folder here</button>
-                    <button type="button" role="menuitem" onClick={() => rename(menu.entry)}>Rename or move</button>
-                    <button type="button" role="menuitem" className="danger" onClick={() => remove(menu.entry)}>Delete</button>
+                    <button type="button" role="menuitem" onClick={() => rename(menu.entry)}><span>Rename</span><kbd aria-hidden="true">F2</kbd></button>
+                    <button type="button" role="menuitem" onClick={() => moveElsewhere(menu.entry)}>Move to…</button>
+                    <button type="button" role="menuitem" onClick={() => copyPath(menu.entry.path, true)}>Copy path</button>
+                    <button type="button" role="menuitem" onClick={() => copyPath(menu.entry.path, false)}>Copy path in project</button>
+                    <button type="button" role="menuitem" className="danger" onClick={() => remove(menu.entry)}><span>Delete</span><kbd aria-hidden="true">Del</kbd></button>
                 </div>
             )}
 

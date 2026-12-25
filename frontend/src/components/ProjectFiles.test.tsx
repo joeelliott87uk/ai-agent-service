@@ -323,7 +323,7 @@ describe('ProjectFiles', () => {
     await user.type(await screen.findByLabelText('Editor text'), '# mine');
     vi.mocked(api.getProjectFiles).mockImplementation(async (_id, path) => (path === 'code' ? { ...src, path: 'code', entries: [{ ...src.entries[0], path: 'code/train.py' }] } : { ...top, entries: [{ ...top.entries[1], name: 'code', path: 'code' }] }));
     fireEvent.contextMenu(screen.getByRole('treeitem', { name: 'src' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Rename or move' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move to…' }));
 
     const box = screen.getByLabelText('New path for src');
 
@@ -349,10 +349,133 @@ describe('ProjectFiles', () => {
     render(<ProjectFiles project={lab} />);
 
     fireEvent.keyDown(await screen.findByRole('treeitem', { name: 'README.md' }), { key: 'F2' });
-    await user.type(screen.getByLabelText('New path for README.md'), '{Enter}');
+    await user.type(screen.getByLabelText('New name for README.md'), '{Enter}');
 
     expect(api.moveInProject).not.toHaveBeenCalled();
-    expect(screen.queryByLabelText('New path for README.md')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('New name for README.md')).not.toBeInTheDocument();
+  });
+
+  it('renames in place from the right-click menu, keeping the file in its folder', async () => {
+    vi.mocked(api.moveInProject).mockResolvedValue({ from: 'src/train.py', to: 'src/fit.py', kind: 'file', project: lab });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('treeitem', { name: 'src' }));
+    fireEvent.contextMenu(await screen.findByRole('treeitem', { name: 'train.py' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+
+    const box = screen.getByLabelText('New name for train.py');
+
+    expect(box).toHaveValue('train.py');
+
+    await user.clear(box);
+    await user.type(box, 'fit.py{Enter}');
+
+    expect(api.moveInProject).toHaveBeenCalledWith('p-1', 'src/train.py', 'src/fit.py');
+  });
+
+  it('will not rename to a name with a slash, and Escape leaves the name alone', async () => {
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    fireEvent.keyDown(await screen.findByRole('treeitem', { name: 'README.md' }), { key: 'F2' });
+    await user.clear(screen.getByLabelText('New name for README.md'));
+    await user.type(screen.getByLabelText('New name for README.md'), 'docs/README.md{Enter}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A name cannot have a slash in it');
+
+    fireEvent.keyDown(screen.getByRole('treeitem', { name: 'README.md' }), { key: 'F2' });
+    await user.type(screen.getByLabelText('New name for README.md'), 'x{Escape}');
+
+    expect(api.moveInProject).not.toHaveBeenCalled();
+    expect(screen.getByRole('treeitem', { name: 'README.md' })).toBeInTheDocument();
+  });
+
+  it('moves a file into the folder it is dragged onto, and opens that folder', async () => {
+    vi.mocked(api.moveInProject).mockResolvedValue({ from: 'README.md', to: 'src/README.md', kind: 'file', project: lab });
+    render(<ProjectFiles project={lab} />);
+
+    const file = (await screen.findByRole('treeitem', { name: 'README.md' })).parentElement!;
+    const folder = screen.getByRole('treeitem', { name: 'src' }).parentElement!;
+    const carried = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+
+    fireEvent.dragStart(file, { dataTransfer: carried });
+    fireEvent.dragOver(folder, { dataTransfer: carried });
+
+    expect(folder).toHaveClass('dropInto');
+
+    fireEvent.drop(folder, { dataTransfer: carried });
+
+    await vi.waitFor(() => expect(api.moveInProject).toHaveBeenCalledWith('p-1', 'README.md', 'src/README.md'));
+    await vi.waitFor(() => expect(screen.getByRole('treeitem', { name: 'src' })).toHaveAttribute('aria-expanded', 'true'));
+    expect(folder).not.toHaveClass('dropInto');
+  });
+
+  it('moves a file out to the top when dropped on the empty part of the list, and onto a file means that file\'s folder', async () => {
+    vi.mocked(api.moveInProject).mockResolvedValue({ from: 'src/train.py', to: 'train.py', kind: 'file', project: lab });
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('treeitem', { name: 'src' }));
+
+    const file = (await screen.findByRole('treeitem', { name: 'train.py' })).parentElement!;
+    const carried = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+
+    fireEvent.dragStart(file, { dataTransfer: carried });
+    fireEvent.drop(screen.getByRole('treeitem', { name: 'README.md' }).parentElement!, { dataTransfer: carried });
+
+    await vi.waitFor(() => expect(api.moveInProject).toHaveBeenCalledWith('p-1', 'src/train.py', 'train.py'));
+
+    vi.mocked(api.moveInProject).mockClear();
+    fireEvent.dragStart(screen.getByRole('treeitem', { name: 'README.md' }).parentElement!, { dataTransfer: carried });
+    fireEvent.drop(screen.getByRole('tree'), { dataTransfer: carried });
+
+    expect(api.moveInProject).not.toHaveBeenCalled();  // it is at the top already
+  });
+
+  it('does not move a folder into itself or a file to where it already is, and says why a move was refused', async () => {
+    const user = userEvent.setup();
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('treeitem', { name: 'src' }));
+
+    const folder = screen.getByRole('treeitem', { name: 'src' }).parentElement!;
+    const inside = (await screen.findByRole('treeitem', { name: 'train.py' })).parentElement!;
+    const carried = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+
+    fireEvent.dragStart(folder, { dataTransfer: carried });
+    fireEvent.dragOver(inside, { dataTransfer: carried });
+    expect(folder).not.toHaveClass('dropInto');
+    fireEvent.drop(inside, { dataTransfer: carried });
+
+    fireEvent.dragStart(inside, { dataTransfer: carried });
+    fireEvent.drop(folder, { dataTransfer: carried });
+
+    expect(api.moveInProject).not.toHaveBeenCalled();
+
+    vi.mocked(api.moveInProject).mockRejectedValue(new Error('models is locked, so nothing can be moved into it.'));
+    fireEvent.dragStart(inside, { dataTransfer: carried });
+    fireEvent.drop(screen.getByRole('treeitem', { name: /^models/ }).parentElement!, { dataTransfer: carried });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('models is locked');
+  });
+
+  it('copies the whole path the way this computer writes it, or the path inside the project', async () => {
+    const user = userEvent.setup();
+    const written = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: written }, configurable: true });
+    render(<ProjectFiles project={lab} />);
+
+    await user.click(await screen.findByRole('treeitem', { name: 'src' }));
+    fireEvent.contextMenu(await screen.findByRole('treeitem', { name: 'train.py' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+
+    expect(written).toHaveBeenCalledWith('C:\\Work\\lab\\src\\train.py');
+
+    fireEvent.contextMenu(screen.getByRole('treeitem', { name: 'train.py' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Copy path in project' }));
+
+    expect(written).toHaveBeenLastCalledWith('src/train.py');
   });
 
   it('deletes a file, closes its tab, and puts it back when asked', async () => {
