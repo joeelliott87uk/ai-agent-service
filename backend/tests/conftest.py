@@ -60,3 +60,12 @@ def fake_images(monkeypatch, tmp_path):
     headshots.limiter.hits.clear()
 
     return prompts
+
+
+@pytest.fixture(autouse=True)
+def plain_installers(monkeypatch):
+    """Tests see a computer with only pip and npm, whatever this one has, so none depends on the machine it runs on. A
+    test about the shared store says which installers it has."""
+    from app.runtime import store
+
+    monkeypatch.setattr(store, "installer", lambda kind: None)

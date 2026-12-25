@@ -553,7 +553,7 @@ def test_a_python_servers_own_listed_packages_must_all_be_there(tmp_path):
     assert servers.missing_packages(sys.executable, ()) == ()
 
 
-def test_a_fastapi_project_missing_one_of_its_listed_packages_is_amber_and_says_which(tmp_path):
+def test_a_fastapi_project_missing_one_of_its_listed_packages_is_amber_and_says_which(tmp_path, monkeypatch):
     folder = tmp_path / "backend"
     folder.mkdir()
     (folder / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
@@ -564,3 +564,10 @@ def test_a_fastapi_project_missing_one_of_its_listed_packages_is_amber_and_says_
 
     assert packages["met"] is False and packages["name"] == "Its packages are installed (missing: not-a-real-package-xyz)"
     assert packages["fix"].endswith("-m pip install -r requirements.txt")
+
+    monkeypatch.setattr(servers.store, "installer", lambda kind: "uv" if kind == "python" else None)
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
+
+    # With the shared store, a project's own Python is filled from it. The computer's Python never is
+    assert servers.python_server(folder, tmp_path)["needs"][1]["fix"].startswith("(uv pip install --python .venv/bin/python -r requirements.txt || ")

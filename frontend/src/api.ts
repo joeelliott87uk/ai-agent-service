@@ -1023,8 +1023,26 @@ export const setOwnServers = (projectId: string, servers: OwnServer[]) => sendSe
 
 // What a new project can be started as. missing is the programs a stack needs that are not on this computer, and steps
 // is what one of the owner's own runs. home is the folder new projects go in, when one is known
-export type Stack = { name: string; about: string; own: boolean; steps: string[]; missing: string[] };
-export type Stacks = { home: string | null; stacks: Stack[] };
+// packages is the kind of package a stack takes, listed is what it comes with and extra is what the owner adds to every
+// new project of it. parts are the stacks a stack is made of
+export type Stack = { name: string; about: string; own: boolean; steps: string[]; missing: string[]; packages: string | null; listed: string[]; extra: string[]; parts: string[] };
+// A kind of package, and whether it is kept once for the whole computer: its installer is there. plain is what is used when not
+export type PackageStore = { kind: string; title: string; installer: string; plain: string; shared: boolean };
+export type Stacks = { home: string | null; store: PackageStore[]; stacks: Stack[] };
+
+// The packages that go into every new project of one stack: the whole list
+export async function setStackPackages(stack: string, packages: string[]): Promise<Stacks> {
+  const response = await fetch('/api/stacks/extra', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stack, packages }) });
+  if (!response.ok) throw await readError(response, 'Could not save those packages');
+  return response.json();
+}
+
+// Installs the program that keeps one kind of package once for the whole computer
+export async function sharePackages(kind: string): Promise<Stacks> {
+  const response = await fetch(`/api/stacks/store/${encodeURIComponent(kind)}`, { method: 'POST' });
+  if (!response.ok) throw await readError(response, 'Could not set that up');
+  return response.json();
+}
 
 export async function getStacks(): Promise<Stacks> {
   const response = await fetch('/api/stacks');

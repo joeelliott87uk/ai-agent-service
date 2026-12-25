@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from app.runtime import terminals
+from app.runtime import store, terminals
 from app.runtime.projects import NOT_SEARCHED
 
 MOST_FOLDERS = 40  # folders under the project that are looked in
@@ -239,7 +239,7 @@ def python_server(folder, project):
 
             python, real = own_python(folder, project)
             listed = (folder / "requirements.txt").is_file()
-            install = f"{python} -m pip install -r requirements.txt" if listed else f"{python} -m pip install {' '.join(kind['needs'])}"
+            install = store.install_listed_into(python, real is not None and Path(real).parent.parent.name in PYTHON_HOMES) if listed else f"{python} -m pip install {' '.join(kind['needs'])}"
             # Every package the project itself lists has to be there, not only the ones any server of this kind needs:
             # one missing, and the server starts and then stops at the first file that imports it
             lacking = missing_packages(real, listed_packages(folder / "requirements.txt")) if real and listed else ()

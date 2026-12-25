@@ -10,7 +10,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import checks, projects, servers, stacks
+from app.runtime import checks, projects, servers, stacks, store
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -61,12 +61,19 @@ class OwnStacks(BaseModel):
     stacks: list[OwnStack] = Field(max_length=stacks.MOST_OWN)  # the whole list
 
 
+class ExtraPackages(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stack: str = Field(min_length=1, max_length=80)
+    packages: list[str] = Field(max_length=200)  # the whole list for this stack; each is checked as a package's name
+
+
 def done(work):
     try:
         return work()
     except LookupError:
         raise HTTPException(status_code=404, detail="Server not found")
-    except (servers.Refused, stacks.Refused) as error:
+    except (servers.Refused, stacks.Refused, store.Refused) as error:
         raise HTTPException(status_code=422, detail=str(error))
 
 
@@ -130,6 +137,22 @@ def list_stacks(session: Session = Depends(get_session), user=Depends(current_us
 @router.put("/stacks/own")
 def set_own_stacks(body: OwnStacks, session: Session = Depends(get_session), user=Depends(current_user)):
     done(lambda: stacks.set_own(session, owner_of(user), [stack.model_dump() for stack in body.stacks]))
+
+    return stacks.offered(session, owner_of(user))
+
+
+@router.put("/stacks/extra")
+def set_extra_packages(body: ExtraPackages, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The packages that go into every new project of one stack."""
+    done(lambda: stacks.set_extra(session, owner_of(user), body.stack, body.packages))
+
+    return stacks.offered(session, owner_of(user))
+
+
+@router.post("/stacks/store/{kind}")
+def share_packages(kind: str, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Installs the program that keeps one kind of package once for the whole computer."""
+    done(lambda: store.get(kind))
 
     return stacks.offered(session, owner_of(user))
 

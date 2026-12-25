@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.persistence.models import Setting, now
-from app.runtime import folders, projects, terminals
+from app.runtime import folders, projects, store, terminals
 from app.runtime.code_settings import owned
 
 SETTING = "new_projects"
@@ -34,20 +34,22 @@ def home():
 '''
 PYTHON_IGNORED = ".venv/\n__pycache__/\n*.pyc\n.env\n"
 
-# In a step, {python} is the Python on this computer and {venv} is the project's own, once it has been made
+# A step can say {python} for the Python on this computer and {venv} for the project's own, once it has been made, and
+# {new_venv}, {install_listed}, {node_install} and {node_add} for the installers the store module chooses. "packages" is
+# the kind of package a stack takes, which is what lets the owner add their own to every new project of it
 BUILT_IN = (
-    {"name": "React", "about": "A React app in TypeScript, built with Vite.", "needs": ("npm",),
-     "steps": ("npm create --yes vite@latest . -- --template react-ts --no-interactive", "npm install")},
-    {"name": "Vue", "about": "A Vue app in TypeScript, built with Vite.", "needs": ("npm",),
-     "steps": ("npm create --yes vite@latest . -- --template vue-ts --no-interactive", "npm install")},
-    {"name": "Next.js", "about": "A Next.js app with its standard choices. The folder's name must be in small letters.", "needs": ("npm",),
-     "steps": ("npx --yes create-next-app@latest . --yes",)},
-    {"name": "FastAPI", "about": "A FastAPI server with its own Python and packages.", "needs": ("{python}",),
+    {"name": "React", "about": "A React app in TypeScript, built with Vite.", "needs": ("npm",), "packages": "node",
+     "steps": ("npm create --yes vite@latest . -- --template react-ts --no-interactive", "{node_install}")},
+    {"name": "Vue", "about": "A Vue app in TypeScript, built with Vite.", "needs": ("npm",), "packages": "node",
+     "steps": ("npm create --yes vite@latest . -- --template vue-ts --no-interactive", "{node_install}")},
+    {"name": "Next.js", "about": "A Next.js app with its standard choices. The folder's name must be in small letters.", "needs": ("npm",), "packages": "node",
+     "steps": ("npx --yes create-next-app@latest . --yes {next_with}",)},
+    {"name": "FastAPI", "about": "A FastAPI server with its own Python and packages.", "needs": ("{python}",), "packages": "python",
      "files": {"main.py": FASTAPI_MAIN, "requirements.txt": "fastapi\nuvicorn[standard]\n", ".gitignore": PYTHON_IGNORED},
-     "steps": ("{python} -m venv .venv", "{venv} -m pip install -r requirements.txt")},
-    {"name": "Python", "about": "A Python project with its own Python, ready for packages.", "needs": ("{python}",),
+     "steps": ("{new_venv}", "{install_listed}")},
+    {"name": "Python", "about": "A Python project with its own Python, ready for packages.", "needs": ("{python}",), "packages": "python",
      "files": {"main.py": 'print("Hello")\n', "requirements.txt": "", ".gitignore": PYTHON_IGNORED},
-     "steps": ("{python} -m venv .venv",)},
+     "steps": ("{new_venv}", "{install_listed}")},
     {"name": "React and FastAPI", "about": "A React front end and a FastAPI back end, each in its own folder.", "parts": (("frontend", "React"), ("backend", "FastAPI"))},
     {"name": "Empty", "about": "Just the folder."},
 )
@@ -57,14 +59,8 @@ class Refused(Exception):
     """It could not be done, with a reason the page can show."""
 
 
-def python():
-    return "python" if shutil.which("python") else "python3"
-
-
 def filled(text):
-    venv = ".venv\\Scripts\\python.exe" if terminals.WINDOWS else ".venv/bin/python"
-
-    return text.replace("{python}", python()).replace("{venv}", venv)
+    return store.filled(text)
 
 
 def saved(session, owner_id):
@@ -123,13 +119,44 @@ def home(session, owner_id):
     return str(Path(newest.path).parent) if newest and Path(newest.path).parent.is_dir() else None
 
 
+def extra(session, owner_id):
+    """The packages the owner adds to every new project of a stack, by the stack's name."""
+    return {name: list(packages) for name, packages in saved(session, owner_id)[1].get("extra", {}).items()}
+
+
+def listed(stack):
+    """The packages a stack comes with, as far as its own files say."""
+    return [line.strip() for line in stack.get("files", {}).get("requirements.txt", "").splitlines() if line.strip()]
+
+
 def offered(session, owner_id):
     stacks = every(session, owner_id)
+    added = extra(session, owner_id)
 
     return {
         "home": home(session, owner_id),
-        "stacks": [{"name": stack["name"], "about": stack["about"], "own": stack.get("own", False), "steps": list(stack.get("steps", ())), "missing": missing(stack, stacks)} for stack in stacks.values()],
+        "store": store.status(),
+        "stacks": [{
+            "name": stack["name"], "about": stack["about"], "own": stack.get("own", False), "steps": list(stack.get("steps", ())), "missing": missing(stack, stacks),
+            "packages": stack.get("packages"), "listed": listed(stack), "extra": added.get(stack["name"], []),
+            "parts": [name for _, name in stack.get("parts", ())],
+        } for stack in stacks.values()],
     }
+
+
+def set_extra(session, owner_id, name, packages):
+    """Sets the packages that go into every new project of one stack: the whole list, replacing the one before."""
+    stack = every(session, owner_id).get(name)
+
+    if stack is None or not stack.get("packages"):
+        raise Refused("That stack does not take packages of its own. For a stack of yours, put them in its commands.")
+
+    try:
+        kept = store.named(stack["packages"], packages)
+    except store.Refused as error:
+        raise Refused(str(error))
+
+    keep(session, owner_id, extra={**{other: had for other, had in extra(session, owner_id).items() if other != name}, **({name: kept} if kept else {})})
 
 
 def set_own(session, owner_id, own):
@@ -153,12 +180,17 @@ def set_own(session, owner_id, own):
     keep(session, owner_id, own=kept)
 
 
-def command_for(stack, stacks):
-    """Everything a stack runs, as one line that stops at the first thing that fails."""
+def command_for(stack, stacks, added=None):
+    """Everything a stack runs, as one line that stops at the first thing that fails. added is the owner's own packages
+    by stack: a Node stack's are added once its own are in, and a Python stack's are in its requirements.txt already."""
     lines = []
 
     for folder, part in parts_of(stack, stacks):
         steps = [filled(step) for step in part.get("steps", ())]
+        more = (added or {}).get(part["name"], [])
+
+        if more and part.get("packages") == "node":
+            steps.append(f"{filled('{node_add}')} {' '.join(more)}")
 
         if steps:
             lines.append(" && ".join([f"cd {folder}", *steps, "cd .."] if folder else steps))
@@ -209,17 +241,22 @@ def create(session, owner_id, name, stack_name, where, git=True):
         folder.rmdir()  # it was made a moment ago and is empty
         raise Refused(str(error))
 
+    added = extra(session, owner_id)
+
     for inner, part in parts_of(stack, stacks):
         (folder / inner).mkdir(exist_ok=True)
 
         for file, text in part.get("files", {}).items():
+            if file == "requirements.txt" and part.get("packages") == "python":
+                text += "".join(f"{package}\n" for package in added.get(part["name"], []) if package not in text.splitlines())
+
             (folder / inner / file).write_text(text, encoding="utf-8", newline="\n")
 
     if git and shutil.which("git"):
         subprocess.run(["git", "init", "--quiet"], cwd=folder, capture_output=True, timeout=30)
 
     keep(session, owner_id, home=str(parent.resolve()))
-    command = command_for(stack, stacks)
+    command = command_for(stack, stacks, added)
 
     try:
         terminal = terminals.start(project, run=command, name=f"Setting up {stack['name']}") if command else None
