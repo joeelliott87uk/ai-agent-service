@@ -1309,3 +1309,44 @@ export async function cloneRepository(repo: string, where: string): Promise<{ id
   if (!response.ok) throw await readError(response, 'Could not bring that repository down');
   return response.json();
 }
+
+// ---- git for a project, and searching it ----
+
+export type GitFile = { path: string; state: string };
+
+// Where a project stands in git. staged is what is ready to commit, changed is what is not, conflicts are files two
+// people changed in the same place, and merging says a merge is waiting to be finished
+export type GitState = {
+  is_repository: boolean; branch?: string; upstream?: string; ahead?: number; behind?: number; has_remote?: boolean; default_branch?: string;
+  staged?: GitFile[]; changed?: GitFile[]; conflicts?: GitFile[]; merging?: boolean;
+};
+export type GitBranch = { name: string; current: boolean; remote: boolean; when: string; subject: string };
+export type GitCommit = { id: string; short: string; who: string; when: string; subject: string; refs: string };
+export type GitDiff = { path: string; before?: string; after?: string; cannot_show?: string };
+export type PullRequest = { number: number; title: string; from: string; into: string; address: string; draft: boolean; checks: 'none' | 'passing' | 'failing' | 'running'; by: string; review: string };
+export type Found = { files: { path: string; lines: { line: number; text: string; hits: [number, number][] }[] }[]; count: number; cut: boolean };
+export type SearchHow = { regex: boolean; case: boolean; word: boolean; only: string };
+
+async function gitCall<T>(projectId: string, rest: string, method = 'GET', body?: unknown, fallback = 'Git could not do that'): Promise<T> {
+  const response = await fetch(`/api/projects/${projectId}/${rest}`, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!response.ok) throw await readError(response, fallback);
+  return response.json();
+}
+
+export const getGit = (projectId: string) => gitCall<GitState>(projectId, 'git');
+export const getGitDiff = (projectId: string, path: string, staged: boolean) => gitCall<GitDiff>(projectId, `git/diff?path=${encodeURIComponent(path)}&staged=${staged}`);
+export const gitStage = (projectId: string, paths: string[]) => gitCall<GitState>(projectId, 'git/stage', 'POST', { paths });
+export const gitUnstage = (projectId: string, paths: string[]) => gitCall<GitState>(projectId, 'git/unstage', 'POST', { paths });
+export const gitDiscard = (projectId: string, paths: string[]) => gitCall<GitState>(projectId, 'git/discard', 'POST', { paths });
+export const gitCommit = (projectId: string, message: string) => gitCall<GitState>(projectId, 'git/commit', 'POST', { message });
+export const gitDo = (projectId: string, what: 'push' | 'pull' | 'sync' | 'finish-merge' | 'abandon-merge') => gitCall<GitState>(projectId, `git/${what}`, 'POST');
+export const getGitBranches = (projectId: string) => gitCall<GitBranch[]>(projectId, 'git/branches');
+export const gitSwitch = (projectId: string, name: string, isNew = false) => gitCall<GitState>(projectId, 'git/branch', 'PUT', { name, new: isNew });
+export const gitMerge = (projectId: string, name: string) => gitCall<GitState>(projectId, 'git/merge', 'PUT', { name });
+export const gitSettle = (projectId: string, path: string, take: 'mine' | 'theirs' | 'as it is') => gitCall<GitState>(projectId, 'git/conflict', 'PUT', { path, take });
+export const getGitHistory = (projectId: string) => gitCall<GitCommit[]>(projectId, 'git/history');
+export const getPullRequests = (projectId: string) => gitCall<PullRequest[]>(projectId, 'pull-requests');
+export const openPullRequest = (projectId: string, title: string, body = '') => gitCall<{ address: string }>(projectId, 'pull-requests', 'POST', { title, body });
+export const mergePullRequest = (projectId: string, number: number) => gitCall<PullRequest[]>(projectId, `pull-requests/${number}/merge`, 'POST');
+export const searchProject = (projectId: string, query: string, how: SearchHow) => gitCall<Found>(projectId, 'search', 'POST', { query, ...how }, 'Could not search');
+export const replaceInProject = (projectId: string, query: string, replacement: string, how: SearchHow, paths?: string[]) => gitCall<{ changed: string[]; count: number }>(projectId, 'replace', 'POST', { query, new: replacement, ...how, paths }, 'Could not replace');

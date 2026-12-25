@@ -8,6 +8,7 @@ import { SEND_TO_CHAT } from '../sendToChat';
 import { summary, useIntel } from '../intel';
 import ProblemsView from './ProblemsView';
 import GitView from './GitView';
+import SearchView from './SearchView';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -26,11 +27,13 @@ import ToolLibrary from './ToolLibrary';
 
 // The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
 const DiffView = lazy(() => import('./DiffView'));
+const GitDiff = lazy(() => import('./GitDiff'));
 
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'files', name: 'Files', icon: Files },
     { id: 'changes', name: 'Changes', icon: GitCompare },
+    { id: 'search', name: 'Search', icon: Search },
     { id: 'git', name: 'Git', icon: GitBranch },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
@@ -210,6 +213,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const [ask, setAsk] = useState<{ id: number; text: string; context?: typeof pointing.items } | null>(null);  // a message for the agents panel to send
     const [library, setLibrary] = useState(false);  // the MCP library is open
     const [stepsOf, setStepsOf] = useState<string | null>(null);  // the job whose steps have a tab
+    const [gitDiff, setGitDiff] = useState<{ path: string; staged: boolean } | null>(null);  // the changed file from the Git panel that has a tab
+    const [gitTick, setGitTick] = useState(0);  // goes up when git or a replace may have changed files, so what is shown is read again
     const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
     const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
     const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
@@ -231,9 +236,19 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                 </LoadGuard>
             ),
         }] : []),
+        ...(gitDiff ? [{
+            id: 'git-diff', name: `${nameOf(gitDiff.path)} (${gitDiff.staged ? 'ready' : 'changed'})`, close: () => setGitDiff(null),
+            body: (
+                <LoadGuard message="The editor could not be loaded. Its package may not be installed yet: run start.bat restart, then open this page again.">
+                    <Suspense fallback={<div className="editEmpty">Loading the change…</div>}>
+                        <GitDiff key={`${gitDiff.path} ${gitDiff.staged}`} projectId={project.id} path={gitDiff.path} staged={gitDiff.staged} theme={look.current.theme} fontSize={look.current.fontSize} tick={gitTick} />
+                    </Suspense>
+                </LoadGuard>
+            ),
+        }] : []),
         ...(stepsJob ? [{ id: 'steps', name: `Steps: ${stepsJob.agent}`, close: () => setStepsOf(null), body: <StepsView key={stepsJob.id} projectId={project.id} job={stepsJob} /> }] : []),
     ], {
-        touched: touchedBy(changes.jobs), tick: `${changes.moved} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
+        touched: touchedBy(changes.jobs), tick: `${changes.moved} ${gitTick} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
         problems: intel.problems, onText: intel.tell,
         onUses: places => { setUses(places); setMoreTab('uses'); reshape({ bottom: true }); setProblemsTurn(Date.now()); },
         onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
@@ -385,7 +400,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                             {side.id === 'files' && (project.missing ? <h1 className="ideHead">{project.name}<span className="folderTag">Missing</span></h1> : files.tree)}
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
                             {side.id === 'changes' && <ChangesView problems={intel.problems} onProblems={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }} changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
-                            {side.id === 'git' && <GitView project={project} />}
+                            {side.id === 'search' && <SearchView projectId={project.id} onOpen={(path, line) => files.open(path, line)} onMoved={() => setGitTick(Date.now())} />}
+                            {side.id === 'git' && <GitView project={project} onShow={(path, staged) => { setGitDiff({ path, staged }); files.view('git-diff'); }} onOpen={path => files.open(path)} onMoved={() => setGitTick(Date.now())} onAsk={project.agents.length > 0 ? (text, paths) => { reshape({ right: true }); setAsk({ id: Date.now(), text, context: paths.map(path => ({ kind: 'file' as const, label: path, path })) }); } : null} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}
                             {side.id === 'agents' && <ProjectAgents project={project} agents={agents} onChange={onChange} />}
