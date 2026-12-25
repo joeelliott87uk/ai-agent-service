@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Files, FlaskConical, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Problem, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
@@ -9,6 +9,7 @@ import { summary, useIntel } from '../intel';
 import ProblemsView from './ProblemsView';
 import GitView from './GitView';
 import SearchView from './SearchView';
+import TestsView from './TestsView';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -35,6 +36,7 @@ const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'changes', name: 'Changes', icon: GitCompare },
     { id: 'search', name: 'Search', icon: Search },
     { id: 'git', name: 'Git', icon: GitBranch },
+    { id: 'tests', name: 'Tests', icon: FlaskConical },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -401,6 +403,12 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
                             {side.id === 'changes' && <ChangesView problems={intel.problems} onProblems={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }} changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
                             {side.id === 'search' && <SearchView projectId={project.id} onOpen={(path, line) => files.open(path, line)} onMoved={() => setGitTick(Date.now())} />}
+                            {side.id === 'tests' && (
+                                <TestsView
+                                    projectId={project.id} saved={files.saved} onOpen={(path, line) => files.open(path, line)} onTerminal={showTerminal}
+                                    onAsk={project.agents.length > 0 ? (text, paths) => { reshape({ right: true }); setAsk({ id: Date.now(), text, context: paths.map(path => ({ kind: 'file' as const, label: path, path })) }); } : null}
+                                />
+                            )}
                             {side.id === 'git' && <GitView project={project} onShow={(path, staged) => { setGitDiff({ path, staged }); files.view('git-diff'); }} onOpen={path => files.open(path)} onMoved={() => setGitTick(Date.now())} onAsk={project.agents.length > 0 ? (text, paths) => { reshape({ right: true }); setAsk({ id: Date.now(), text, context: paths.map(path => ({ kind: 'file' as const, label: path, path })) }); } : null} />}
                             {side.id === 'servers' && <ServersView run={run} onTerminal={showTerminal} />}
                             {side.id === 'locks' && <ProjectLocks project={project} onChange={onChange} />}

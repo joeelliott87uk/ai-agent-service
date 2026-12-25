@@ -10,7 +10,7 @@ from app.api.projects import owner_of, project_for
 from app.api.terminals import from_this_app
 from app.auth.deps import current_user
 from app.persistence.database import get_session
-from app.runtime import checks, projects, servers, stacks, store
+from app.runtime import checks, projects, servers, stacks, store, test_tree
 
 router = APIRouter(dependencies=[Depends(from_this_app)])
 
@@ -72,7 +72,7 @@ def done(work):
     try:
         return work()
     except LookupError:
-        raise HTTPException(status_code=404, detail="Server not found")
+        raise HTTPException(status_code=404, detail="Not found")
     except (servers.Refused, stacks.Refused, store.Refused) as error:
         raise HTTPException(status_code=422, detail=str(error))
 
@@ -185,3 +185,37 @@ def run_tests(project_id: uuid.UUID, body: TestsRequest, session: Session = Depe
     project = project_for(session, project_id, user)
 
     return [terminal.shown() for terminal in done(lambda: checks.run(project, body.key))]
+
+
+class TreeRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=200)  # the set of tests
+    tests: list[str] = Field(default=[], max_length=5000)  # the ids of the tests to run. With none, and no files, every test runs
+    files: list[str] = Field(default=[], max_length=2000)  # whole files of tests to run
+    failed: bool = False  # run again the ones that failed last time
+
+
+@router.get("/projects/{project_id}/test-tree")
+def list_test_tree(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Every set of tests in the project, test by test, with how each last ended."""
+    return test_tree.listing(project_for(session, project_id, user))
+
+
+@router.post("/projects/{project_id}/test-tree/find")
+def find_tests(project_id: uuid.UUID, body: KeyRequest, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Asks one set's runner which tests it has. This runs the project's own code as far as reading its test files."""
+    project = project_for(session, project_id, user)
+
+    done(lambda: test_tree.find(project, body.key))
+
+    return test_tree.listing(project)
+
+
+@router.post("/projects/{project_id}/test-tree/run")
+def run_test_tree(project_id: uuid.UUID, body: TreeRun, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Runs a set of tests, or some of it, in a terminal the owner can read. Answers with the terminal and the sets."""
+    project = project_for(session, project_id, user)
+    terminal = done(lambda: test_tree.run(project, body.key, ids=body.tests, files=body.files, failed=body.failed))
+
+    return {"terminal": terminal.shown(), "tests": test_tree.listing(project)}

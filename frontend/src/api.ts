@@ -1191,6 +1191,37 @@ export async function runProjectTests(id: string, key: string | null = null): Pr
   return response.json();
 }
 
+// One test: where it starts, how it last ended, and for a failure why and the line it stopped on
+export type TreeTest = { id: string; name: string; line: number | null; state: 'none' | 'passed' | 'failed' | 'skipped'; message: string; at: number | null; seconds: number | null };
+// A set of tests, as one test runner in one folder sees them. found says its tests have been looked for, and covers_now
+// that no file has changed since the results shown
+export type TestSet = {
+  key: string; runner: string; title: string; folder: string; needs: ServerNeed[]; ready: boolean; found: boolean; running: boolean; terminal: string | null; covers_now: boolean;
+  counts: { passed: number; failed: number; skipped: number; none: number };
+  errors: { file: string; message: string }[];
+  files: { path: string; tests: TreeTest[] }[];
+};
+
+export async function getTestTree(id: string): Promise<TestSet[]> {
+  const response = await fetch(`/api/projects/${id}/test-tree`);
+  if (!response.ok) throw await readError(response, 'Could not load the tests');
+  return response.json();
+}
+
+// Asks a set's runner which tests it has, without running them
+export async function findTests(id: string, key: string): Promise<TestSet[]> {
+  const response = await fetch(`/api/projects/${id}/test-tree/find`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!response.ok) throw await readError(response, 'Could not look for the tests');
+  return response.json();
+}
+
+// Runs a set of tests in a terminal: all of it, the tests or files named, or the ones that failed last time
+export async function runTestTree(id: string, key: string, what: { tests?: string[]; files?: string[]; failed?: boolean } = {}): Promise<{ terminal: TerminalInfo; tests: TestSet[] }> {
+  const response = await fetch(`/api/projects/${id}/test-tree/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, ...what }) });
+  if (!response.ok) throw await readError(response, 'Could not run the tests');
+  return response.json();
+}
+
 // A comment an agent left on lines of a file, when asked to review the owner's code
 export type CodeNote = { id: string; path: string; line: number; end_line: number; text: string; author: string; created_at: string };
 
