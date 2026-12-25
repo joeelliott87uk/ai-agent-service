@@ -14,3 +14,4 @@ pypdf>=4,<8
 playwright>=1.48,<2
 pywinpty>=2,<4; sys_platform == "win32"
 uv>=0.5
+psycopg[binary]>=3.1,<4
