@@ -22,7 +22,7 @@ from app.providers.registry import find_model, get_provider, list_models
 from app.runtime.agents import describe_appearance, run_agent, with_autonomy, with_identity, with_notes
 from app.runtime.approvals import approvals
 from app.runtime.capabilities import VISION
-from app.runtime import abilities, changes, code_notes, content, git_host, git_panel, intel, folders, job_costs, locks, panel, swarm, vault, workflows
+from app.runtime import abilities, changes, code_notes, content, git_host, git_panel, intel, folders, test_tree, job_costs, locks, panel, swarm, vault, workflows
 from app.runtime import images as job_images
 from app.runtime.loop import env_int
 from app.runtime import pricing
@@ -473,6 +473,7 @@ async def chat(request: ChatRequest, session):
                 *(code_notes.tools(engine, project.id, agent.name, run_id) if project is not None else []),  # in a project: comments on the owner's code, and the project's tests
                 *(intel.agent_tools(engine, project.id) if project is not None and intel.in_use(project) else []),  # and what the language servers know of it
                 *(git_panel.agent_tools(engine, project.id) if project is not None and (Path(project.path) / ".git").exists() else []),  # git, on a branch of its own
+                *(test_tree.agent_tools(engine, project.id) if project is not None and test_tree.in_use(project) else []),  # the project's tests, one at a time
                 *(git_host.agent_tools(engine, project.id) if project is not None and git_host.program() else []),  # and putting the project on GitHub, as the owner, when they say yes
             ],
             workflow=flow, swarm=helpers, team=team, adopt=adopt if (agent.autonomous or request.plan_first) and flow is None else None,

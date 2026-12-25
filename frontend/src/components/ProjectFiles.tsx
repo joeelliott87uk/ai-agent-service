@@ -92,6 +92,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     const [settings, setSettings] = useState<CodeSettings>(CODE_DEFAULTS);
     const [naming, setNaming] = useState<Naming | null>(null);
     const [menu, setMenu] = useState<{ entry: ProjectEntry; x: number; y: number } | null>(null);
+    const [savedTimes, setSavedTimes] = useState(0);  // goes up each time a file is saved, for what runs again on save
     const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);  // the row whose name is being typed over, in place
     const [dropOn, setDropOn] = useState<string | null>(null);  // the folder a dragged row would land in: '' is the top of the project
     const dragged = useRef<string | null>(null);
@@ -289,6 +290,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
 
         try {
             const done = await saveProjectFile(project.id, { path: file.path, content, version: over ? null : file.version, bom: file.bom });
+            setSavedTimes(times => times + 1);
 
             update(file.path, { saved: content, version: done.version, locked_by: done.locked_by, changed: false });
         } catch (problem) {
@@ -761,6 +763,7 @@ export function useProjectFiles(project: Project, onProject?: (project: Project)
     return {
         tree, editor, status, extras,
         unsaved: files.filter(file => file.current !== file.saved).map(file => file.name),  // what would be lost by leaving now
+        saved: savedTimes,
         fontSize: settings.font_size,
         theme: settings.theme,
         dark: DARK.has(settings.theme),  // the editor's theme is a dark one, so what frames it goes dark with it

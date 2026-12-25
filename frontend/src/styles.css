@@ -7011,3 +7011,126 @@ body.resizing{
     background: #fff3b0;
     color: inherit;
 }
+
+
+/* The Tests view: every test, one by one, under its file */
+
+.testSet{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.testCounts{
+    margin: 0;
+    color: var(--ide-muted, #666666);
+    font-size: 0.75rem;
+}
+
+.testFile{
+    display: flex;
+    flex-direction: column;
+}
+
+.testLine{
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto 1.5rem;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.625rem;
+    font-size: 0.8rem;
+}
+
+.testLine .light{
+    justify-self: center;
+}
+
+.testFileLine{
+    font-weight: 600;
+}
+
+.testName{
+    overflow: hidden;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.testName:hover{
+    text-decoration: underline;
+}
+
+.testTook{
+    color: var(--ide-muted, #777777);
+    font-size: 0.6875rem;
+    font-weight: 400;
+    white-space: nowrap;
+}
+
+.testTook.bad{
+    color: #c62828;
+}
+
+.testList{
+    margin: 0;
+    padding: 0 0 0.25rem 1.25rem;
+    list-style: none;
+}
+
+.testWhy{
+    padding: 0 0 0.25rem 1.5rem;
+}
+
+.testWays{
+    display: flex;
+    gap: 0.75rem;
+}
+
+.testWays .linkButton,
+.testError .linkButton{
+    padding: 0;
+    font-size: 0.75rem;
+    font-weight: 400;
+}
+
+.testMessage{
+    overflow: auto;
+    max-height: 16rem;
+    margin: 0.25rem 0 0;
+    padding: 0.5rem;
+    border: 1px solid var(--ide-line, #e5e5e5);
+    border-radius: 0.375rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    white-space: pre;
+}
+
+.testError{
+    font-size: 0.75rem;
+}
+
+.testNone{
+    margin: 0;
+    padding-left: 1.5rem;
+}
+
+.testSet .gitActions .primaryButton,
+.testSet .gitActions .secondaryButton{
+    padding: 0.3125rem 0.25rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.testsView > .searchWay{
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8rem;
+}
