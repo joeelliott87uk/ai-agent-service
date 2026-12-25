@@ -14,7 +14,7 @@ from app.runtime.types import Tool
 
 LOG = logging.getLogger("uvicorn.error")
 
-MUTATING = {"write_file", "edit_file", "run_command", "download_repo", "rename_symbol"}  # tools that can change the workspace
+MUTATING = {"write_file", "edit_file", "run_command", "download_repo", "rename_symbol", "git_branch"}  # tools that can change the workspace
 LEFT_OUT = [".git/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".cache/", ".pytest_cache/", ".next/"]
 MAX_FILE_BYTES = 50_000_000  # a bigger file is left out of snapshots, so one huge download cannot fill the disk
 GIT_SECONDS = 120
