@@ -1281,6 +1281,22 @@ export const addDbRow = (id: string, key: string, table: string, values: Record<
 // Changes one row, named by its key, or deletes it when no values are given
 export const changeDbRow = (id: string, key: string, table: string, where: Record<string, DbCell>, values: Record<string, DbCell> | null) => database<{ changed: number }>(id, '/row', 'POST', { key, table, where, ...(values ? { values } : {}), sure: true }, 'Could not change that row');
 
+// A folder of the project that takes packages, the kind it takes and the ones it lists
+export type PackagePlace = { folder: string; kind: string; title: string; listed: string[] };
+
+export async function getPackagePlaces(id: string): Promise<PackagePlace[]> {
+  const response = await fetch(`/api/projects/${id}/packages`);
+  if (!response.ok) throw await readError(response, 'Could not load the packages');
+  return response.json();
+}
+
+// Adds packages to a project that already exists, or updates the ones it has, in a terminal
+export async function changePackages(id: string, place: { folder: string; kind: string }, packages: string[], update = false): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/packages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: place.folder, kind: place.kind, packages, update }) });
+  if (!response.ok) throw await readError(response, 'Could not do that');
+  return response.json();
+}
+
 // A command the project has to run: found by its files, or one of the owner's own
 export type RunCommand = { key: string; name: string; folder: string; command: string; own: boolean };
 // files is what a file's name can end in for it to be run by itself

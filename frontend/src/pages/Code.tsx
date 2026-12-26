@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Folder, FolderOpen, Plus, GitBranch } from 'lucide-react';
+import { ArrowLeft, Folder, FolderOpen, Layers, Plus, GitBranch } from 'lucide-react';
 import { closeProject, getAgents, getProjects, openProject } from '../api';
 import type { Agent, FolderBrowse, Project } from '../api';
 import FolderBrowser from '../components/FolderBrowser';
 import CodeWindow from '../components/CodeWindow';
 import NewProjectModal from '../components/NewProjectModal';
+import StacksModal from '../components/StacksModal';
 import CloneModal from '../components/CloneModal';
 
 function count(number: number, word: string) {
@@ -24,6 +25,7 @@ export default function Code() {
     const [agents, setAgents] = useState<Agent[]>([]);
     const [picking, setPicking] = useState(false);
     const [making, setMaking] = useState(false);
+    const [stacks, setStacks] = useState(false);
     const [cloning, setCloning] = useState(false);  // picking a repository to bring down from GitHub
     const [error, setError] = useState('');
 
@@ -80,6 +82,10 @@ export default function Code() {
                         <GitBranch size={16} />
                         Clone from GitHub
                     </button>
+                    <button type="button" className="secondaryButton" onClick={() => setStacks(true)}>
+                        <Layers size={16} />
+                        Stacks
+                    </button>
                     <button type="button" className="primaryButton" onClick={() => setMaking(true)}>
                         <Plus size={16} />
                         New project
@@ -105,6 +111,7 @@ export default function Code() {
             </div>
 
             {cloning && <CloneModal onClose={() => setCloning(false)} onMade={id => { setCloning(false); navigate(`/code/${id}`); window.location.reload(); }} />}
+            {stacks && <StacksModal onClose={() => setStacks(false)} />}
             {making && (
                 <NewProjectModal
                     onClose={() => setMaking(false)}
