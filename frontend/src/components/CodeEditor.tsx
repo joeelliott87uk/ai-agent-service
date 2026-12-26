@@ -62,6 +62,7 @@ type CodeEditorProps = {
     onText?: (path: string, text: string) => void;
     onGo?: (place: Place) => void;  // opens another file of the project at a line, for going to where a name is defined
     onUses?: (places: Place[]) => void;  // shown every use of the name at the cursor  // told what the file holds each time it is shown or changed, for the language servers
+    breaks?: { lines: number[]; stopped: number | null; onToggle: (line: number) => void };  // this file's breakpoints, the line the debugger is stopped on, and what a click beside a line's number does
     marks?: FileMarks | null;  // the lines an agent changed that still wait to be reviewed, marked down the side
     onPlace?: (place: { line: number; column: number; language: string; selected: [number, number] | null } | null) => void;  // told where the cursor is, what is selected, and what kind of file this is
 };
@@ -74,11 +75,15 @@ function address(projectId: string, path: string) {
     return monaco.Uri.from({ scheme: 'project', authority: projectId, path: `/${path}` });
 }
 
-export default function CodeEditor({ projectId, file, open, settings, marks, notes, go, problems, onText, onGo, onUses, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
+export default function CodeEditor({ projectId, file, open, settings, marks, breaks, notes, go, problems, onText, onGo, onUses, onChange, onSave, onQuickOpen, onCommands, onPlace, onSelection, onResolveNote }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const revisions = useRef(new Map<string, number>());
     const marked = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+    const broken = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+    const toggle = useRef(breaks?.onToggle);
+
+    toggle.current = breaks?.onToggle;
     const texts = useRef(onText);
     const tidy = useRef(settings.format_on_save);
 
@@ -111,8 +116,13 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
 
     useEffect(() => {
         const made = monaco.editor.create(host.current!, {
-            model: null, theme: settings.theme, automaticLayout: true, scrollBeyondLastLine: false,
+            model: null, theme: settings.theme, automaticLayout: true, scrollBeyondLastLine: false, glyphMargin: true,
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', renderWhitespace: 'selection', ...look(settings),
+        });
+
+        // A click in the margin left of a line's number sets a breakpoint there, or takes it away
+        made.onMouseDown(e => {
+            if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) toggle.current?.(e.target.position.lineNumber);
         });
 
         // Saving. With the setting on, the file is formatted first by its language's formatter, when it has one
@@ -272,6 +282,18 @@ export default function CodeEditor({ projectId, file, open, settings, marks, not
         marked.current?.clear();
         marked.current = editor.current?.createDecorationsCollection([...shown, ...gone]) ?? null;
     }, [marks, file.path, file.revision]);
+
+    // The breakpoints of this file as red dots in the margin, and the line the debugger is stopped on
+    useEffect(() => {
+        const last = editor.current?.getModel()?.getLineCount() ?? 0;
+        const dots = (breaks?.lines ?? []).filter(line => line <= last && line !== breaks?.stopped).map(line => ({
+            range: new monaco.Range(line, 1, line, 1), options: { glyphMarginClassName: 'breakDot', glyphMarginHoverMessage: { value: 'Breakpoint. Click to remove it' } },
+        }));
+        const here = breaks?.stopped && breaks.stopped <= last ? [{ range: new monaco.Range(breaks.stopped, 1, breaks.stopped, 1), options: { isWholeLine: true, className: 'stoppedLine', glyphMarginClassName: 'stoppedArrow' } }] : [];
+
+        broken.current?.clear();
+        broken.current = editor.current?.createDecorationsCollection([...dots, ...here]) ?? null;
+    }, [JSON.stringify(breaks?.lines ?? []), breaks?.stopped, file.path, file.revision]);
 
     // What agents said about lines of this file, each under the lines it is about, with those lines tinted. A comment is
     // text beside the code and never part of it

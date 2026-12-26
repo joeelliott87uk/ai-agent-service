@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Play } from 'lucide-react';
+import { Bug, ChevronDown, ChevronRight, Play } from 'lucide-react';
 import { findTests, getTestTree, runTestTree, type TestSet, type TreeTest } from '../api';
 
 type TestsViewProps = {
@@ -8,6 +8,7 @@ type TestsViewProps = {
     onTerminal: (id: string) => void;  // show the terminal a run is in
     onAsk: ((text: string, paths: string[]) => void) | null;  // hand a failure to an agent, when the project has one
     saved?: number;  // goes up when a file is saved, for running again on save
+    onDebug?: (key: string, test: string) => void;  // run one test under the debugger
 };
 
 const LIGHTS = { passed: '', failed: 'red', skipped: 'amber', none: 'none' };
@@ -24,7 +25,7 @@ function took(seconds: number | null) {
 
 // Every test in the project, one by one: run one, a file or all of them, see which failed and why, and open a failure
 // at the line it stopped on. Each set is one test runner in one folder. The run itself is in a terminal like any other
-export default function TestsView({ projectId, onOpen, onTerminal, onAsk, saved = 0 }: TestsViewProps) {
+export default function TestsView({ projectId, onOpen, onTerminal, onAsk, onDebug, saved = 0 }: TestsViewProps) {
     const [sets, setSets] = useState<TestSet[] | null>(null);
     const [closed, setClosed] = useState<string[]>([]);  // the files folded away, as set key and path
     const [shown, setShown] = useState<string | null>(null);  // the failure whose message is open
@@ -111,7 +112,10 @@ export default function TestsView({ projectId, onOpen, onTerminal, onAsk, saved 
                     <span className={`light ${LIGHTS[test.state]}`} role="img" aria-label={SAID[test.state]} title={SAID[test.state]} />
                     <button type="button" className="testName" title={`${test.name}. Open it`} onClick={() => onOpen(inProject(set, path), (test.state === 'failed' && test.at) || test.line || undefined)}>{test.name}</button>
                     <span className="testTook">{test.state === 'none' ? '' : took(test.seconds)}</span>
-                    <button type="button" className="treeButton" aria-label={`Run ${test.name}`} title="Run this test" disabled={set.running} onClick={() => run(set, { tests: [test.id] })}><Play size={12} /></button>
+                    <span className="testWaysRow">
+                        {onDebug && set.runner === 'pytest' && <button type="button" className="treeButton" aria-label={`Debug ${test.name}`} title="Run this test under the debugger, stopping at your breakpoints" disabled={set.running} onClick={() => onDebug(set.key, test.id)}><Bug size={12} /></button>}
+                        <button type="button" className="treeButton" aria-label={`Run ${test.name}`} title="Run this test" disabled={set.running} onClick={() => run(set, { tests: [test.id] })}><Play size={12} /></button>
+                    </span>
                 </div>
                 {test.state === 'failed' && (
                     <div className="testWhy">

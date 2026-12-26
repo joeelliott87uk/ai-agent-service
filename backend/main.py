@@ -37,6 +37,9 @@ from app.api.servers import router as servers_router
 from app.api.mcp import router as mcp_router
 from app.api.git_host import router as git_host_router
 from app.api.git_panel import router as git_panel_router
+from app.api.databases import router as databases_router
+from app.api.debug import router as debug_router
+from app.runtime import debug
 from app.api.inline import router as inline_router
 from app.api.intel import router as intel_router
 from app.api.outside import router as outside_router
@@ -119,6 +122,7 @@ async def lifespan(app):
     yield
 
     terminals.close_all()  # the owner's shells end with the server, and so does whatever they were running
+    debug.close_all()  # and so does anything being debugged
     warm.cancel()
     resumer.cancel()
     prices.cancel()
@@ -171,6 +175,8 @@ app.include_router(settings_router)
 app.include_router(stream_router)
 app.include_router(git_host_router)
 app.include_router(git_panel_router)
+app.include_router(databases_router)
+app.include_router(debug_router)
 app.include_router(inline_router)
 app.include_router(intel_router)
 app.include_router(outside_router)

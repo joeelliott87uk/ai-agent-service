@@ -1191,6 +1191,94 @@ export async function runProjectTests(id: string, key: string | null = null): Pr
   return response.json();
 }
 
+// The debugger. A frame is one call on the stack where the program is stopped; mine says its file is in the project
+export type DebugFrame = { id: number; name: string; path: string; line: number; mine: boolean };
+export type DebugPoint = { line: number; condition?: string | null };
+export type DebugState = {
+  status: 'none' | 'starting' | 'running' | 'stopped' | 'ended'; files: string[];  // files is what a file's name can end in for it to be debugged
+  name?: string; code?: number | null; reason?: string; text?: string; frames?: DebugFrame[];
+  output?: { kind: 'out' | 'error'; text: string }[]; output_at?: number;  // what it printed since the place asked from, and the place to ask from next
+  breakpoints?: Record<string, { line: number; verified: boolean; message: string }[]>;
+};
+export type DebugValue = { name: string; value: string; type: string; ref: number };  // ref is not 0 when it has parts to open
+
+async function debugging<T>(id: string, what: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/api/projects/${id}/debug${what}`, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw await readError(response, 'The debugger could not do that');
+  return response.json();
+}
+
+export const getDebug = (id: string, since = 0) => debugging<DebugState>(id, `?since=${since}`);
+export const startDebug = (id: string, what: { file: string } | { tests: string; test: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
+export const debugDo = (id: string, what: 'continue' | 'over' | 'into' | 'out' | 'pause' | 'stop') => debugging<DebugState>(id, '/do', { what });
+export const setDebugBreakpoints = (id: string, path: string, breakpoints: DebugPoint[]) => debugging<DebugState>(id, '/breakpoints', { path, breakpoints });
+export const getDebugScopes = (id: string, frame: number) => debugging<{ name: string; ref: number; expensive: boolean }[]>(id, `/scopes?frame=${frame}`);
+export const getDebugValues = (id: string, ref: number, frame: number | null) => debugging<DebugValue[]>(id, `/variables?ref=${ref}${frame === null ? '' : `&frame=${frame}`}`);
+export const debugEvaluate = (id: string, expression: string, frame: number | null, watch = false) => debugging<{ result: string; type: string; ref: number }>(id, '/evaluate', { expression, frame, watch });
+
+// A database of the project. address has any password hidden; own says the owner connected it by hand
+export type ProjectDatabase = { key: string; name: string; kind: string; address: string; own: boolean };
+export type SavedQuery = { name: string; key: string; sql: string };
+export type Databases = { databases: ProjectDatabase[]; queries: SavedQuery[]; kinds: string[] };
+export type DbTable = { name: string; kind: 'table' | 'view'; columns: { name: string; type: string; key: boolean; nullable: boolean }[] };
+export type DbCell = string | number | boolean | null;
+export type DbRows = { columns: string[]; rows: DbCell[][]; total: number; keys: string[]; offset: number; limit: number };
+export type DbAnswer = { columns: string[]; rows: DbCell[][]; cut: boolean; changed: number | null; seconds: number };
+export type RowsAsk = { table: string; offset?: number; limit?: number; order?: string | null; descending?: boolean; column?: string | null; contains?: string | null };
+
+// Thrown when the database would be changed and this was the first press: sending it again as meant does it
+export class NeedsSure extends Error {}
+
+async function database<T>(id: string, what: string, method: string, body: unknown, fallback: string): Promise<T> {
+  const response = await fetch(`/api/projects/${id}/databases${what}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  if (response.status === 409) throw new NeedsSure((await readError(response, fallback)).message);
+  if (!response.ok) throw await readError(response, fallback);
+  return response.json();
+}
+
+export const getDatabases = (id: string) => database<Databases>(id, '', 'GET', undefined, 'Could not load the databases');
+// The databases the owner connected by hand: the whole list. A password of *** means the one already kept
+export const setOwnDatabases = (id: string, connections: { name: string; url: string }[]) => database<Databases>(id, '/own', 'PUT', { connections }, 'Could not save that database');
+export const setSavedQueries = (id: string, queries: SavedQuery[]) => database<Databases>(id, '/queries', 'PUT', { queries }, 'Could not save that query');
+export const getDbTables = (id: string, key: string) => database<DbTable[]>(id, '/tables', 'POST', { key }, 'Could not open that database');
+export const getDbRows = (id: string, key: string, ask: RowsAsk) => database<DbRows>(id, '/rows', 'POST', { key, ...ask }, 'Could not read that table');
+// Runs one query. One that changes something throws NeedsSure until sure is set
+export const runDbQuery = (id: string, key: string, sql: string, sure = false, limit?: number) => database<DbAnswer>(id, '/query', 'POST', { key, sql, sure, ...(limit ? { limit } : {}) }, 'Could not run that query');
+// Changes one row, named by its key, or deletes it when no values are given
+export const changeDbRow = (id: string, key: string, table: string, where: Record<string, DbCell>, values: Record<string, DbCell> | null) => database<{ changed: number }>(id, '/row', 'POST', { key, table, where, ...(values ? { values } : {}), sure: true }, 'Could not change that row');
+
+// A command the project has to run: found by its files, or one of the owner's own
+export type RunCommand = { key: string; name: string; folder: string; command: string; own: boolean };
+// files is what a file's name can end in for it to be run by itself
+export type Runs = { commands: RunCommand[]; files: string[] };
+
+export async function getRuns(id: string): Promise<Runs> {
+  const response = await fetch(`/api/projects/${id}/runs`);
+  if (!response.ok) throw await readError(response, 'Could not load the commands');
+  return response.json();
+}
+
+// The owner's own commands: the whole list, replacing the one before
+export async function setOwnRuns(id: string, commands: { name: string; folder: string; command: string }[]): Promise<Runs> {
+  const response = await fetch(`/api/projects/${id}/runs/own`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands }) });
+  if (!response.ok) throw await readError(response, 'Could not save your commands');
+  return response.json();
+}
+
+export async function startRun(id: string, key: string): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/runs/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!response.ok) throw await readError(response, 'Could not run that');
+  return response.json();
+}
+
+// Runs one file of the project, by its kind
+export async function runFile(id: string, path: string): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/runs/file`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+  if (!response.ok) throw await readError(response, 'Could not run that file');
+  return response.json();
+}
+
 // One test: where it starts, how it last ended, and for a failure why and the line it stopped on
 export type TreeTest = { id: string; name: string; line: number | null; state: 'none' | 'passed' | 'failed' | 'skipped'; message: string; at: number | null; seconds: number | null };
 // A set of tests, as one test runner in one folder sees them. found says its tests have been looked for, and covers_now

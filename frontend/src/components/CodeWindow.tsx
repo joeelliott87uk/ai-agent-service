@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Files, FlaskConical, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Bug, Database, Files, FlaskConical, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Problem, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
@@ -10,6 +10,8 @@ import ProblemsView from './ProblemsView';
 import GitView from './GitView';
 import SearchView from './SearchView';
 import TestsView from './TestsView';
+import DebugView from './DebugView';
+import { useDebug } from '../debug';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
 import { following, nameOf, queue, signatureOf, touchedBy, useChanges } from '../changes';
@@ -20,6 +22,7 @@ import LoadGuard from './LoadGuard';
 import LiveView from './LiveView';
 import { ProjectAgents, ProjectLocks } from './ProjectAccess';
 import ServerControl from './ServerControl';
+import RunControl, { type RunHandle } from './RunControl';
 import ServersView from './ServersView';
 import { useProjectFiles } from './ProjectFiles';
 import StepsView from './StepsView';
@@ -29,6 +32,7 @@ import ToolLibrary from './ToolLibrary';
 // The side-by-side view carries the editor's weight, so it is fetched when a change is first opened
 const DiffView = lazy(() => import('./DiffView'));
 const GitDiff = lazy(() => import('./GitDiff'));
+const DatabaseView = lazy(() => import('./DatabaseView'));
 
 // What the panel down the left can show. A new view is one more line here and one more case where the panel is drawn
 const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
@@ -37,6 +41,8 @@ const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'search', name: 'Search', icon: Search },
     { id: 'git', name: 'Git', icon: GitBranch },
     { id: 'tests', name: 'Tests', icon: FlaskConical },
+    { id: 'debug', name: 'Debug', icon: Bug },
+    { id: 'database', name: 'Databases', icon: Database },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -154,6 +160,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
     // Opens a view down the left, or closes the panel when that view is the one already showing
     function show(id: string) {
+        if (id === 'database') return showDatabase();  // it needs the room: it opens where files do, not down the left
+
         reshape(now.current.side === id ? { side: null } : { side: id, lastSide: id });
     }
 
@@ -162,6 +170,9 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         bottom: () => reshape({ bottom: !now.current.bottom }),
         right: () => reshape({ right: !now.current.right }),
     };
+
+    const runner = useRef<RunHandle>(null);
+    const [runError, setRunError] = useState('');
 
     const more: Command[] = [
         { name: shape.side ? 'Hide the left panel' : 'Show the left panel', keys: 'Ctrl+B', run: toggles.side },
@@ -174,6 +185,9 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
         { name: 'Open the MCP library', run: () => setLibrary(true) },
         { name: 'Review what agents changed', run: () => reshape({ side: 'changes', lastSide: 'changes' }) },
         { name: 'Ask an agent to review my changes', run: () => reviewMine() },
+        { name: 'Run the file that is open', keys: 'Ctrl+F5', run: () => runner.current?.runFile() },
+        { name: 'Debug the file that is open', keys: 'F5', run: () => { const file = looking.current; if (file && debugging.current.debugs(file)) { reshape({ side: 'debug', lastSide: 'debug' }); debugging.current.start(file); } } },
+        { name: 'Stop debugging', keys: 'Shift+F5', run: () => { if (debugging.current.live) debugging.current.go('stop'); } },
         { name: 'Run the tests', run: () => tests.run() },
         { name: 'All projects', run: () => leave('/code') },
         { name: 'Close this project', run: onClose },
@@ -182,6 +196,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
     const [terminal, setTerminal] = useState<{ id: string } | null>(null);  // the terminal the panel is asked to show
     const [live, setLive] = useState(false);  // whether the live view has a tab
+    const [database, setDatabase] = useState(false);  // whether the database workbench has a tab
     const run = useServers(project.id, started => (started ? showTerminal(started.id) : setTerminal({ id: '' })));
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
     const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
@@ -220,6 +235,9 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const stepsJob = changes.jobs.find(job => job.id === stepsOf) ?? null;
     const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
     const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
+    const opens = useRef<(path: string, line?: number) => void>(() => {});
+    const debug = useDebug(project.id, (path, line) => { opens.current(path, line); reshape({ side: 'debug', lastSide: 'debug' }); });  // where it stops is shown, with the debugger beside it
+    const stoppedAt = debug.state.status === 'stopped' ? debug.state.frames?.find(frame => frame.mine) ?? null : null;
     const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
     const files = useProjectFiles(project, onChange, more, [
         ...(live ? [{ id: 'live', name: 'Live view', body: <LiveView addresses={addresses} ask={address => askAddress(project.id, address)} />, close: () => setLive(false) }] : []),
@@ -238,6 +256,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                 </LoadGuard>
             ),
         }] : []),
+        ...(database ? [{ id: 'database', name: 'Databases', close: () => setDatabase(false), body: <Suspense fallback={<div className="editEmpty">Loading…</div>}><DatabaseView projectId={project.id} theme={look.current.theme} fontSize={look.current.fontSize} /></Suspense> }] : []),
         ...(gitDiff ? [{
             id: 'git-diff', name: `${nameOf(gitDiff.path)} (${gitDiff.staged ? 'ready' : 'changed'})`, close: () => setGitDiff(null),
             body: (
@@ -252,6 +271,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     ], {
         touched: touchedBy(changes.jobs), tick: `${changes.moved} ${gitTick} ${signatureOf(changes.jobs)}`, notes: notes.notes, onResolveNote: notes.resolve,
         problems: intel.problems, onText: intel.tell,
+        breaks: { points: debug.points, stopped: stoppedAt ? { path: stoppedAt.path, line: stoppedAt.line } : null, onToggle: debug.toggle },
         onUses: places => { setUses(places); setMoreTab('uses'); reshape({ bottom: true }); setProblemsTurn(Date.now()); },
         onSelection: chosen => toChat({ kind: 'selection', label: `${nameOf(chosen.path)}:${chosen.first}${chosen.last > chosen.first ? `-${chosen.last}` : ''}`, ...chosen }),
     });
@@ -261,6 +281,11 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     function showTerminal(id: string) {
         setTerminal({ id });
         reshape({ bottom: true });
+    }
+
+    function showDatabase() {
+        setDatabase(true);
+        files.view('database');
     }
 
     function showLive() {
@@ -348,11 +373,42 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                 e.preventDefault();
                 toggles.bottom();
             }
+
+            if (e.key === 'F5') {
+                e.preventDefault();  // not the browser's reload
+                runner.current?.runFile();
+            }
+        }
+
+        // The debugger's keys, which are the ones every editor gives it
+        function debugKey(e: KeyboardEvent) {
+            const now = debugging.current;
+            const stopped = now.state.status === 'stopped';
+            const does = e.key === 'F5' && e.shiftKey ? (now.live ? () => now.go('stop') : null)
+                : e.key === 'F5' && !e.ctrlKey && !e.metaKey ? (stopped ? () => now.go('continue') : !now.live && now.debugs(looking.current) ? () => { reshape({ side: 'debug', lastSide: 'debug' }); now.start(looking.current!); } : null)
+                : e.key === 'F10' && stopped ? () => now.go('over')
+                : e.key === 'F11' && stopped ? () => now.go(e.shiftKey ? 'out' : 'into')
+                : null;
+
+            if (e.key === 'F5' && !e.ctrlKey && !e.metaKey) e.preventDefault();  // never the browser's reload, which would lose what is open
+
+            if (does) {
+                e.preventDefault();
+                does();
+            }
         }
 
         window.addEventListener('keydown', handleKey);
-        return () => window.removeEventListener('keydown', handleKey);
+        window.addEventListener('keydown', debugKey);
+        return () => { window.removeEventListener('keydown', handleKey); window.removeEventListener('keydown', debugKey); };
     }, []);
+
+    const debugging = useRef(debug);
+    const looking = useRef<string | null>(null);
+
+    debugging.current = debug;
+    looking.current = files.looking?.path ?? null;
+    opens.current = (path, line) => { files.open(path, line); };
 
     const side = SIDES.find(found => found.id === shape.side);
     const size = (which: Size) => (wanted: number) => reshape({ [which]: within(which, wanted) });
@@ -376,6 +432,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                     <span>Search files or run a command</span>
                 </button>
                 <div className="ideToggles">
+                    {!project.missing && <RunControl ref={runner} projectId={project.id} file={files.looking?.path ?? null} onTerminal={id => { setRunError(''); showTerminal(id); }} onError={setRunError} />}
                     {!project.missing && <ServerControl run={run} onDetails={() => reshape({ side: 'servers', lastSide: 'servers' })} onLive={showLive} />}
                     <button type="button" className="ideButton" aria-label="Left panel" aria-pressed={Boolean(shape.side)} title="Show or hide the left panel (Ctrl+B)" onClick={toggles.side}><PanelLeft size={16} /></button>
                     <button type="button" className="ideButton" aria-label="Terminal panel" aria-pressed={shape.bottom} title="Show or hide the terminal panel (Ctrl+J)" onClick={toggles.bottom}><PanelBottom size={16} /></button>
@@ -403,8 +460,10 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                             {side.id !== 'files' && <div className="ideHead">{side.name}</div>}
                             {side.id === 'changes' && <ChangesView problems={intel.problems} onProblems={() => { reshape({ bottom: true }); setMoreTab('problems'); setProblemsTurn(Date.now()); }} changes={changes} shown={diff} onShow={showDiff} onSteps={showSteps} tests={tests} onTerminal={showTerminal} notes={notes} onNote={note => files.open(note.path, note.line)} onReviewMine={project.agents.length > 0 ? reviewMine : null} />}
                             {side.id === 'search' && <SearchView projectId={project.id} onOpen={(path, line) => files.open(path, line)} onMoved={() => setGitTick(Date.now())} />}
+                            {side.id === 'debug' && <DebugView projectId={project.id} debug={debug} file={files.looking?.path ?? null} onOpen={(path, line) => files.open(path, line)} />}
                             {side.id === 'tests' && (
                                 <TestsView
+                                    onDebug={(key, test) => { reshape({ side: 'debug', lastSide: 'debug' }); debug.startTest(key, test); }}
                                     projectId={project.id} saved={files.saved} onOpen={(path, line) => files.open(path, line)} onTerminal={showTerminal}
                                     onAsk={project.agents.length > 0 ? (text, paths) => { reshape({ right: true }); setAsk({ id: Date.now(), text, context: paths.map(path => ({ kind: 'file' as const, label: path, path })) }); } : null}
                                 />
@@ -420,6 +479,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
 
                 <div className="ideMain">
                     {error && <div className="agentError editNote" role="alert">{error}</div>}
+                    {runError && <div className="agentError editNote" role="alert">{runError} <button type="button" className="linkButton" onClick={() => setRunError('')}>Dismiss</button></div>}
                     {project.missing ? <div className="editEmpty">This project's folder is no longer on this computer.</div> : files.editor}
 
                     {shape.bottom && !project.missing && (
