@@ -59,6 +59,9 @@ KNOWN = [
         "headless": {
             "words": ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
             "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000"},
+            # How it is given the pictures in a conversation: its message is sent as a line of JSON with them in it,
+            # which it takes when told so with these words. "swap" is the words they replace
+            "pictures": {"as": "message", "swap": {"json": "stream-json"}, "words": ["--input-format", "stream-json", "--verbose"]},
             "model_words": ["--model", "{model}"],  # how it is told which of its maker's models to use
         },
     },
@@ -70,6 +73,7 @@ KNOWN = [
         "headless": {
             "words": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never", "-o", "{answer_file}", "-c", 'mcp_servers.' + SERVER_NAME + '.url="{mcp_url}"', "-c", "mcp_servers." + SERVER_NAME + ".tool_timeout_sec=86400", "-"],
             "answer": "file", "system_in_prompt": True, "model_words": ["-m", "{model}"],
+            "pictures": {"as": "files", "words": ["-i", "{picture}"], "after": 1},  # each as a file, named straight after its first word
         },
     },
 ]

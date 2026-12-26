@@ -6,8 +6,13 @@ from sqlalchemy import select
 from app.persistence.models import Setting, now
 
 SETTING = "code"
+# How hard a language's type checker looks, where it has one. "off" is what editors start with: mistakes that are certain
+# are still marked (a name that does not exist, a line that cannot be read), and its guesses about types are not. It
+# guesses from a library's notes about itself without running anything, and for libraries that make their parts as they
+# go (PyTorch's layers are the common case) those guesses mark working code as wrong
+CHECKING = ("off", "basic", "standard", "strict")
 THEMES = ("vs", "vs-dark", "hc-light", "hc-black")  # the themes the editor comes with: light, dark and the two high-contrast ones
-DEFAULTS = {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False, "format_on_save": False}
+DEFAULTS = {"theme": "vs", "font_size": 13, "tab_size": 4, "word_wrap": False, "minimap": True, "autosave": False, "assist_model": "", "suggest": False, "format_on_save": False, "type_checking": "off"}
 
 
 def owned(owner_id):

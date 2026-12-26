@@ -256,8 +256,8 @@ export function restoreToProject(id: string, deleted: string) {
 // How the owner likes the editor. The same in every window
 // assist_model is the model that suggests and rewrites in the editor, from any provider; with none chosen neither is
 // offered. suggest turns on suggestions while typing, each of which is a paid question to that model
-export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; assist_model: string; suggest: boolean; format_on_save: boolean };  // format_on_save formats a file with its language's formatter when it is saved with Ctrl+S
-export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, assist_model: '', suggest: false, format_on_save: false };
+export type CodeSettings = { theme: string; font_size: number; tab_size: number; word_wrap: boolean; minimap: boolean; autosave: boolean; type_checking: string; assist_model: string; suggest: boolean; format_on_save: boolean };  // format_on_save formats a file with its language's formatter when it is saved with Ctrl+S
+export const CODE_DEFAULTS: CodeSettings = { theme: 'vs', font_size: 13, tab_size: 4, word_wrap: false, minimap: true, autosave: false, type_checking: 'off', assist_model: '', suggest: false, format_on_save: false };
 
 // What the chosen model would write next at the cursor. Empty when it has nothing to add
 export async function suggestCode(projectId: string, path: string, before: string, after: string, signal?: AbortSignal): Promise<string> {

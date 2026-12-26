@@ -19,6 +19,7 @@ import logging
 import secrets
 import shutil
 import subprocess
+import base64
 import tempfile
 import threading
 import time
@@ -130,27 +131,63 @@ class Turn:
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
-def as_one_prompt(messages, system, in_prompt):
+MOST_PICTURES = 8  # the most recent pictures of a conversation that a tool is given
+
+
+def pictures_in(messages):
+    """The pictures the user attached in this conversation, oldest first, as the page sent them: PNG, in base64."""
+    found = [image for message in messages if message.get("role") == "user" for image in message.get("images") or [] if isinstance(image, str) and image]
+
+    return found[-MOST_PICTURES:]
+
+
+def as_one_prompt(messages, system, in_prompt, unseen=0):
     """The conversation so far as the one piece of text the tool is given. The latest message is what it is asked to
-    do, and what came before is there for it to read."""
+    do, and what came before is there for it to read. unseen is how many pictures the user attached that this tool
+    has no way of being given: it is told so, so that it says it cannot see them and does not guess what they show."""
     said = []
 
     for message in messages:
         text = message.get("content")
 
-        if isinstance(text, list):  # a message in parts: its words are kept and its pictures are not, since the tool is given text
+        if isinstance(text, list):  # a message in parts: its words are kept here, and its pictures are given separately
             text = "\n".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
 
-        if message.get("role") in ("user", "assistant") and isinstance(text, str) and text.strip():
-            said.append((message["role"], text.strip()))
+        if message.get("role") in ("user", "assistant") and isinstance(text, str) and (text.strip() or message.get("images")):
+            said.append((message["role"], text.strip() + ("\n[the user attached a picture here]" if message.get("images") else "")))
 
     if not said:
         return ""
 
     earlier = "\n\n".join(f"{'The user' if role == 'user' else 'You'} said:\n{text}" for role, text in said[:-1])
-    parts = [f"<instructions>\n{system}\n</instructions>" if in_prompt and system else "", f"<earlier_in_this_conversation>\n{earlier}\n</earlier_in_this_conversation>" if earlier else "", said[-1][1]]
+    blind = f"<note>\nThe user attached {unseen} picture{'' if unseen == 1 else 's'} that you cannot be shown here. Say plainly that you cannot see {'it' if unseen == 1 else 'them'} and ask for the text or a description. Do not guess what {'it shows' if unseen == 1 else 'they show'}.\n</note>" if unseen else ""
+    parts = [f"<instructions>\n{system}\n</instructions>" if in_prompt and system else "", f"<earlier_in_this_conversation>\n{earlier}\n</earlier_in_this_conversation>" if earlier else "", blind, said[-1][1].strip()]
 
     return "\n\n".join(part for part in parts if part)
+
+
+def with_pictures(how, words, prompt, pictures, folder):
+    """The words a tool is started with and what it is sent, changed so that it is given the pictures too, in the way
+    its own row says it takes them. Returns the words and what to send."""
+    way = how["pictures"]
+
+    if way["as"] == "files":  # each saved as a file and named on the command line
+        named = []
+
+        for number, picture in enumerate(pictures, 1):
+            file = Path(folder) / f"picture-{number}.png"
+            file.write_bytes(base64.b64decode(picture))
+            named += [word.replace("{picture}", str(file)) for word in way["words"]]
+
+        at = 1 + way.get("after", len(words) - 1)  # counted in the tool's own words, which come after the program
+
+        return [*words[:at], *named, *words[at:]], prompt.encode("utf-8")
+
+    # In the message itself: one line of JSON holding the words and each picture
+    content = [{"type": "text", "text": prompt}, *({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": picture}} for picture in pictures)]
+    swapped = [way.get("swap", {}).get(word, word) for word in words]
+
+    return [*swapped, *way["words"]], (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n").encode("utf-8")
 
 
 def last_words(tool, folder, printed):
@@ -227,7 +264,15 @@ class OwnToolsProvider:
         choice = [word.replace("{model}", wanted) for word in how.get("model_words") or []] if wanted else []
         words = [tool["found"], *choice, *[tools_of().filled(word, made) for word in how["words"]]]
         environment = {**terminals_of().held_back(terminals_of().clean_environment(), tool.get("own_keys") or tools_of().PAID_KEYS), **(how.get("settings") or {})}
-        prompt = as_one_prompt(messages, system, how.get("system_in_prompt"))
+        pictures = pictures_in(messages)
+        prompt = as_one_prompt(messages, system, how.get("system_in_prompt"), unseen=0 if how.get("pictures") else len(pictures))
+        sent = prompt.encode("utf-8")
+
+        if pictures and how.get("pictures"):
+            try:
+                words, sent = with_pictures(how, words, prompt, pictures, turn.folder)
+            except (ValueError, OSError):  # a picture that could not be read is treated as one the tool cannot be shown
+                sent = as_one_prompt(messages, system, how.get("system_in_prompt"), unseen=len(pictures)).encode("utf-8")
 
         tools_of().by_token[turn.token] = turn
         self.turns[turn.token] = turn
@@ -235,7 +280,7 @@ class OwnToolsProvider:
         def run():
             try:
                 turn.process = subprocess.Popen(words, cwd=turn.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                printed, complaints = turn.process.communicate(prompt.encode("utf-8"))
+                printed, complaints = turn.process.communicate(sent)
                 text = last_words(tool, turn.folder, printed.decode("utf-8", "replace"))
 
                 if turn.process.returncode != 0 and not text:

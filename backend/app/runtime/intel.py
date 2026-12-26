@@ -35,7 +35,8 @@ KINDS = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 LANGUAGES = [
     {
         "id": "python", "title": "Python", "files": {".py": "python", ".pyi": "python"}, "program": "pyright-langserver", "words": ["--stdio"], "install": "npm install -g pyright",
-        "settings": {"python": {"pythonPath": "{python}"}, "python.analysis": {"diagnosticMode": "workspace", "autoSearchPaths": True, "useLibraryCodeForTypes": True}},
+        # {type_checking} is the owner's choice in the Code settings. Whatever it is, a name that does not exist is an error
+        "settings": {"python": {"pythonPath": "{python}"}, "python.analysis": {"diagnosticMode": "workspace", "autoSearchPaths": True, "useLibraryCodeForTypes": True, "typeCheckingMode": "{type_checking}", "diagnosticSeverityOverrides": {"reportUndefinedVariable": "error"}}},
     },
     # A second server for the same files: this one formats Python, lints it, and offers the fix for what it finds
     {"id": "ruff", "title": "Ruff (formats and lints Python)", "files": {".py": "python", ".pyi": "python"}, "program": "ruff", "words": ["server"], "install": "python -m pip install ruff"},
@@ -55,6 +56,7 @@ LANGUAGES = [
 ]
 
 running = {}  # (project id, language id) -> Server
+chosen = {"type_checking": "off"}  # the owner's choices that a language server is told, from the Code settings
 guard = threading.Lock()
 
 
@@ -157,15 +159,33 @@ def without_unfilled(value):
     return None if isinstance(value, str) and "{" in value and "}" in value else value
 
 
+def section_of(settings, name):
+    """The settings under one name, as a server is answered when it asks for them. Settings kept under a longer name
+    ("python.analysis") are also part of the shorter one ("python"), inside it: some servers ask for the short name and
+    look inside, and some ask for the long one."""
+    found = dict(settings.get(name) or {})
+
+    for longer, inner in settings.items():
+        if name and longer.startswith(name + "."):
+            place = found
+
+            for part in longer[len(name) + 1:].split(".")[:-1]:
+                place = place.setdefault(part, {})
+
+            place[longer.rsplit(".", 1)[-1]] = inner
+
+    return found
+
+
 class Server:
     """One language server running for one project."""
 
     def __init__(self, project_path, language, program):
         self.root = Path(project_path).resolve()
         self.language = language
-        made = {"python": servers.own_python(self.root, self.root)[1] or "python", **located(language, self.root, program)}
-        self.settings = without_unfilled(filled(language.get("settings") or {}, made)) or {}
-        self.options = without_unfilled(filled(language.get("options") or {}, made)) or {}
+        self.made = {"python": servers.own_python(self.root, self.root)[1] or "python", **located(language, self.root, program)}
+        self.settings = without_unfilled(filled(language.get("settings") or {}, {**self.made, **chosen})) or {}
+        self.options = without_unfilled(filled(language.get("options") or {}, {**self.made, **chosen})) or {}
         self.problems = {}  # the address of a file -> what the server last said is wrong with it
         self.open = {}  # the address of a file -> the version of it the server was last sent
         self.waiting = {}  # the number of a question -> where its answer is put
@@ -258,7 +278,7 @@ class Server:
         elif "id" in message:  # the server asks something of the editor, and waits for an answer
             if method == "workspace/configuration":
                 items = (message.get("params") or {}).get("items") or []
-                result = [self.settings.get(item.get("section") or "", {}) for item in items]
+                result = [section_of(self.settings, item.get("section") or "") for item in items]
             else:
                 result = None  # such as being told it may report its progress: agreed to, and nothing more is needed
 
@@ -324,6 +344,31 @@ def tidy():
             if server.ended or time.monotonic() - server.used > IDLE_SECONDS:
                 running.pop(key)
                 server.stop()
+
+
+def choose(values):
+    """Takes the owner's Code settings, and tells every language server that is running the ones it goes by, so a
+    change shows at once. Returns the settings as they were given."""
+    wanted = {name: values[name] for name in chosen if name in values}
+
+    if wanted != chosen:
+        chosen.update(wanted)
+
+        with guard:
+            now = list(running.values())
+
+        for server in now:
+            settings = without_unfilled(filled(server.language.get("settings") or {}, {**server.made, **chosen})) or {}
+
+            if settings != server.settings:
+                server.settings = settings
+
+                try:
+                    server.tell("workspace/didChangeConfiguration", {"settings": settings})
+                except (OSError, ValueError):
+                    pass
+
+    return values
 
 
 def server_for(project, language):

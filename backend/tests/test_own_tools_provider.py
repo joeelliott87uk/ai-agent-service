@@ -219,3 +219,58 @@ def test_the_model_chosen_is_passed_to_the_tool(served, stand_in, monkeypatch, t
         run(served, provider, notes()[2], lambda tool, arguments: asyncio.sleep(0, True))
 
     assert seen["words"][1:3] == ["--model", "big-one"]
+
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"  # one pixel
+
+
+def headless(tool_id):
+    return next(tool for tool in outside.KNOWN if tool["id"] == tool_id)["headless"]
+
+
+def test_the_pictures_of_a_conversation_are_found_oldest_first_and_only_the_latest_few():
+    from app.providers.own_tools_provider import MOST_PICTURES, pictures_in
+
+    messages = [{"role": "user", "content": "first", "images": ["a"]}, {"role": "assistant", "content": "ok", "images": ["never"]}, {"role": "user", "content": "", "images": ["b", "c"]}, {"role": "user", "content": "no picture"}]
+
+    assert pictures_in(messages) == ["a", "b", "c"]
+    assert pictures_in([{"role": "user", "content": "x", "images": [str(number) for number in range(20)]}]) == [str(number) for number in range(20 - MOST_PICTURES, 20)]
+
+
+def test_a_tool_that_takes_pictures_as_files_is_named_each_one_straight_after_its_first_word(tmp_path):
+    from app.providers.own_tools_provider import with_pictures
+
+    how = headless("codex")
+    words, sent = with_pictures(how, ["codex", *how["words"]], "What is wrong here?", [PNG, PNG], tmp_path)
+
+    # The files come before the tool's other words, so the "-" that means "read what to do from me" is not taken for one of them
+    assert words[:6] == ["codex", "exec", "-i", str(tmp_path / "picture-1.png"), "-i", str(tmp_path / "picture-2.png")] and words[-1] == "-" and words[6] == "--skip-git-repo-check"
+    assert (tmp_path / "picture-1.png").read_bytes().startswith(b"\x89PNG") and sent == b"What is wrong here?"
+
+
+def test_a_tool_that_takes_pictures_in_its_message_is_sent_them_with_the_words(tmp_path):
+    from app.providers.own_tools_provider import with_pictures
+
+    how = headless("claude")
+    words, sent = with_pictures(how, ["claude", *how["words"]], "What is wrong here?", [PNG], tmp_path)
+    message = json.loads(sent)["message"]
+
+    assert words[1:4] == ["-p", "--output-format", "stream-json"] and words[-3:] == ["--input-format", "stream-json", "--verbose"] and "json" not in words
+    assert message["content"][0] == {"type": "text", "text": "What is wrong here?"} and message["content"][1]["source"] == {"type": "base64", "media_type": "image/png", "data": PNG}
+    assert last_words({"headless": how}, tmp_path, '{"type":"system"}\n{"type":"assistant","message":{}}\n{"type":"result","result":"Line 3 has a typo."}\n') == "Line 3 has a typo."  # its answer is read the same way
+
+
+def test_a_message_that_is_only_a_picture_is_still_asked_and_a_tool_that_cannot_see_one_is_told_to_say_so():
+    only_a_picture = [{"role": "user", "content": "", "images": [PNG]}]
+
+    assert as_one_prompt(only_a_picture, "", False) == "[the user attached a picture here]"
+
+    blind = as_one_prompt([{"role": "user", "content": "Why is this red?", "images": [PNG]}], "", False, unseen=1)
+
+    assert "attached 1 picture that you cannot be shown here" in blind and "Do not guess what it shows" in blind and blind.endswith("Why is this red?\n[the user attached a picture here]")
+    assert "cannot be shown" not in as_one_prompt([{"role": "user", "content": "Hello"}], "", False)
+
+
+def test_every_tool_that_is_run_as_a_model_says_how_it_takes_pictures():
+    # One that had no way would leave an agent blind on that tool and able to see on every other model
+    assert all(tool["headless"].get("pictures", {}).get("as") in ("files", "message") for tool in outside.KNOWN if tool.get("headless"))
