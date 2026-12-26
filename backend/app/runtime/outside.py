@@ -54,14 +54,18 @@ KNOWN = [
         "id": "claude", "title": "Claude Code", "program": "claude", "words": ["--mcp-config", "{mcp_file}", "--settings", "{hooks_file}"], "asks_first": True,
         "install": "npm install -g @anthropic-ai/claude-code", "sign_in": ["auth", "login"], "own_keys": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"),
         # Run without its screen, as the model behind an agent: its own tools off, this app's tool server the only one,
-        # every tool of that server allowed, and the agent's instructions in place of its own. Its last words come as
-        # JSON under "result". A tool call waits as long as the owner takes to answer an approval.
+        # every tool of that server allowed, and the agent's instructions in place of its own. It prints a line of JSON for
+        # each thing it does, and its last words come in the last of them under "result". A tool call waits as long as
+        # the owner takes to answer an approval.
         "headless": {
-            "words": ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
-            "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000"},
+            "words": ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
+            "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000", "MCP_CONNECTION_NONBLOCKING": "false"},
+            # It prints a line as it starts, saying how it got on with each tool server. When it says it could not
+            # reach this app's, it is stopped there and started again, before it answers as though it had no tools
+            "ready": {"line": {"type": "system", "subtype": "init"}, "servers": "mcp_servers", "state": "status", "is": "connected", "never": "failed"},
             # How it is given the pictures in a conversation: its message is sent as a line of JSON with them in it,
-            # which it takes when told so with these words. "swap" is the words they replace
-            "pictures": {"as": "message", "swap": {"json": "stream-json"}, "words": ["--input-format", "stream-json", "--verbose"]},
+            # which it takes when told so with these words
+            "pictures": {"as": "message", "words": ["--input-format", "stream-json"]},
             "model_words": ["--model", "{model}"],  # how it is told which of its maker's models to use
         },
     },

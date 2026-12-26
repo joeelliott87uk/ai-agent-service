@@ -4,6 +4,7 @@ The page's routes are the owner's, guarded like the terminals. The two routes a 
 program on this computer, not a browser. They are opened by a long random word made for one sitting, which only that
 sitting's tool was given, and they answer only a caller on this computer."""
 import json
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,6 +19,7 @@ from app.persistence.database import get_session
 from app.providers import registry
 from app.runtime import outside, terminals
 
+LOG = logging.getLogger("uvicorn.error")
 router = APIRouter()
 LOCAL = {"127.0.0.1", "::1", "localhost"}
 MOST_BYTES = 2_000_000
@@ -114,6 +116,9 @@ def sitting_for(request, token):
     outside.BASE["address"] = own_address(request)
 
     if sitting is None or (request.client and request.client.host not in LOCAL):
+        # Written down, since the tool that was turned away then works without its tools and says only that they are gone
+        LOG.warning("A tool asked this app for its tools and was turned away: %s", "its key is not one in use" if sitting is None else "it did not ask from this computer")
+
         raise HTTPException(status_code=404, detail="Not found")
 
     return sitting
