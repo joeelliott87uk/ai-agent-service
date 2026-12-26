@@ -9,7 +9,7 @@ from app.auth.owners import agent_for
 from app.persistence.database import get_session
 from typing import Literal
 
-from app.runtime import code_settings, folders, projects, terminals
+from app.runtime import code_settings, folders, intel, projects, terminals
 
 router = APIRouter()
 
@@ -67,6 +67,7 @@ class CodeSettings(BaseModel):
     autosave: bool = code_settings.DEFAULTS["autosave"]  # save a file a moment after typing in it stops
     assist_model: str = Field(default=code_settings.DEFAULTS["assist_model"], max_length=200)  # the model that suggests and rewrites in the editor. None chosen, neither is offered
     format_on_save: bool = code_settings.DEFAULTS["format_on_save"]  # format a file with its language's formatter each time it is saved with Ctrl+S
+    type_checking: Literal[code_settings.CHECKING] = code_settings.DEFAULTS["type_checking"]  # how hard a type checker looks: off marks only what is certainly wrong
     suggest: bool = code_settings.DEFAULTS["suggest"]  # suggest what comes next while typing. Each suggestion is a paid question to that model, so it is off until asked for
 
 
@@ -236,12 +237,12 @@ def restore_to_project(project_id: uuid.UUID, body: RestoreRequest, session: Ses
 
 @router.get("/settings/code")
 def get_code_settings(session: Session = Depends(get_session), user=Depends(current_user)):
-    return code_settings.load(session, owner_of(user))
+    return intel.choose(code_settings.load(session, owner_of(user)))
 
 
 @router.put("/settings/code")
 def set_code_settings(body: CodeSettings, session: Session = Depends(get_session), user=Depends(current_user)):
-    return code_settings.save(session, owner_of(user), body.model_dump())
+    return intel.choose(code_settings.save(session, owner_of(user), body.model_dump()))
 
 
 @router.get("/projects/{project_id}/find")

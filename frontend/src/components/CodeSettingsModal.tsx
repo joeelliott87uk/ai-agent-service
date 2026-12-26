@@ -72,6 +72,16 @@ export default function CodeSettingsModal({ settings, onChange, onClose }: CodeS
                     <input type="checkbox" checked={settings.format_on_save} onChange={e => onChange({ ...settings, format_on_save: e.target.checked })} />
                 </label>
 
+                <label className="settingRow" title="Off marks only what is certainly wrong: a name that does not exist, a line that cannot be read. The others also mark what the checker guesses about types without running the code, which is wrong for libraries that build their parts as they go, such as PyTorch.">
+                    <span>Type checking (Python)</span>
+                    <select value={settings.type_checking} aria-label="Type checking" onChange={e => onChange({ ...settings, type_checking: e.target.value })}>
+                        <option value="off">Off: only certain mistakes</option>
+                        <option value="basic">Basic</option>
+                        <option value="standard">Standard</option>
+                        <option value="strict">Strict</option>
+                    </select>
+                </label>
+
                 <h3 className="settingHead">A model's help in the editor</h3>
                 <label className="settingRow">
                     <span>Model</span>

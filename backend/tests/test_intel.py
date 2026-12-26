@@ -347,3 +347,33 @@ def test_agents_are_given_these_tools_only_where_a_language_server_is_on_this_co
 
     assert intel.in_use(project) is False
     assert "code_problems" in intel.AGENT_NOTE and "before you say a piece of work is done" in intel.AGENT_NOTE.lower()
+
+
+def test_a_server_that_asks_for_a_short_name_is_given_what_is_kept_under_the_longer_ones_too():
+    settings = {"python": {"pythonPath": "/p/python"}, "python.analysis": {"typeCheckingMode": "off", "diagnosticSeverityOverrides": {"reportUndefinedVariable": "error"}}, "other": {"x": 1}}
+
+    # Pyright asks for "python" and looks inside it for "analysis". Answered with only what is under "python", it never saw its own settings
+    assert intel.section_of(settings, "python") == {"pythonPath": "/p/python", "analysis": {"typeCheckingMode": "off", "diagnosticSeverityOverrides": {"reportUndefinedVariable": "error"}}}
+    assert intel.section_of(settings, "python.analysis")["typeCheckingMode"] == "off"
+    assert intel.section_of(settings, "pyright") == {} and intel.section_of(settings, "") == {}
+
+
+def test_type_checking_is_off_unless_the_owner_turns_it_up_and_a_change_is_told_to_servers_that_are_running(monkeypatch):
+    from app.runtime import code_settings
+
+    python = next(language for language in intel.LANGUAGES if language["id"] == "python")
+    told = []
+    server = type("Stand", (), {"language": python, "made": {"python": "/p/python"}, "settings": {}, "tell": lambda self, method, params: told.append((method, params))})()
+    monkeypatch.setattr(intel, "running", {("p", "python"): server})
+    monkeypatch.setattr(intel, "chosen", {"type_checking": "off"})
+
+    assert code_settings.DEFAULTS["type_checking"] == "off"
+
+    intel.choose({"type_checking": "standard", "theme": "vs"})
+
+    assert told[-1][0] == "workspace/didChangeConfiguration" and told[-1][1]["settings"]["python.analysis"]["typeCheckingMode"] == "standard"
+    assert server.settings["python.analysis"]["diagnosticSeverityOverrides"] == {"reportUndefinedVariable": "error"}  # a name that does not exist is an error whatever is chosen
+
+    intel.choose({"type_checking": "standard"})
+
+    assert len(told) == 1  # nothing changed, so nothing is said again
