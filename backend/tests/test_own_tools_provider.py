@@ -293,6 +293,12 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def send(method, params=None, n=1):
     data = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}).encode()
     return json.loads(opener.open(urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}), timeout=60).read())["result"]
+if start < good_from and says == "lost":  # it reached the server and collected its tools, and then could not find them
+    send("tools/list")
+    print(json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "code_window", "status": "connected"}]}), flush=True)
+    print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "<tool_use_error>Error: No such tool available: mcp__code_window__read_note</tool_use_error>", "is_error": True}]}}), flush=True)
+    print(json.dumps({"type": "result", "result": "My tools have dropped out again: No such tool available."}), flush=True)
+    sys.exit(0)
 if start < good_from:
     if says != "nothing":
         print(json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "code_window", "status": says}]}), flush=True)
@@ -313,7 +319,7 @@ def forgetful(tmp_path, monkeypatch):
     monkeypatch.setattr(own_tools_provider, "START_AGAIN_SECONDS", 0.01)
 
     def use(good_from, says="failed", ready=True):
-        how = {"words": [str(script), "{mcp_url}", str(counter), str(good_from), says], "answer": "json:result", **({"ready": headless("claude")["ready"]} if ready else {})}
+        how = {"words": [str(script), "{mcp_url}", str(counter), str(good_from), says], "answer": "json:result", **({"ready": headless("claude")["ready"], "lost": headless("claude")["lost"]} if ready else {})}
         tool = {"id": "helper", "title": "Helper", "program": sys.executable, "words": [], "asks_first": False, "headless": how}
         monkeypatch.setattr(outside, "tools_for_everyone", lambda: [{**tool, "found": sys.executable, "said": ""}])
 
@@ -344,7 +350,7 @@ def test_a_tool_that_finishes_without_ever_collecting_its_tools_is_started_again
 def test_a_tool_that_never_reaches_its_tools_is_given_up_on_and_the_owner_is_told_plainly(served, forgetful):
     provider, starts = forgetful(good_from=99)
 
-    with pytest.raises(Exception, match="Helper started 4 times without reaching this app's tools"):
+    with pytest.raises(Exception, match="Helper started 4 times without being able to use this app's tools"):
         run(served, provider, notes()[2])
 
     assert starts() == own_tools_provider.MOST_STARTS and OwnToolsProvider.turns == {}
@@ -383,3 +389,29 @@ def test_a_tool_turned_away_from_this_apps_tool_server_is_written_down(served, c
         opener.open(urllib.request.Request(f"{outside.BASE['address']}/outside/not-a-key/mcp", data=b"{}", headers={"Content-Type": "application/json"}), timeout=20)
 
     assert "turned away: its key is not one in use" in caplog.text
+
+
+def test_a_tool_that_tells_its_model_the_tools_do_not_exist_is_started_again_and_what_it_called_is_written_down(served, forgetful, caplog):
+    provider, starts = forgetful(good_from=2, says="lost")
+
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        result = run(served, provider, notes()[2])
+
+    assert result.text == "read=ship it start=2" and starts() == 2
+    assert "told its model 1 time(s) that a tool does not exist" in caplog.text
+    assert "No such tool available: mcp__code_window__read_note (one it was given)" in caplog.text
+
+
+def test_only_a_line_of_the_tools_own_about_a_missing_tool_counts_and_not_the_same_words_in_its_answer():
+    from app.providers.own_tools_provider import calls_it_lost
+
+    lost = headless("claude")["lost"]
+    refused = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "<tool_use_error>Error: No such tool available: mcp__code_window__recall</tool_use_error>"}]}})
+    answer = json.dumps({"type": "result", "result": "Earlier I saw: No such tool available: recall"})
+
+    assert calls_it_lost(lost, f"{refused}\n{answer}\n") == ["No such tool available: mcp__code_window__recall"]
+    assert calls_it_lost(lost, answer) == [] and calls_it_lost(None, refused) == []
+
+
+def test_claude_code_is_told_to_hold_no_tool_back():
+    assert headless("claude")["settings"]["ENABLE_TOOL_SEARCH"] == "false"

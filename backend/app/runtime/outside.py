@@ -59,10 +59,15 @@ KNOWN = [
         # the owner takes to answer an approval.
         "headless": {
             "words": ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config", "{mcp_file}", "--allowedTools", "mcp__" + SERVER_NAME, "--system-prompt-file", "{system_file}"],
-            "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000", "MCP_CONNECTION_NONBLOCKING": "false"},
+            "answer": "json:result", "settings": {"MCP_TOOL_TIMEOUT": "86400000", "MCP_TIMEOUT": "60000", "MCP_CONNECTION_NONBLOCKING": "false", "ENABLE_TOOL_SEARCH": "false"},
             # It prints a line as it starts, saying how it got on with each tool server. When it says it could not
             # reach this app's, it is stopped there and started again, before it answers as though it had no tools
             "ready": {"line": {"type": "system", "subtype": "init"}, "servers": "mcp_servers", "state": "status", "is": "connected", "never": "failed"},
+            # It can hold tools back to be looked up when wanted, and the tool that looks them up is one of its own, which
+            # are off here: a tool held back can then never be used. ENABLE_TOOL_SEARCH above tells it to hold none back.
+            # Should it still answer a call by saying there is no such tool, it prints that in a line like this one, and
+            # a turn in which no call got through is started again
+            "lost": {"line": {"type": "user"}, "says": "No such tool available"},
             # How it is given the pictures in a conversation: its message is sent as a line of JSON with them in it,
             # which it takes when told so with these words
             "pictures": {"as": "message", "words": ["--input-format", "stream-json"]},

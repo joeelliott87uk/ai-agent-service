@@ -218,6 +218,27 @@ def said_of_its_tools(check, line):
     return "nothing"
 
 
+def calls_it_lost(lost, printed):
+    """What the tool printed each time it told its own model that a tool it called does not exist, by its row for
+    reading that. Those calls never reached this app."""
+    found = []
+
+    for line in printed.splitlines() if lost else []:
+        if lost["says"] not in line:
+            continue
+
+        try:
+            read = json.loads(line)
+        except ValueError:
+            continue
+
+        if isinstance(read, dict) and all(read.get(name) == value for name, value in lost["line"].items()):
+            at = line.index(lost["says"])
+            found.append(line[at:at + len(lost["says"]) + 90].split("<")[0].split('"')[0].split("\\")[0].strip())
+
+    return found
+
+
 def run_once(turn, words, environment, sent, check):
     """Starts the tool and waits for it. Returns what it printed, what it complained of, its exit code, and what it
     said of this app's tool server as it started (None when it does not say). A tool that says it could not reach the
@@ -360,13 +381,18 @@ class OwnToolsProvider:
                 for start in range(1, MOST_STARTS + 1):
                     turn.listed = False
                     printed, complaints, code, state = run_once(turn, words, environment, sent, check if turn.tools else None)
-                    bare = without_tools(turn, check, state, code)
+                    lost = calls_it_lost(how.get("lost"), printed) if turn.tools else []
+                    bare = without_tools(turn, check, state, code) or bool(lost and not turn.called)
 
                     if turn.ended:
                         return
 
                     if check and turn.tools and state != check["is"]:  # written down each time, to show afterwards what happened
                         LOG.warning("%s said this of the app's tools as it started: %s (start %d of %d)", tool["title"], state or "nothing at all", start, MOST_STARTS)
+
+                    if lost:  # the names are written down: one that was given and still not found was held back by the tool itself
+                        given = {tool.name for tool in turn.tools}
+                        LOG.warning("%s told its model %d time(s) that a tool does not exist (start %d of %d): %s", tool["title"], len(lost), start, MOST_STARTS, "; ".join(f"{said} ({'one it was given' if any(said.endswith(name) for name in given) else 'not one it was given'})" for said in lost[:6]))
 
                     if not bare:
                         break
@@ -381,7 +407,7 @@ class OwnToolsProvider:
                 text = "" if bare else last_words(tool, turn.folder, printed)
 
                 if bare:
-                    event = ("failed", f"{tool['title']} started {MOST_STARTS} times without reaching this app's tools, so it was stopped before it could answer without them. Nothing was changed. Send your message again. If it keeps happening, restart the app with start.bat restart.")
+                    event = ("failed", f"{tool['title']} started {MOST_STARTS} times without being able to use this app's tools, so what it said without them is not shown. Nothing was changed. Send your message again. If it keeps happening, restart the app with start.bat restart.")
                 elif code != 0 and not text:
                     why = (complaints.strip() or printed.strip())[-600:]
                     event = ("failed", f"{tool['title']} stopped without an answer. It said: {why or 'nothing'}")
