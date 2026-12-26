@@ -255,7 +255,7 @@ def test_a_tool_that_takes_pictures_in_its_message_is_sent_them_with_the_words(t
     words, sent = with_pictures(how, ["claude", *how["words"]], "What is wrong here?", [PNG], tmp_path)
     message = json.loads(sent)["message"]
 
-    assert words[1:4] == ["-p", "--output-format", "stream-json"] and words[-3:] == ["--input-format", "stream-json", "--verbose"] and "json" not in words
+    assert words[1:5] == ["-p", "--output-format", "stream-json", "--verbose"] and words[-2:] == ["--input-format", "stream-json"]
     assert message["content"][0] == {"type": "text", "text": "What is wrong here?"} and message["content"][1]["source"] == {"type": "base64", "media_type": "image/png", "data": PNG}
     assert last_words({"headless": how}, tmp_path, '{"type":"system"}\n{"type":"assistant","message":{}}\n{"type":"result","result":"Line 3 has a typo."}\n') == "Line 3 has a typo."  # its answer is read the same way
 
@@ -274,3 +274,144 @@ def test_a_message_that_is_only_a_picture_is_still_asked_and_a_tool_that_cannot_
 def test_every_tool_that_is_run_as_a_model_says_how_it_takes_pictures():
     # One that had no way would leave an agent blind on that tool and able to see on every other model
     assert all(tool["headless"].get("pictures", {}).get("as") in ("files", "message") for tool in outside.KNOWN if tool.get("headless"))
+
+
+# ---- a tool that starts without the tools it was given ----
+
+# A stand-in that says how it got on with the tool server as it starts, the way Claude Code does. A file counts its
+# starts, and up to the start named it goes without its tools: it says so and answers anyway, as the real one does.
+FORGETFUL = '''
+import json, sys, time, urllib.request
+url, counter, good_from, says = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+asked = sys.stdin.read()
+try:
+    start = int(open(counter).read()) + 1
+except OSError:
+    start = 1
+open(counter, "w").write(str(start))
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def send(method, params=None, n=1):
+    data = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}).encode()
+    return json.loads(opener.open(urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}), timeout=60).read())["result"]
+if start < good_from and says == "lost":  # it reached the server and collected its tools, and then could not find them
+    send("tools/list")
+    print(json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "code_window", "status": "connected"}]}), flush=True)
+    print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "<tool_use_error>Error: No such tool available: mcp__code_window__read_note</tool_use_error>", "is_error": True}]}}), flush=True)
+    print(json.dumps({"type": "result", "result": "My tools have dropped out again: No such tool available."}), flush=True)
+    sys.exit(0)
+if start < good_from:
+    if says != "nothing":
+        print(json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "code_window", "status": says}]}), flush=True)
+        time.sleep(0.3)
+    print(json.dumps({"type": "result", "result": "My file tools have dropped out this turn."}), flush=True)
+    sys.exit(0)
+names = [tool["name"] for tool in send("tools/list")["tools"]]
+print(json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "code_window", "status": "connected"}]}), flush=True)
+read = send("tools/call", {"name": "read_note", "arguments": {"name": "todo"}}, 2)["content"][0]["text"]
+print(json.dumps({"type": "result", "result": f"read={read} start={start}"}), flush=True)
+'''
+
+
+@pytest.fixture
+def forgetful(tmp_path, monkeypatch):
+    script, counter = tmp_path / "forgetful.py", tmp_path / "starts.txt"
+    script.write_text(FORGETFUL, encoding="utf-8")
+    monkeypatch.setattr(own_tools_provider, "START_AGAIN_SECONDS", 0.01)
+
+    def use(good_from, says="failed", ready=True):
+        how = {"words": [str(script), "{mcp_url}", str(counter), str(good_from), says], "answer": "json:result", **({"ready": headless("claude")["ready"], "lost": headless("claude")["lost"]} if ready else {})}
+        tool = {"id": "helper", "title": "Helper", "program": sys.executable, "words": [], "asks_first": False, "headless": how}
+        monkeypatch.setattr(outside, "tools_for_everyone", lambda: [{**tool, "found": sys.executable, "said": ""}])
+
+        return OwnToolsProvider("your-plan:helper"), lambda: int(counter.read_text())
+
+    return use
+
+
+def test_a_tool_that_says_it_could_not_reach_its_tools_is_started_again_and_its_answer_without_them_is_never_shown(served, forgetful):
+    provider, starts = forgetful(good_from=3)
+
+    result = run(served, provider, notes()[2])
+
+    assert result.text == "read=ship it start=3" and starts() == 3 and "dropped out" not in result.text
+    assert OwnToolsProvider.turns == {} and outside.by_token == {}
+
+
+def test_a_tool_that_finishes_without_ever_collecting_its_tools_is_started_again_whether_or_not_it_says_how_it_started(served, forgetful):
+    provider, starts = forgetful(good_from=2, says="nothing", ready=False)  # a tool with no line to read, such as one that answers in a file
+
+    assert run(served, provider, notes()[2]).text == "read=ship it start=2" and starts() == 2
+
+    provider, starts = forgetful(good_from=4, says="pending")  # the count carries on from 2. It did not say failed, so it was let finish, and it had never asked for a tool
+
+    assert run(served, provider, notes()[2]).text == "read=ship it start=4" and starts() == 4
+
+
+def test_a_tool_that_never_reaches_its_tools_is_given_up_on_and_the_owner_is_told_plainly(served, forgetful):
+    provider, starts = forgetful(good_from=99)
+
+    with pytest.raises(Exception, match="Helper started 4 times without being able to use this app's tools"):
+        run(served, provider, notes()[2])
+
+    assert starts() == own_tools_provider.MOST_STARTS and OwnToolsProvider.turns == {}
+
+
+def test_an_agent_with_no_tools_is_not_started_again_for_having_none(served, forgetful):
+    provider, starts = forgetful(good_from=99)
+
+    assert run(served, provider, []).text == "My file tools have dropped out this turn." and starts() == 1  # nothing was given, so nothing went missing
+
+
+def test_how_a_tool_got_on_with_this_apps_tools_is_read_from_the_line_it_prints_as_it_starts():
+    from app.providers.own_tools_provider import said_of_its_tools
+
+    check = headless("claude")["ready"]
+    line = lambda servers: json.dumps({"type": "system", "subtype": "init", "mcp_servers": servers, "tools": []})
+
+    assert said_of_its_tools(check, line([{"name": "other", "status": "failed"}, {"name": "code_window", "status": "connected"}])) == "connected"
+    assert said_of_its_tools(check, line([{"name": "code_window", "status": "failed"}])) == "failed" and said_of_its_tools(check, line([])) == "nothing"
+    assert said_of_its_tools(check, json.dumps({"type": "assistant", "mcp_servers": []})) is None and said_of_its_tools(check, "not json") is None
+
+
+def test_claude_code_is_told_to_wait_for_its_tools_and_is_run_so_that_it_says_how_it_started():
+    how = headless("claude")
+
+    assert how["settings"]["MCP_CONNECTION_NONBLOCKING"] == "false" and how["words"][1:4] == ["--output-format", "stream-json", "--verbose"]
+    assert how["ready"]["is"] == "connected" and how["ready"]["never"] == "failed"
+
+
+def test_a_tool_turned_away_from_this_apps_tool_server_is_written_down(served, caplog):
+    import urllib.request, urllib.error
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    with caplog.at_level("WARNING", logger="uvicorn.error"), pytest.raises(urllib.error.HTTPError):
+        opener.open(urllib.request.Request(f"{outside.BASE['address']}/outside/not-a-key/mcp", data=b"{}", headers={"Content-Type": "application/json"}), timeout=20)
+
+    assert "turned away: its key is not one in use" in caplog.text
+
+
+def test_a_tool_that_tells_its_model_the_tools_do_not_exist_is_started_again_and_what_it_called_is_written_down(served, forgetful, caplog):
+    provider, starts = forgetful(good_from=2, says="lost")
+
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        result = run(served, provider, notes()[2])
+
+    assert result.text == "read=ship it start=2" and starts() == 2
+    assert "told its model 1 time(s) that a tool does not exist" in caplog.text
+    assert "No such tool available: mcp__code_window__read_note (one it was given)" in caplog.text
+
+
+def test_only_a_line_of_the_tools_own_about_a_missing_tool_counts_and_not_the_same_words_in_its_answer():
+    from app.providers.own_tools_provider import calls_it_lost
+
+    lost = headless("claude")["lost"]
+    refused = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "<tool_use_error>Error: No such tool available: mcp__code_window__recall</tool_use_error>"}]}})
+    answer = json.dumps({"type": "result", "result": "Earlier I saw: No such tool available: recall"})
+
+    assert calls_it_lost(lost, f"{refused}\n{answer}\n") == ["No such tool available: mcp__code_window__recall"]
+    assert calls_it_lost(lost, answer) == [] and calls_it_lost(None, refused) == []
+
+
+def test_claude_code_is_told_to_hold_no_tool_back():
+    assert headless("claude")["settings"]["ENABLE_TOOL_SEARCH"] == "false"

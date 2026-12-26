@@ -18,8 +18,8 @@ import json
 import logging
 import secrets
 import shutil
-import subprocess
 import base64
+import subprocess
 import tempfile
 import threading
 import time
@@ -48,6 +48,9 @@ def terminals_of():
 
 PREFIX = "your-plan:"  # how these models are named, so one is never taken for a provider's own
 IDLE_SECONDS = 3600  # a turn nobody came back to is ended after this long
+MOST_STARTS = 4  # a tool that starts without this app's tools is started again, this many times at most
+START_AGAIN_SECONDS = 1.0  # the wait before the second start, and one more of these before each start after it
+LOG = logging.getLogger("uvicorn.error")
 GATHER_SECONDS = 0.15  # a tool that makes several calls at once makes them within this
 
 
@@ -77,6 +80,8 @@ class Turn:
         self.process = None
         self.touched = time.monotonic()
         self.ended = False
+        self.listed = False  # whether the tool has collected its tools from this app, in the start now running
+        self.called = False  # whether it has called one of them, in any start
 
     # ---- this app's tool server, as the tool reaches it ----
 
@@ -98,11 +103,14 @@ class Turn:
             return reply({})
 
         if method == "tools/list":
+            self.listed = True
+
             return reply({"tools": [{"name": tool.name, "description": tool.description, "inputSchema": tool.parameters} for tool in self.tools]})
 
         if method == "tools/call":
             params = message.get("params") or {}
             call_id, done = f"call_{uuid.uuid4().hex[:24]}", self.loop.create_future()
+            self.called = True
             self.waiting[call_id] = done
             self.events.put_nowait(("call", call_id, str(params.get("name") or ""), params.get("arguments") if isinstance(params.get("arguments"), dict) else {}))
             text = await done
@@ -188,6 +196,95 @@ def with_pictures(how, words, prompt, pictures, folder):
     swapped = [way.get("swap", {}).get(word, word) for word in words]
 
     return [*swapped, *way["words"]], (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n").encode("utf-8")
+
+
+def said_of_its_tools(check, line):
+    """How the tool says it got on with this app's tool server, in its own word for it, when this line it printed is the
+    one that says. None for any other line. check is the tool's own row for reading that line."""
+    try:
+        found = json.loads(line)
+    except ValueError:
+        return None
+
+    if not isinstance(found, dict) or any(found.get(name) != value for name, value in check["line"].items()):
+        return None
+
+    servers = found.get(check["servers"])
+
+    for server in servers if isinstance(servers, list) else []:
+        if isinstance(server, dict) and server.get("name") == tools_of().SERVER_NAME:
+            return str(server.get(check["state"]) or "nothing")
+
+    return "nothing"
+
+
+def calls_it_lost(lost, printed):
+    """What the tool printed each time it told its own model that a tool it called does not exist, by its row for
+    reading that. Those calls never reached this app."""
+    found = []
+
+    for line in printed.splitlines() if lost else []:
+        if lost["says"] not in line:
+            continue
+
+        try:
+            read = json.loads(line)
+        except ValueError:
+            continue
+
+        if isinstance(read, dict) and all(read.get(name) == value for name, value in lost["line"].items()):
+            at = line.index(lost["says"])
+            found.append(line[at:at + len(lost["says"]) + 90].split("<")[0].split('"')[0].split("\\")[0].strip())
+
+    return found
+
+
+def run_once(turn, words, environment, sent, check):
+    """Starts the tool and waits for it. Returns what it printed, what it complained of, its exit code, and what it
+    said of this app's tool server as it started (None when it does not say). A tool that says it could not reach the
+    server is stopped there, before it answers as though it had no tools."""
+    with open(Path(turn.folder) / "complaints.txt", "wb") as complaints:  # kept in a file: a pipe nobody reads fills up and stops the tool
+        process = turn.process = subprocess.Popen(words, cwd=turn.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=complaints)
+
+        def give():
+            try:
+                process.stdin.write(sent)
+                process.stdin.close()
+            except OSError:  # it stopped before it had read everything
+                pass
+
+        threading.Thread(target=give, daemon=True, name=f"own-tool-in-{turn.token[:8]}").start()
+        printed, state = [], None
+
+        for raw in process.stdout:
+            line = raw.decode("utf-8", "replace")
+            printed.append(line)
+
+            if check and state is None:
+                state = said_of_its_tools(check, line)
+
+                if state == check["never"]:
+                    process.kill()
+                    break
+
+        process.stdout.close()
+        process.wait()
+
+    said = (Path(turn.folder) / "complaints.txt").read_text(encoding="utf-8", errors="replace")
+
+    return "".join(printed), said, process.returncode, state
+
+
+def without_tools(turn, check, state, code):
+    """Whether a start of the tool went without the tools it was given: it said it could not reach them, or it finished
+    without ever collecting them. A start that ended badly is left to be reported as that."""
+    if not turn.tools or turn.called:
+        return False
+
+    if check and state == check["never"]:
+        return True
+
+    return code == 0 and not turn.listed and not (check and state == check["is"])
 
 
 def last_words(tool, folder, printed):
@@ -279,14 +376,42 @@ class OwnToolsProvider:
 
         def run():
             try:
-                turn.process = subprocess.Popen(words, cwd=turn.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                printed, complaints = turn.process.communicate(sent)
-                text = last_words(tool, turn.folder, printed.decode("utf-8", "replace"))
+                check = how.get("ready")
 
-                if turn.process.returncode != 0 and not text:
-                    why = (complaints.decode("utf-8", "replace").strip() or printed.decode("utf-8", "replace").strip())[-600:]
+                for start in range(1, MOST_STARTS + 1):
+                    turn.listed = False
+                    printed, complaints, code, state = run_once(turn, words, environment, sent, check if turn.tools else None)
+                    lost = calls_it_lost(how.get("lost"), printed) if turn.tools else []
+                    bare = without_tools(turn, check, state, code) or bool(lost and not turn.called)
+
+                    if turn.ended:
+                        return
+
+                    if check and turn.tools and state != check["is"]:  # written down each time, to show afterwards what happened
+                        LOG.warning("%s said this of the app's tools as it started: %s (start %d of %d)", tool["title"], state or "nothing at all", start, MOST_STARTS)
+
+                    if lost:  # the names are written down: one that was given and still not found was held back by the tool itself
+                        given = {tool.name for tool in turn.tools}
+                        LOG.warning("%s told its model %d time(s) that a tool does not exist (start %d of %d): %s", tool["title"], len(lost), start, MOST_STARTS, "; ".join(f"{said} ({'one it was given' if any(said.endswith(name) for name in given) else 'not one it was given'})" for said in lost[:6]))
+
+                    if not bare:
+                        break
+
+                    # It went without the tools it was given, so whatever it said was said without them. It has done
+                    # nothing, since doing anything takes a tool, so starting it again repeats nothing
+                    LOG.warning("%s started without this app's tools.%s", tool["title"], " Starting it again." if start < MOST_STARTS else "")
+
+                    if start < MOST_STARTS:
+                        time.sleep(START_AGAIN_SECONDS * start)
+
+                text = "" if bare else last_words(tool, turn.folder, printed)
+
+                if bare:
+                    event = ("failed", f"{tool['title']} started {MOST_STARTS} times without being able to use this app's tools, so what it said without them is not shown. Nothing was changed. Send your message again. If it keeps happening, restart the app with start.bat restart.")
+                elif code != 0 and not text:
+                    why = (complaints.strip() or printed.strip())[-600:]
                     event = ("failed", f"{tool['title']} stopped without an answer. It said: {why or 'nothing'}")
-                elif turn.process.returncode != 0:  # it gave up and said why, which is nearly always that it is not signed in
+                elif code != 0:  # it gave up and said why, which is nearly always that it is not signed in
                     event = ("done", f"{text}\n\n{tool['title']} stopped with that. If it is asking you to sign in: in the Code window's terminal bar open Run a tool, choose Set up tools, and press Sign in beside {tool['title']}.")
                 else:
                     event = ("done", text or f"{tool['title']} finished without saying anything.")
