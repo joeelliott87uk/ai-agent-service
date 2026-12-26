@@ -145,3 +145,73 @@ def install_listed_into(python, own):
     uv = installer("python")
 
     return or_without_a_connection(f"{uv} pip install --python {python} -r requirements.txt") if uv and own else f"{python} -m pip install -r requirements.txt"
+
+
+def places_in(project):
+    """Each folder of a project that takes packages, with the kind it takes and the ones it lists."""
+    import json
+
+    from app.runtime.servers import listed_packages, places
+
+    top = Path(project.path)
+    found = []
+
+    for folder in places(top) if top.is_dir() else []:
+        inside = "" if folder == top else folder.name
+
+        if (folder / "requirements.txt").is_file() or (folder / ".venv").is_dir():
+            found.append({"folder": inside, "kind": "python", "title": KINDS["python"]["title"], "listed": list(listed_packages(folder / "requirements.txt"))})
+
+        if (folder / "package.json").is_file():
+            try:
+                said = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+                names = sorted({**(said.get("dependencies") or {}), **(said.get("devDependencies") or {})})
+            except (OSError, ValueError, AttributeError, TypeError):
+                names = []
+
+            found.append({"folder": inside, "kind": "node", "title": KINDS["node"]["title"], "listed": names})
+
+    return found
+
+
+def change_packages(project, folder, kind, packages=(), update=False):
+    """Adds packages to one folder of a project that already exists, or brings the ones it has up to date, in a
+    terminal the owner can read. A Python package is written into requirements.txt too, so the project still says what
+    it needs. Returns the terminal."""
+    from app.runtime.servers import NODE_MANAGERS, own_python
+
+    top = Path(project.path).resolve()
+    place = next((found for found in places_in(project) if found["folder"] == folder and found["kind"] == kind), None)
+
+    if place is None:
+        raise Refused("That is not a folder of this project that takes packages of that kind.")
+
+    names = named(kind, packages)
+    at = top / folder
+
+    if not names and not update:
+        raise Refused("Name at least one package.")
+
+    if kind == "python":
+        python, real = own_python(at, top)
+        own = real is not None and Path(real).parent.parent.name in (".venv", "venv", "env")
+        uv = installer("python") if own else None
+        listed = at / "requirements.txt"
+
+        if names:
+            before = listed.read_text(encoding="utf-8", errors="replace") if listed.is_file() else ""
+            new = [name for name in names if name not in [line.strip() for line in before.splitlines()]]
+
+            if new:
+                listed.write_text(before + ("" if before.endswith("\n") or not before else "\n") + "\n".join(new) + "\n", encoding="utf-8", newline="\n")
+
+        what = "--upgrade -r requirements.txt" if update else " ".join(f'"{name}"' for name in names)
+        command = f"{uv} pip install --python {python} {what}" if uv else f"{python} -m pip install {what}"
+    else:
+        manager = next((program for file, program in NODE_MANAGERS if (at / file).exists()), "npm")
+        command = f"{manager} update" if update else f"{manager} {'install' if manager == 'npm' else 'add'} {' '.join(names)}"
+
+    try:
+        return terminals.start(project, run=command, inside=folder, name="Update packages" if update else f"Add {', '.join(names)}"[:60])
+    except terminals.Refused as error:
+        raise Refused(str(error))

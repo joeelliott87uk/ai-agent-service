@@ -25,6 +25,8 @@ class Echo(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"\x89PNG....")
             return
+        elif self.path.startswith("/upload"):
+            body = json.dumps({"type": self.headers.get("Content-Type").split(";")[0], "has": ["notes.txt" in sent, "hello from a file" in sent, 'name="title"' in sent, "Spring" in sent]})
         else:
             body = json.dumps({"method": self.command, "path": self.path, "key": self.headers.get("X-Key"), "type": self.headers.get("Content-Type"), "sent": sent, "items": [{"id": 7}]})
 
@@ -177,3 +179,63 @@ def test_an_agent_sends_only_what_is_saved_and_the_owner_is_asked_first(client, 
     assert told.startswith("200 OK in ") and "Check held: status 200 (it was 200)" in told and "Check FAILED: json items.0.id 8 (it was 7)" in told and '"path": "/users"' in told
     assert tools["send_request"].function(request="users/nothing").startswith("Error: Request not found")
     assert tools["send_request"].function(request="../../etc/passwd").startswith("Error: Name a request")
+
+
+def test_a_form_can_carry_files_of_the_project_and_only_of_the_project(client, project, there, tmp_path):
+    (tmp_path / "shop" / "notes.txt").write_text("hello from a file", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("not yours", encoding="utf-8")
+    send = lambda text: client.post(f"/projects/{project.id}/requests/send", json={"request": {"method": "POST", "url": f"{there}/upload", "body": {"kind": "multipart", "text": text}}})
+
+    assert json.loads(send("title=Spring\nfile=@notes.txt\n").json()["body"]) == {"type": "multipart/form-data", "has": [True, True, True, True]}
+    assert send("file=@../outside.txt").json()["detail"] == "../outside.txt is not a file in this project."
+    assert "nothing in it" in send("\n").json()["detail"]
+
+
+def test_every_saved_request_or_one_collection_is_sent_in_one_go(client, project, there):
+    client.put(f"/projects/{project.id}/requests/environments", json={"environments": {"Local": {"base": {"value": there}}}})
+    client.put(f"/projects/{project.id}/requests", json={"path": "users/list", "request": {"url": "{{base}}/users", "checks": [{"kind": "status", "value": "200"}]}})
+    client.put(f"/projects/{project.id}/requests", json={"path": "users/missing", "request": {"url": "{{base}}/missing", "checks": [{"kind": "status", "value": "200"}]}})
+    client.put(f"/projects/{project.id}/requests", json={"path": "health", "request": {"url": "{{nowhere}}/health"}})
+
+    everything = client.post(f"/projects/{project.id}/requests/run", json={"environment": "Local"}).json()
+
+    assert [(result["path"], result["status"], result["failed"], result["error"]) for result in everything] == [
+        ("health", None, [], "nowhere has no value in Local."), ("users/list", 200, [], ""), ("users/missing", 404, ["status 200: it was 404"], ""),
+    ]
+    assert [result["path"] for result in client.post(f"/projects/{project.id}/requests/run", json={"collection": "users", "environment": "Local"}).json()] == ["users/list", "users/missing"]
+
+
+def test_a_postman_collection_is_brought_in_as_files_with_its_folders_and_its_values(client, project, tmp_path):
+    collection = {
+        "info": {"name": "Shop API: v2"}, "variable": [{"key": "base", "value": "http://localhost:8000"}],
+        "item": [
+            {"name": "Health", "request": {"method": "GET", "url": "{{base}}/health"}},
+            {"name": "Users", "item": [
+                {"name": "Add a user?", "request": {
+                    "method": "POST", "header": [{"key": "X-Key", "value": "{{key}}"}, {"key": "Old", "value": "1", "disabled": True}],
+                    "url": {"raw": "{{base}}/users?page=2", "query": [{"key": "page", "value": "2"}]}, "body": {"mode": "raw", "raw": '{"name": "Ailsa"}', "options": {"raw": {"language": "json"}}},
+                    "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}"}]},
+                }},
+                {"name": "Deep", "item": [{"name": "Login", "request": {"method": "POST", "url": "{{base}}/login", "body": {"mode": "urlencoded", "urlencoded": [{"key": "user", "value": "joe"}]}}}]},
+            ]},
+        ],
+    }
+    brought = client.post(f"/projects/{project.id}/requests/import", json={"text": json.dumps(collection)}).json()
+
+    assert brought["made"] == 3 and [request["path"] for request in brought["requests"]] == ["Shop API v2/Health", "Shop API v2/Users/Add a user", "Shop API v2/Users - Deep/Login"]
+    assert brought["environments"] == {"Shop API v2": {"base": {"value": "http://localhost:8000", "private": False}}}
+
+    added = client.post(f"/projects/{project.id}/requests/read", json={"path": "Shop API v2/Users/Add a user"}).json()
+
+    assert added == {
+        "method": "POST", "url": "{{base}}/users", "query": [{"name": "page", "value": "2", "on": True}], "body": {"kind": "json", "text": '{"name": "Ailsa"}'}, "checks": [],
+        "headers": [{"name": "X-Key", "value": "{{key}}", "on": True}, {"name": "Old", "value": "1", "on": False}, {"name": "Authorization", "value": "Bearer {{token}}", "on": True}],
+    }
+    assert client.post(f"/projects/{project.id}/requests/read", json={"path": "Shop API v2/Users - Deep/Login"}).json()["body"] == {"kind": "form", "text": "user=joe"}
+
+    # Brought in again, nothing is written over
+    assert client.post(f"/projects/{project.id}/requests/import", json={"text": json.dumps(collection)}).json()["made"] == 3
+    assert (tmp_path / "shop" / "api-requests" / "Shop API v2" / "Health (2).json").is_file()
+
+    assert "not a Postman collection" in client.post(f"/projects/{project.id}/requests/import", json={"text": "{}"}).json()["detail"]
+    assert "no requests in it" in client.post(f"/projects/{project.id}/requests/import", json={"text": json.dumps({"info": {"name": "x"}, "item": []})}).json()["detail"]

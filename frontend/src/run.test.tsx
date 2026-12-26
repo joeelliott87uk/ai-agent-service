@@ -6,7 +6,7 @@ import * as api from './api';
 
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof import('./api')>()),
-  getRuns: vi.fn(), setOwnRuns: vi.fn(), startRun: vi.fn(), runFile: vi.fn(),
+  getRuns: vi.fn(), setOwnRuns: vi.fn(), startRun: vi.fn(), runFile: vi.fn(), getPackagePlaces: vi.fn(), changePackages: vi.fn(),
 }));
 
 const runs = { files: ['.py', '.js'], commands: [
@@ -86,5 +86,27 @@ describe('the Run control', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Remove Train' }));
     expect(api.setOwnRuns).toHaveBeenLastCalledWith('p-1', []);
+  });
+
+  it('adds packages to a folder of the project, or updates the ones it has, in a terminal', async () => {
+    vi.mocked(api.getPackagePlaces).mockResolvedValue([{ folder: '', kind: 'python', title: 'Python', listed: ['fastapi'] }, { folder: 'web', kind: 'node', title: 'Node', listed: ['react', 'vite'] }]);
+    vi.mocked(api.changePackages).mockResolvedValue(terminal);
+    const user = userEvent.setup();
+    render(<RunControl projectId="p-1" file={null} onTerminal={onTerminal} onError={onError} />);
+
+    await user.click(screen.getByRole('button', { name: 'Commands to run' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Packages…' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Where' }), 'Node in web (2 listed)');
+    await user.type(screen.getByRole('textbox', { name: 'Packages to add' }), 'zustand, @tanstack/react-query');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    expect(api.changePackages).toHaveBeenCalledWith('p-1', { folder: 'web', kind: 'node', title: 'Node', listed: ['react', 'vite'] }, ['zustand', '@tanstack/react-query']);
+    expect(onTerminal).toHaveBeenCalledWith('t-1');
+
+    await user.click(screen.getByRole('button', { name: 'Commands to run' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Packages…' }));
+    await user.click(await screen.findByRole('button', { name: 'Update all' }));
+
+    expect(api.changePackages).toHaveBeenLastCalledWith('p-1', expect.objectContaining({ folder: '', kind: 'python' }), [], true);
   });
 });

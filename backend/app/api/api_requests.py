@@ -50,6 +50,19 @@ class Environments(BaseModel):
     environments: dict[str, dict[str, Value]] = Field(max_length=30)  # every environment, whole
 
 
+class RunAll(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collection: str | None = Field(default=None, max_length=300)  # only this collection. Left out, every saved request
+    environment: str | None = Field(default=None, max_length=100)
+
+
+class Imported(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=api_requests.MOST_IMPORT)  # what the file holds
+
+
 def done(work):
     try:
         return work()
@@ -112,3 +125,20 @@ def send_request(project_id: uuid.UUID, body: Sent, session: Session = Depends(g
 def list_routes(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
     """The routes of the project's running servers that describe themselves, each as a request ready to send."""
     return api_requests.routes(project_for(session, project_id, user))
+
+
+@router.post("/projects/{project_id}/requests/run")
+def run_requests(project_id: uuid.UUID, body: RunAll, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Sends every saved request, or one collection of them, and answers with how each went."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: api_requests.run_all(project, body.collection, body.environment))
+
+
+@router.post("/projects/{project_id}/requests/import")
+def import_requests(project_id: uuid.UUID, body: Imported, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Brings a Postman collection in as request files."""
+    project = project_for(session, project_id, user)
+    made = done(lambda: api_requests.import_postman(project, body.text))
+
+    return {"made": made, **api_requests.listing(project)}

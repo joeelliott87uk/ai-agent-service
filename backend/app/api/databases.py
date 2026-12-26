@@ -73,6 +73,12 @@ class RowChange(Keyed):
     sure: bool = False
 
 
+class RowAdd(Keyed):
+    table: str = Field(min_length=1, max_length=200)
+    values: dict[str, Any]  # by column. One left out gets the table's own default
+    sure: bool = False
+
+
 def done(work):
     try:
         return work()
@@ -136,3 +142,11 @@ def change_row(project_id: uuid.UUID, body: RowChange, session: Session = Depend
     project = project_for(session, project_id, user)
 
     return done(lambda: databases.change_row(project, body.key, body.table, body.where, body.values, body.sure))
+
+
+@router.post("/projects/{project_id}/databases/row/add")
+def add_row(project_id: uuid.UUID, body: RowAdd, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Adds one row. Answers 409 until it is sent again with sure set."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: databases.add_row(project, body.key, body.table, body.values, body.sure))

@@ -16,3 +16,4 @@ pywinpty>=2,<4; sys_platform == "win32"
 uv>=0.5
 psycopg[binary]>=3.1,<4
 debugpy>=1.8,<2
+websockets>=12

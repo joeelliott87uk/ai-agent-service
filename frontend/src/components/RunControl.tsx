@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import { ChevronDown, Play, Trash2 } from 'lucide-react';
-import { getRuns, runFile, setOwnRuns, startRun, type Runs } from '../api';
+import { changePackages, getPackagePlaces, getRuns, runFile, setOwnRuns, startRun, type PackagePlace, type Runs } from '../api';
 
 type RunControlProps = {
     projectId: string;
@@ -21,6 +21,8 @@ const RunControl = forwardRef<RunHandle, RunControlProps>(function RunControl({ 
     const [runs, setRuns] = useState<Runs | null>(null);
     const [open, setOpen] = useState(false);
     const [adding, setAdding] = useState<{ name: string; folder: string; command: string } | null>(null);
+    const [places, setPlaces] = useState<PackagePlace[] | null>(null);  // where packages go, once Packages is opened
+    const [packages, setPackages] = useState<{ place: number; names: string } | null>(null);
     const [busy, setBusy] = useState(false);
     const box = useRef<HTMLDivElement>(null);
 
@@ -31,8 +33,8 @@ const RunControl = forwardRef<RunHandle, RunControlProps>(function RunControl({ 
     useEffect(() => {
         if (!open) return;
 
-        const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) { setOpen(false); setAdding(null); } };
-        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); setAdding(null); } };
+        const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) { setOpen(false); setAdding(null); setPackages(null); } };
+        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); setAdding(null); setPackages(null); } };
 
         window.addEventListener('mousedown', away);
         window.addEventListener('keydown', key);
@@ -99,7 +101,26 @@ const RunControl = forwardRef<RunHandle, RunControlProps>(function RunControl({ 
                             <button type="submit" className="primaryButton" disabled={busy || !adding.name.trim() || !adding.command.trim()}>Save</button>
                         </form>
                     ) : (
-                        <button type="button" role="menuitem" onClick={() => setAdding({ name: '', folder: '', command: '' })}>Add a command of your own…</button>
+                        <button type="button" role="menuitem" onClick={() => { setAdding({ name: '', folder: '', command: '' }); setPackages(null); }}>Add a command of your own…</button>
+                    )}
+                    {packages && places ? (
+                        <form className="runAdd" aria-label="Packages" onSubmit={e => { e.preventDefault(); const place = places[packages.place]; if (place) act(() => changePackages(projectId, place, packages.names.split(/[\s,]+/).filter(Boolean)), 'Could not add those').then(() => setPackages(null)); }}>
+                            {places.length === 0 && <p className="headshotHint runNone">No folder of this project takes packages yet: it has no requirements.txt and no package.json.</p>}
+                            {places.length > 0 && (
+                                <>
+                                    <select aria-label="Where" value={packages.place} onChange={e => setPackages({ ...packages, place: Number(e.target.value) })}>
+                                        {places.map((place, index) => <option key={`${place.kind} ${place.folder}`} value={index}>{place.title} in {place.folder || 'the top folder'} ({place.listed.length} listed)</option>)}
+                                    </select>
+                                    <input autoFocus aria-label="Packages to add" placeholder="Packages to add, such as sqlalchemy httpx" value={packages.names} spellCheck={false} onChange={e => setPackages({ ...packages, names: e.target.value })} />
+                                    <div className="runAddWays">
+                                        <button type="submit" className="primaryButton" disabled={busy || !packages.names.trim()}>Add</button>
+                                        <button type="button" className="secondaryButton" disabled={busy} title="Brings every package this folder lists up to date" onClick={() => { const place = places[packages.place]; if (place) act(() => changePackages(projectId, place, [], true), 'Could not update them').then(() => setPackages(null)); }}>Update all</button>
+                                    </div>
+                                </>
+                            )}
+                        </form>
+                    ) : (
+                        <button type="button" role="menuitem" onClick={() => { setAdding(null); setPackages({ place: 0, names: '' }); getPackagePlaces(projectId).then(setPlaces).catch(problem => onError(reason(problem, 'Could not load the packages'))); }}>Packages…</button>
                     )}
                 </div>
             )}

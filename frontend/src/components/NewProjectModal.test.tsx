@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import NewProjectModal from './NewProjectModal';
+import StacksModal from './StacksModal';
 import * as api from '../api';
 import type { Project, Stack } from '../api';
 
@@ -189,5 +190,31 @@ describe('NewProjectModal', () => {
 
     expect(api.sharePackages).toHaveBeenLastCalledWith('node');
     expect(await screen.findByText(/Node packages are kept once on this computer \(pnpm\)/)).toBeInTheDocument();
+  });
+
+  it('has a Stacks page that sets every stack up in one place', async () => {
+    const full = [stack('React', { packages: 'node' }), stack('FastAPI', { packages: 'python', listed: ['fastapi'], extra: ['sqlalchemy'] }), stack('Empty')];
+    vi.mocked(api.getStacks).mockResolvedValue({ home: null, store, stacks: full });
+    vi.mocked(api.setStackPackages).mockResolvedValue({ home: null, store, stacks: full.map(one => (one.name === 'React' ? { ...one, extra: ['zustand'] } : one)) });
+    vi.mocked(api.sharePackages).mockResolvedValue({ home: null, store: store.map(kind => ({ ...kind, shared: true })), stacks: full });
+    const user = userEvent.setup();
+    render(<StacksModal onClose={vi.fn()} />);
+
+    expect(await screen.findByText(/Python packages: yes \(uv\)/)).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Empty' })).not.toBeInTheDocument();  // it takes no packages
+    expect(within(screen.getByRole('group', { name: 'FastAPI' })).getByRole('textbox')).toHaveValue('sqlalchemy');
+
+    const react = within(screen.getByRole('group', { name: 'React' }));
+
+    await user.type(react.getByRole('textbox'), 'zustand');
+    await user.click(react.getByRole('button', { name: 'Save' }));
+
+    expect(api.setStackPackages).toHaveBeenCalledWith('React', ['zustand']);
+    expect(await screen.findByText('Saved for React.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Keep them once instead' }));
+
+    expect(api.sharePackages).toHaveBeenCalledWith('node');
+    expect(await screen.findByText(/Node packages: yes \(pnpm\)/)).toBeInTheDocument();
   });
 });

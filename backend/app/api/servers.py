@@ -270,3 +270,26 @@ def run_file(project_id: uuid.UUID, body: RunFile, session: Session = Depends(ge
     project = project_for(session, project_id, user)
 
     return done(lambda: runs.start_file(project, body.path)).shown()
+
+
+class PackagesChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(default="", max_length=300)  # a folder of the project that takes packages. Empty is its own folder
+    kind: str = Field(pattern="^(python|node)$")
+    packages: list[str] = Field(default=[], max_length=60)  # the ones to add, each checked as a package's name
+    update: bool = False  # bring the ones it has up to date instead
+
+
+@router.get("/projects/{project_id}/packages")
+def list_packages(project_id: uuid.UUID, session: Session = Depends(get_session), user=Depends(current_user)):
+    """The folders of the project that take packages, with the ones each lists."""
+    return store.places_in(project_for(session, project_id, user))
+
+
+@router.post("/projects/{project_id}/packages")
+def change_packages(project_id: uuid.UUID, body: PackagesChange, session: Session = Depends(get_session), user=Depends(current_user)):
+    """Adds packages to a project that already exists, or updates the ones it has. Answers with the terminal."""
+    project = project_for(session, project_id, user)
+
+    return done(lambda: store.change_packages(project, body.folder, body.kind, body.packages, body.update)).shown()

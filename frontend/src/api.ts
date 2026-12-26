@@ -1215,6 +1215,11 @@ export const saveApiRequest = (id: string, path: string, request: ApiRequest) =>
 export const removeApiRequest = (id: string, path: string) => requests<ApiRequests>(id, '/remove', 'POST', { path }, 'Could not delete that request');
 export const setApiEnvironments = (id: string, environments: Record<string, Record<string, ApiValue>>) => requests<ApiRequests>(id, '/environments', 'PUT', { environments }, 'Could not save those values');
 export const sendApiRequest = (id: string, request: ApiRequest, environment: string | null) => requests<ApiAnswer>(id, '/send', 'POST', { request, environment }, 'Could not send that');
+export type ApiRunResult = { path: string; method: string; status: number | null; ms: number | null; checks: number; failed: string[]; error: string };
+// Sends every saved request, or one collection of them, and says how each went
+export const runApiRequests = (id: string, collection: string | null, environment: string | null) => requests<ApiRunResult[]>(id, '/run', 'POST', { collection, environment }, 'Could not run those');
+// Brings a Postman collection in as request files
+export const importApiRequests = (id: string, text: string) => requests<ApiRequests & { made: number }>(id, '/import', 'POST', { text }, 'Could not bring that in');
 export const getApiRoutes = (id: string) => requests<ApiRoute[]>(id, '/routes', 'GET', undefined, 'Could not look for routes');
 
 // The debugger. A frame is one call on the stack where the program is stopped; mine says its file is in the project
@@ -1225,6 +1230,8 @@ export type DebugState = {
   name?: string; code?: number | null; reason?: string; text?: string; frames?: DebugFrame[];
   output?: { kind: 'out' | 'error'; text: string }[]; output_at?: number;  // what it printed since the place asked from, and the place to ask from next
   breakpoints?: Record<string, { line: number; verified: boolean; message: string }[]>;
+  terminal?: string | null;  // the terminal tab the program runs in, where it prints and can be typed into
+  servers?: { key: string; name: string }[];  // the project's servers that can be started under the debugger
 };
 export type DebugValue = { name: string; value: string; type: string; ref: number };  // ref is not 0 when it has parts to open
 
@@ -1235,7 +1242,7 @@ async function debugging<T>(id: string, what: string, body?: unknown): Promise<T
 }
 
 export const getDebug = (id: string, since = 0) => debugging<DebugState>(id, `?since=${since}`);
-export const startDebug = (id: string, what: { file: string } | { tests: string; test: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
+export const startDebug = (id: string, what: { file: string } | { tests: string; test: string } | { server: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
 export const debugDo = (id: string, what: 'continue' | 'over' | 'into' | 'out' | 'pause' | 'stop') => debugging<DebugState>(id, '/do', { what });
 export const setDebugBreakpoints = (id: string, path: string, breakpoints: DebugPoint[]) => debugging<DebugState>(id, '/breakpoints', { path, breakpoints });
 export const getDebugScopes = (id: string, frame: number) => debugging<{ name: string; ref: number; expensive: boolean }[]>(id, `/scopes?frame=${frame}`);
@@ -1271,8 +1278,26 @@ export const getDbTables = (id: string, key: string) => database<DbTable[]>(id, 
 export const getDbRows = (id: string, key: string, ask: RowsAsk) => database<DbRows>(id, '/rows', 'POST', { key, ...ask }, 'Could not read that table');
 // Runs one query. One that changes something throws NeedsSure until sure is set
 export const runDbQuery = (id: string, key: string, sql: string, sure = false, limit?: number) => database<DbAnswer>(id, '/query', 'POST', { key, sql, sure, ...(limit ? { limit } : {}) }, 'Could not run that query');
+// Adds one row. A column left out gets the table's own default
+export const addDbRow = (id: string, key: string, table: string, values: Record<string, DbCell>) => database<{ changed: number }>(id, '/row/add', 'POST', { key, table, values, sure: true }, 'Could not add that row');
 // Changes one row, named by its key, or deletes it when no values are given
 export const changeDbRow = (id: string, key: string, table: string, where: Record<string, DbCell>, values: Record<string, DbCell> | null) => database<{ changed: number }>(id, '/row', 'POST', { key, table, where, ...(values ? { values } : {}), sure: true }, 'Could not change that row');
+
+// A folder of the project that takes packages, the kind it takes and the ones it lists
+export type PackagePlace = { folder: string; kind: string; title: string; listed: string[] };
+
+export async function getPackagePlaces(id: string): Promise<PackagePlace[]> {
+  const response = await fetch(`/api/projects/${id}/packages`);
+  if (!response.ok) throw await readError(response, 'Could not load the packages');
+  return response.json();
+}
+
+// Adds packages to a project that already exists, or updates the ones it has, in a terminal
+export async function changePackages(id: string, place: { folder: string; kind: string }, packages: string[], update = false): Promise<TerminalInfo> {
+  const response = await fetch(`/api/projects/${id}/packages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: place.folder, kind: place.kind, packages, update }) });
+  if (!response.ok) throw await readError(response, 'Could not do that');
+  return response.json();
+}
 
 // A command the project has to run: found by its files, or one of the owner's own
 export type RunCommand = { key: string; name: string; folder: string; command: string; own: boolean };

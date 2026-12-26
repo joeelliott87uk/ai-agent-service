@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Play, Plus, Trash2, X } from 'lucide-react';
 import {
-    getApiRequests, getApiRoutes, readApiRequest, removeApiRequest, saveApiRequest, sendApiRequest, setApiEnvironments,
-    type ApiAnswer, type ApiPair, type ApiRequest, type ApiRequests, type ApiRoute, type ApiValue,
+    getApiRequests, getApiRoutes, importApiRequests, readApiRequest, runApiRequests, removeApiRequest, saveApiRequest, sendApiRequest, setApiEnvironments,
+    type ApiAnswer, type ApiPair, type ApiRequest, type ApiRequests, type ApiRoute, type ApiRunResult, type ApiValue,
 } from '../api';
 
 const EMPTY: ApiRequest = { method: 'GET', url: '', query: [], headers: [], body: { kind: 'none', text: '' }, checks: [] };
-const BODIES = [['none', 'No body'], ['json', 'JSON'], ['text', 'Text'], ['form', 'Form, one name=value a line']];
+const BODIES = [['none', 'No body'], ['json', 'JSON'], ['text', 'Text'], ['form', 'Form, one name=value a line'], ['multipart', 'Form with files: name=value, or name=@file/in/project']];
 const CHECK_NAMES: Record<string, string> = { status: 'Status is', contains: 'Body contains', json: 'JSON value at', time: 'Takes at most (ms)' };
 
 function reason(problem: unknown, fallback: string) {
@@ -54,6 +54,7 @@ export default function ApiView({ projectId }: { projectId: string }) {
     const [environment, setEnvironmentNow] = useState<string>(() => { try { return window.localStorage.getItem(`api-environment ${projectId}`) ?? ''; } catch { return ''; } });
     const [values, setValues] = useState<{ name: string; rows: (ApiValue & { key: string })[] } | null>(null);  // the environment being edited
     const [answer, setAnswer] = useState<ApiAnswer | null>(null);
+    const [ran, setRan] = useState<{ what: string; results: ApiRunResult[] } | null>(null);  // how a whole collection went
     const [heads, setHeads] = useState(false);
     const [sure, setSure] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -82,11 +83,26 @@ export default function ApiView({ projectId }: { projectId: string }) {
         try { window.localStorage.setItem(`api-environment ${projectId}`, name); } catch { /* for this visit only */ }
     }
 
+    const chosen = () => (found && Object.keys(found.environments).includes(environment) ? environment : null);
+
+    function runAll(collection: string | null) {
+        act(() => runApiRequests(projectId, collection, chosen()), 'Could not run those', results => { setRan({ what: collection === null ? 'Every request' : collection || 'Requests outside a collection', results }); setValues(null); });
+    }
+
+    async function bring(file: File | undefined) {
+        if (!file) return;
+
+        const text = await file.text();
+
+        act(() => importApiRequests(projectId, text), 'Could not bring that in', got => { setFound(got); setSaid(`Brought in ${got.made} ${got.made === 1 ? 'request' : 'requests'}.`); });
+    }
+
     function show(next: ApiRequest, at: string, from: string) {
         setRequest(next);
         setPath(at);
         setOpened(from);
         setAnswer(null);
+        setRan(null);
     }
 
     const change = (part: Partial<ApiRequest>) => setRequest({ ...request, ...part });
@@ -117,11 +133,17 @@ export default function ApiView({ projectId }: { projectId: string }) {
                     <button type="button" className="linkButton" onClick={() => editValues(environments.includes(environment) ? environment : '')}>{environments.includes(environment) ? 'Values' : 'New'}</button>
                 </div>
 
-                <div className="jobSection gitHead"><span>Saved</span><button type="button" className="treeButton" aria-label="New request" title="Start a new request" onClick={() => show(EMPTY, '', '')}><Plus size={13} /></button></div>
+                <div className="jobSection gitHead">
+                    <span>Saved</span>
+                    <span className="apiHeadWays">
+                        <button type="button" className="treeButton" aria-label="Run every request" title="Send every saved request and see which pass their checks" disabled={busy || !found?.requests.length} onClick={() => runAll(null)}><Play size={12} /></button>
+                        <button type="button" className="treeButton" aria-label="New request" title="Start a new request" onClick={() => show(EMPTY, '', '')}><Plus size={13} /></button>
+                    </span>
+                </div>
                 {found?.requests.length === 0 && <p className="headshotHint">None yet. They are kept as files in this project's api-requests folder, so they go into git with the code.</p>}
                 {collections.map(collection => (
                     <div key={collection} role="group" aria-label={collection || 'Requests'}>
-                        {collection && <div className="apiCollection">{collection}</div>}
+                        {collection && <div className="apiCollection"><span>{collection}</span><button type="button" className="treeButton" aria-label={`Run ${collection}`} title="Send every request in this collection" disabled={busy} onClick={() => runAll(collection)}><Play size={11} /></button></div>}
                         {found!.requests.filter(one => one.collection === collection).map(one => (
                             <button key={one.path} type="button" className={`dbName apiSaved ${opened === one.path ? 'active' : ''}`} title={`${one.method} ${one.url}`} onClick={() => act(() => readApiRequest(projectId, one.path), 'Could not open that request', got => show(got, one.path, one.path))}>
                                 <span className={`apiMethod ${one.method.toLowerCase()}`}>{one.method}</span><span>{one.name}</span>
@@ -129,6 +151,10 @@ export default function ApiView({ projectId }: { projectId: string }) {
                         ))}
                     </div>
                 ))}
+
+                <label className="linkButton apiImport" title="Brings in a collection exported from Postman (Collection v2.1) as request files">
+                    Import from Postman<input type="file" accept=".json,application/json" aria-label="Import from Postman" hidden onChange={e => { bring(e.target.files?.[0]); e.target.value = ''; }} />
+                </label>
 
                 <div className="jobSection gitHead"><span>Routes</span><button type="button" className="linkButton" disabled={busy} title="Asks this project's running servers for the routes they have" onClick={() => act(() => getApiRoutes(projectId), 'Could not look for routes', setRoutes)}>Find</button></div>
                 {routes === null && <p className="headshotHint">A server that describes its routes, as FastAPI does, lists them here while it is running.</p>}
@@ -160,9 +186,28 @@ export default function ApiView({ projectId }: { projectId: string }) {
                         </div>
                         {error && <div className="agentError" role="alert">{error}</div>}
                     </form>
+                ) : ran ? (
+                    <section className="apiRan" aria-label="How they went">
+                        <div className="dbBar">
+                            <b>{ran.what}</b>
+                            <span className="dbCount" role="status">{ran.results.filter(one => !one.error && one.failed.length === 0).length} of {ran.results.length} went as they should</span>
+                            <button type="button" className="secondaryButton" onClick={() => setRan(null)}>Close</button>
+                        </div>
+                        {error && <div className="agentError" role="alert">{error}</div>}
+                        <ul className="apiRanList">
+                            {ran.results.map(one => (
+                                <li key={one.path}>
+                                    <span className={`light ${one.error || one.failed.length ? 'red' : ''}`} role="img" aria-label={one.error || one.failed.length ? 'Failed' : 'Went as it should'} />
+                                    <button type="button" className="testName" onClick={() => act(() => readApiRequest(projectId, one.path), 'Could not open that request', got => show(got, one.path, one.path))}>{one.path}</button>
+                                    <span className="dbCount">{one.status === null ? 'not sent' : `${one.status}, ${one.ms} ms`}{one.checks ? `, ${one.checks - one.failed.length} of ${one.checks} checks` : ', no checks'}</span>
+                                    {(one.error || one.failed.length > 0) && <span className="apiRanWhy">{one.error || one.failed.join('; ')}</span>}
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
                 ) : (
                     <>
-                        <form className="apiLine" onSubmit={e => { e.preventDefault(); act(() => sendApiRequest(projectId, request, environments.includes(environment) ? environment : null), 'Could not send that', setAnswer); }}>
+                        <form className="apiLine" onSubmit={e => { e.preventDefault(); act(() => sendApiRequest(projectId, request, chosen()), 'Could not send that', setAnswer); }}>
                             <select aria-label="Method" value={request.method} onChange={e => change({ method: e.target.value })}>{(found?.methods ?? ['GET']).map(method => <option key={method}>{method}</option>)}</select>
                             <input aria-label="Address" placeholder="{{base}}/users or http://localhost:8000/users" value={request.url} spellCheck={false} onChange={e => change({ url: e.target.value })} />
                             <button type="submit" className="primaryButton" disabled={busy || !request.url.trim()}>{busy ? 'Sending…' : 'Send'}</button>

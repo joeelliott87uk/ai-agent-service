@@ -27,6 +27,7 @@ class StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file: str | None = Field(default=None, max_length=1000)  # a file in the project to run
+    server: str | None = Field(default=None, max_length=300)  # or one of the project's servers, by its key
     tests: str | None = Field(default=None, max_length=200)  # or one test: the set it is in
     test: str | None = Field(default=None, max_length=2000)  # and its id
     breakpoints: dict[str, list[Breakpoint]] = Field(default={}, max_length=500)  # by file, as a path in the project
@@ -76,6 +77,8 @@ def start_debugging(project_id: uuid.UUID, body: StartRequest, session: Session 
 
     if body.tests and body.test:
         done(lambda: debug.start_test(project, body.tests, body.test, points, body.on_error))
+    elif body.server:
+        done(lambda: debug.start_server(project, body.server, points, body.on_error))
     elif body.file:
         done(lambda: debug.start_file(project, body.file, points, body.on_error))
     else:

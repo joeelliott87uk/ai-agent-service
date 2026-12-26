@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Database, Eye, Table2, Trash2 } from 'lucide-react';
 import {
-    changeDbRow, getDatabases, getDbRows, getDbTables, NeedsSure, runDbQuery, setOwnDatabases, setSavedQueries,
+    addDbRow, changeDbRow, getDatabases, getDbRows, getDbTables, NeedsSure, runDbQuery, setOwnDatabases, setSavedQueries,
     type Databases, type DbAnswer, type DbCell, type DbRows, type DbTable, type RowsAsk,
 } from '../api';
 import type { SqlBoxProps } from './SqlBox';
@@ -57,6 +57,7 @@ export default function DatabaseView({ projectId, theme, fontSize, box }: Databa
     const [sure, setSure] = useState('');  // the thing that will be done on the next press
     const [editing, setEditing] = useState<{ row: number; column: number; value: string } | null>(null);
     const [adding, setAdding] = useState<{ name: string; url: string } | null>(null);
+    const [fresh, setFresh] = useState<Record<string, string> | null>(null);  // the row being added, by column: what is typed for each
     const [filter, setFilter] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -93,6 +94,7 @@ export default function DatabaseView({ projectId, theme, fontSize, box }: Databa
         setAsk(next);
         setAnswer(null);
         setEditing(null);
+        setFresh(null);
         act(() => getDbRows(projectId, key, { limit: PAGE, ...next }), 'Could not read that table', setRows);
     }
 
@@ -156,6 +158,14 @@ export default function DatabaseView({ projectId, theme, fontSize, box }: Databa
         if (sure !== `row ${index}`) return setSure(`row ${index}`);
 
         act(() => changeDbRow(projectId, at.key, at.table!, Object.fromEntries(rows.keys.map(key => [key, rows.rows[index][rows.columns.indexOf(key)]])), null), 'Could not delete that row', () => look(at.key, ask!));
+    }
+
+    // A column left empty is left out, so the table gives it its own value: a default, or the next number
+    function addRow() {
+        if (!fresh || !at?.table) return;
+        if (sure !== 'add') return setSure('add');
+
+        act(() => addDbRow(projectId, at.key, at.table!, Object.fromEntries(Object.entries(fresh).filter(([, value]) => value !== ''))), 'Could not add that row', () => { setFresh(null); look(at.key, ask!); });
     }
 
     function exported() {
@@ -266,6 +276,14 @@ export default function DatabaseView({ projectId, theme, fontSize, box }: Databa
                                             </tr>
                                         </thead>
                                         <tbody>
+                                            {rows && fresh && (
+                                                <tr className="dbFresh">
+                                                    {shown.columns.map(column => (
+                                                        <td key={column}><input aria-label={`${column} of the new row`} placeholder={known.find(table => table.name === at.table)?.columns.find(one => one.name === column)?.type.toLowerCase() ?? ''} value={fresh[column] ?? ''} onChange={e => { setFresh({ ...fresh, [column]: e.target.value }); setSure(''); }} onKeyDown={e => { if (e.key === 'Enter') addRow(); if (e.key === 'Escape') setFresh(null); }} /></td>
+                                                    ))}
+                                                    {canEdit && <td className="dbRowWay" />}
+                                                </tr>
+                                            )}
                                             {shown.rows.map((row, index) => (
                                                 <tr key={index}>
                                                     {row.map((value, column) => (
@@ -287,6 +305,9 @@ export default function DatabaseView({ projectId, theme, fontSize, box }: Databa
                                 <div className="dbBar dbFoot">
                                     {answer && <span className="dbCount" role="status">{answer.rows.length}{answer.cut ? ' or more' : ''} {answer.rows.length === 1 ? 'row' : 'rows'} in {answer.seconds} s{answer.cut ? '. Export gives up to 50,000.' : ''}</span>}
                                     {rows && !canEdit && <span className="dbCount">This has no key, so its rows are changed with a query.</span>}
+                                    {rows && at.table && known.find(table => table.name === at.table)?.kind !== 'view' && (fresh
+                                        ? <span className="dbAddWays"><button type="button" className="primaryButton" disabled={busy} onClick={addRow}>{sure === 'add' ? 'Yes, add it' : 'Add this row'}</button><button type="button" className="secondaryButton" onClick={() => { setFresh(null); setSure(''); }}>Cancel</button><span className="dbCount">Leave a column empty for the table's own value.</span></span>
+                                        : <button type="button" className="secondaryButton" disabled={busy} onClick={() => { setFresh({}); setSure(''); }}>Add a row</button>)}
                                     <button type="button" className="secondaryButton" disabled={busy} title={rows ? 'Saves the rows shown as a file a spreadsheet opens' : 'Runs the query again for every row, up to 50,000, and saves them as a file'} onClick={exported}>Export CSV</button>
                                 </div>
                             </>

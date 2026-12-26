@@ -331,13 +331,15 @@ def rows(project, key, table, offset=0, limit=100, order=None, descending=False,
             if column and column not in found.c:
                 raise Refused(f"{table} has no column called {column}.")
 
-            where = cast(found.c[column], String).contains(contains, autoescape=True) if column else None
+            # Small letters on both sides: some databases tell A from a when looking for a text, and some do not
+            holds = lambda part: func.lower(cast(part, String)).contains(contains.lower(), autoescape=True)
+            where = holds(found.c[column]) if column else None
 
             if where is None:  # in any column
-                where = cast(found.c[0], String).contains(contains, autoescape=True)
+                where = holds(found.c[0])
 
                 for other in list(found.c)[1:]:
-                    where = where | cast(other, String).contains(contains, autoescape=True)
+                    where = where | holds(other)
 
             wanted, count = wanted.where(where), count.where(where)
 
@@ -439,6 +441,24 @@ def change_row(project, key, table, where, values=None, sure=False):
             raise Refused("That row is no longer there, or is not the only one with that key. Nothing was changed.")
 
         return {"changed": 1}
+
+    return connected(one(project, key), work, changing=True)
+
+
+def add_row(project, key, table, values, sure=False):
+    """Adds one row. A column left out gets whatever the table gives it by itself: its default, or the next number."""
+    if not sure:
+        raise NeedsSure("This changes the database. Press again to do it.")
+
+    def work(connection):
+        found = table_of(connection, table)
+
+        if any(name not in found.c for name in values):
+            raise Refused(f"Those are not columns of {table}.")
+
+        done = connection.execute(found.insert().values(**values) if values else found.insert())
+
+        return {"changed": max(done.rowcount, 0)}
 
     return connected(one(project, key), work, changing=True)
 

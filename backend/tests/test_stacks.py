@@ -217,3 +217,49 @@ def test_getting_an_installer_says_why_when_it_cannot_be_had(client, monkeypatch
 
     assert answer.status_code == 422 and answer.json()["detail"] == "pnpm could not be installed: npm ERR! request failed"
     assert client.post("/stacks/store/ruby").status_code == 422
+
+
+def packaged(tmp_path, session):
+    from app.persistence.models import Project
+
+    folder = tmp_path / "shop"
+    (folder / "web").mkdir(parents=True)
+    (folder / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (folder / "web" / "package.json").write_text('{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^6"}}', encoding="utf-8")
+    (folder / "web" / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    row = Project(name="shop", path=str(folder))
+    session.add(row)
+    session.commit()
+
+    return row
+
+
+def test_a_project_that_already_exists_says_where_it_takes_packages_and_has_them_added(client, session, tmp_path, monkeypatch):
+    project = packaged(tmp_path, session)
+    ran = []
+    monkeypatch.setattr(terminals, "start", lambda project, run=None, inside="", name="", **more: ran.append((run, inside, name)) or type("T", (), {"shown": lambda self: {"id": "t-1", "name": name}})())
+
+    assert client.get(f"/projects/{project.id}/packages").json() == [
+        {"folder": "", "kind": "python", "title": "Python", "listed": ["fastapi"]}, {"folder": "web", "kind": "node", "title": "Node", "listed": ["react", "vite"]},
+    ]
+
+    client.post(f"/projects/{project.id}/packages", json={"kind": "python", "packages": ["sqlalchemy", "fastapi", "pydantic-settings>=2"]})
+
+    # It is written into what the project says it needs, once, and the name with a > in it is quoted for the command line
+    assert (tmp_path / "shop" / "requirements.txt").read_text() == "fastapi\nsqlalchemy\npydantic-settings>=2\n"
+    assert ran[-1][0].endswith('-m pip install "sqlalchemy" "fastapi" "pydantic-settings>=2"') and ran[-1][1] == ""
+
+    client.post(f"/projects/{project.id}/packages", json={"folder": "web", "kind": "node", "packages": ["zustand"]})
+    client.post(f"/projects/{project.id}/packages", json={"folder": "web", "kind": "node", "update": True})
+    client.post(f"/projects/{project.id}/packages", json={"kind": "python", "update": True})
+
+    assert [(run, inside) for run, inside, _ in ran[-3:-1]] == [("pnpm add zustand", "web"), ("pnpm update", "web")]
+    assert ran[-1][0].endswith("-m pip install --upgrade -r requirements.txt")
+
+
+def test_packages_for_a_project_are_refused_when_they_are_not_names_or_not_for_a_folder_that_takes_them(client, session, tmp_path):
+    project = packaged(tmp_path, session)
+
+    assert "cannot be the name of a Node package" in client.post(f"/projects/{project.id}/packages", json={"folder": "web", "kind": "node", "packages": ["left-pad && calc"]}).json()["detail"]
+    assert "not a folder of this project that takes packages" in client.post(f"/projects/{project.id}/packages", json={"folder": "web", "kind": "python", "packages": ["x"]}).json()["detail"]
+    assert "Name at least one package" in client.post(f"/projects/{project.id}/packages", json={"kind": "python"}).json()["detail"]
