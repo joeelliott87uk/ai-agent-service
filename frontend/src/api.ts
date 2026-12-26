@@ -1191,6 +1191,32 @@ export async function runProjectTests(id: string, key: string | null = null): Pr
   return response.json();
 }
 
+// Trying a project's API. A request is kept as a file in the project; {{name}} in it is filled from an environment
+export type ApiPair = { name: string; value: string; on: boolean };
+export type ApiCheck = { kind: string; path: string; value: string };
+export type ApiRequest = { method: string; url: string; query: ApiPair[]; headers: ApiPair[]; body: { kind: string; text: string }; checks: ApiCheck[] };
+export type ApiValue = { value: string; private: boolean };  // a private one is shown as *** and kept out of git
+export type ApiRequests = { requests: { path: string; collection: string; name: string; method: string; url: string }[]; environments: Record<string, Record<string, ApiValue>>; methods: string[]; checks: string[] };
+export type ApiAnswer = {
+  status: number; reason: string; ms: number; size: number; cut: boolean; kind: string; address: string; body: string; binary: boolean;
+  headers: { name: string; value: string }[]; checks: (ApiCheck & { held: boolean; found: string })[];
+};
+export type ApiRoute = { server: string; method: string; path: string; about: string; request: ApiRequest };
+
+async function requests<T>(id: string, what: string, method: string, body: unknown, fallback: string): Promise<T> {
+  const response = await fetch(`/api/projects/${id}/requests${what}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!response.ok) throw await readError(response, fallback);
+  return response.json();
+}
+
+export const getApiRequests = (id: string) => requests<ApiRequests>(id, '', 'GET', undefined, 'Could not load the requests');
+export const readApiRequest = (id: string, path: string) => requests<ApiRequest>(id, '/read', 'POST', { path }, 'Could not open that request');
+export const saveApiRequest = (id: string, path: string, request: ApiRequest) => requests<ApiRequests>(id, '', 'PUT', { path, request }, 'Could not save that request');
+export const removeApiRequest = (id: string, path: string) => requests<ApiRequests>(id, '/remove', 'POST', { path }, 'Could not delete that request');
+export const setApiEnvironments = (id: string, environments: Record<string, Record<string, ApiValue>>) => requests<ApiRequests>(id, '/environments', 'PUT', { environments }, 'Could not save those values');
+export const sendApiRequest = (id: string, request: ApiRequest, environment: string | null) => requests<ApiAnswer>(id, '/send', 'POST', { request, environment }, 'Could not send that');
+export const getApiRoutes = (id: string) => requests<ApiRoute[]>(id, '/routes', 'GET', undefined, 'Could not look for routes');
+
 // The debugger. A frame is one call on the stack where the program is stopped; mine says its file is in the project
 export type DebugFrame = { id: number; name: string; path: string; line: number; mine: boolean };
 export type DebugPoint = { line: number; condition?: string | null };
