@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useServers, serverLabel } from '../servers';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bot, Bug, Database, Files, FlaskConical, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { Bot, Bug, Database, Files, FlaskConical, Send, GitBranch, GitCompare, Home as HomeIcon, Lock, Plug, PanelBottom, PanelLeft, PanelRight, Search, Server, Settings, SquareTerminal, Users, type LucideIcon } from 'lucide-react';
 import logo from '../assets/logo.svg';
 import { askAddress, installLanguage, setProjectAgent, type Agent, type Pointed, type Problem, type Project } from '../api';
 import { SEND_TO_CHAT } from '../sendToChat';
@@ -11,6 +11,7 @@ import GitView from './GitView';
 import SearchView from './SearchView';
 import TestsView from './TestsView';
 import DebugView from './DebugView';
+import ApiView from './ApiView';
 import { useDebug } from '../debug';
 import { MY_CHANGES, REVIEW_MINE, useCodeNotes, usePointing, useProjectTests } from '../review';
 import Home from '../pages/Home';
@@ -43,6 +44,7 @@ const SIDES: { id: string; name: string; icon: LucideIcon }[] = [
     { id: 'tests', name: 'Tests', icon: FlaskConical },
     { id: 'debug', name: 'Debug', icon: Bug },
     { id: 'database', name: 'Databases', icon: Database },
+    { id: 'api', name: 'API requests', icon: Send },
     { id: 'servers', name: 'Servers', icon: Server },
     { id: 'locks', name: 'Locked files', icon: Lock },
     { id: 'agents', name: 'Agents in this project', icon: Users },
@@ -161,6 +163,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     // Opens a view down the left, or closes the panel when that view is the one already showing
     function show(id: string) {
         if (id === 'database') return showDatabase();  // it needs the room: it opens where files do, not down the left
+        if (id === 'api') { setApi(true); return files.view('api'); }
 
         reshape(now.current.side === id ? { side: null } : { side: id, lastSide: id });
     }
@@ -197,6 +200,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const [terminal, setTerminal] = useState<{ id: string } | null>(null);  // the terminal the panel is asked to show
     const [live, setLive] = useState(false);  // whether the live view has a tab
     const [database, setDatabase] = useState(false);  // whether the database workbench has a tab
+    const [api, setApi] = useState(false);  // whether trying the API has a tab
     const run = useServers(project.id, started => (started ? showTerminal(started.id) : setTerminal({ id: '' })));
     const addresses = run.going.filter(server => server.address).map(server => ({ name: serverLabel(server), address: server.address! }));
     const [diff, setDiff] = useState<{ jobId: string; path: string } | null>(null);  // the change that has a tab
@@ -256,6 +260,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
                 </LoadGuard>
             ),
         }] : []),
+        ...(api ? [{ id: 'api', name: 'API requests', close: () => setApi(false), body: <ApiView projectId={project.id} /> }] : []),
         ...(database ? [{ id: 'database', name: 'Databases', close: () => setDatabase(false), body: <Suspense fallback={<div className="editEmpty">Loading…</div>}><DatabaseView projectId={project.id} theme={look.current.theme} fontSize={look.current.fontSize} /></Suspense> }] : []),
         ...(gitDiff ? [{
             id: 'git-diff', name: `${nameOf(gitDiff.path)} (${gitDiff.staged ? 'ready' : 'changed'})`, close: () => setGitDiff(null),

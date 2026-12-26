@@ -39,6 +39,7 @@ from app.api.git_host import router as git_host_router
 from app.api.git_panel import router as git_panel_router
 from app.api.databases import router as databases_router
 from app.api.debug import router as debug_router
+from app.api.api_requests import router as api_requests_router
 from app.runtime import debug
 from app.api.inline import router as inline_router
 from app.api.intel import router as intel_router
@@ -177,6 +178,7 @@ app.include_router(git_host_router)
 app.include_router(git_panel_router)
 app.include_router(databases_router)
 app.include_router(debug_router)
+app.include_router(api_requests_router)
 app.include_router(inline_router)
 app.include_router(intel_router)
 app.include_router(outside_router)

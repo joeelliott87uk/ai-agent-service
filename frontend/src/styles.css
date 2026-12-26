@@ -7622,3 +7622,214 @@ textarea.sqlBox{
 .ide.dark .stoppedLine{
     background: #4b3f12;
 }
+
+/* Trying the project's API: requests down the left, one request and its answer on the right */
+
+.apiEnvironment{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.apiEnvironment select,
+.apiLine select,
+.apiLine input,
+.apiPairs select,
+.apiPairs input,
+.apiPairs textarea,
+.apiValues input:not([type="checkbox"]){
+    min-width: 0;
+    height: 1.75rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+    background: var(--ide-bg);
+    color: var(--ide-text);
+    font: inherit;
+    font-size: 0.8rem;
+}
+
+.apiEnvironment .linkButton,
+.apiPairs .linkButton,
+.apiAnswer .linkButton,
+.apiView .gitHead .linkButton{
+    padding: 0;
+    font-size: 0.75rem;
+    font-weight: 400;
+}
+
+.apiCollection{
+    padding: 0.25rem 0.25rem 0;
+    color: var(--ide-dim);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.apiSaved{
+    width: 100%;
+}
+
+.apiMethod{
+    flex-shrink: 0;
+    width: 2.75rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.625rem;
+    font-weight: 700;
+    color: #1a7f37;
+}
+
+.apiMethod.post{ color: #9a6700; }
+.apiMethod.put,
+.apiMethod.patch{ color: #0969da; }
+.apiMethod.delete{ color: #c62828; }
+
+.apiMain{
+    overflow: auto;
+}
+
+.apiLine{
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+    gap: 0.5rem;
+}
+
+.apiLine input,
+.apiPairs input,
+.apiPairs textarea{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.apiLine .primaryButton{
+    height: 1.75rem;
+    padding: 0 1rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.apiParts{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.apiPairs{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.375rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0.5rem 0.625rem 0.625rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+}
+
+.apiPairs legend{
+    padding: 0 0.25rem;
+    color: var(--ide-dim);
+    font-size: 0.75rem;
+}
+
+.apiPairs textarea{
+    width: 100%;
+    height: auto;
+    padding: 0.5rem;
+    resize: vertical;
+}
+
+.apiPair{
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1fr) minmax(0, 1.4fr) 1.5rem;
+    align-items: center;
+    gap: 0.375rem;
+    width: 100%;
+}
+
+.apiCheck{
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) 1.5rem;
+}
+
+.apiValueRow{
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto 1.5rem;
+}
+
+.apiValues{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: 44rem;
+}
+
+.apiValues > label{
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.apiValues .searchWay{
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+}
+
+.apiAnswer{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+}
+
+.apiStatus{
+    font-weight: 700;
+}
+
+.apiStatus.good{ color: #1a7f37; }
+.apiStatus.moved{ color: #9a6700; }
+.apiStatus.bad{ color: #c62828; }
+
+.apiChecks{
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.apiChecks li{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.apiBody{
+    overflow: auto;
+    min-height: 8rem;
+    max-height: 32rem;
+    margin: 0;
+    padding: 0.625rem;
+    border: 1px solid var(--ide-line);
+    border-radius: 0.375rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    white-space: pre;
+}
+
+.apiParts fieldset:nth-child(n+3){
+    grid-column: 1 / -1;
+}
+
+.apiParts .apiCheck{
+    grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1fr) 1.5rem;
+}
+
+.dbBar .secondaryButton{
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
