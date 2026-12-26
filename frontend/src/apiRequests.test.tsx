@@ -6,7 +6,7 @@ import * as api from './api';
 
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof import('./api')>()),
-  getApiRequests: vi.fn(), getApiRoutes: vi.fn(), readApiRequest: vi.fn(), removeApiRequest: vi.fn(), saveApiRequest: vi.fn(), sendApiRequest: vi.fn(), setApiEnvironments: vi.fn(),
+  getApiRequests: vi.fn(), getApiRoutes: vi.fn(), readApiRequest: vi.fn(), removeApiRequest: vi.fn(), saveApiRequest: vi.fn(), sendApiRequest: vi.fn(), setApiEnvironments: vi.fn(), runApiRequests: vi.fn(), importApiRequests: vi.fn(),
 }));
 
 const found: api.ApiRequests = {
@@ -130,5 +130,44 @@ describe('trying the API', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('base has no value in any environment');
     expect(api.sendApiRequest).toHaveBeenCalledWith('p-1', expect.objectContaining({ url: '{{base}}/x' }), null);
+  });
+
+  it('sends a whole collection in one press and shows which went as they should', async () => {
+    vi.mocked(api.runApiRequests).mockResolvedValue([
+      { path: 'users/list', method: 'GET', status: 200, ms: 12, checks: 1, failed: [], error: '' },
+      { path: 'users/add', method: 'POST', status: 500, ms: 40, checks: 2, failed: ['status 200: it was 500'], error: '' },
+      { path: 'users/old', method: 'GET', status: null, ms: null, checks: 0, failed: [], error: 'base has no value in Local.' },
+    ]);
+    window.localStorage.setItem('api-environment p-1', 'Local');
+    const user = userEvent.setup();
+    render(<ApiView projectId="p-1" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Run users' }));
+
+    expect(api.runApiRequests).toHaveBeenCalledWith('p-1', 'users', 'Local');
+
+    const went = within(await screen.findByRole('region', { name: 'How they went' }));
+
+    expect(went.getByRole('status')).toHaveTextContent('1 of 3 went as they should');
+    expect(went.getAllByRole('img').map(light => light.getAttribute('aria-label'))).toEqual(['Went as it should', 'Failed', 'Failed']);
+    expect(went.getByText('status 200: it was 500')).toBeInTheDocument();
+    expect(went.getByText('base has no value in Local.')).toBeInTheDocument();
+
+    await user.click(went.getByRole('button', { name: 'users/list' }));
+    expect(await screen.findByRole('textbox', { name: 'Address' })).toHaveValue('{{base}}/users');  // back at the request
+
+    await user.click(screen.getByRole('button', { name: 'Run every request' }));
+    expect(api.runApiRequests).toHaveBeenLastCalledWith('p-1', null, 'Local');
+  });
+
+  it('brings in a collection from Postman', async () => {
+    vi.mocked(api.importApiRequests).mockResolvedValue({ ...found, made: 3 });
+    const user = userEvent.setup();
+    render(<ApiView projectId="p-1" />);
+
+    await user.upload(await screen.findByLabelText('Import from Postman'), new File(['{"info":{},"item":[]}'], 'shop.postman_collection.json', { type: 'application/json' }));
+
+    await vi.waitFor(() => expect(api.importApiRequests).toHaveBeenCalledWith('p-1', '{"info":{},"item":[]}'));
+    expect(await screen.findByText('Brought in 3 requests.')).toBeInTheDocument();
   });
 });

@@ -24,10 +24,12 @@ ENVIRONMENTS = "environments.json"
 PRIVATE = "private.json"
 HIDDEN = "***"  # what a private value is shown as, and what is sent back to mean "the one you have"
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-BODIES = ("none", "json", "text", "form")
+BODIES = ("none", "json", "text", "form", "multipart")
 SEND_SECONDS = 30
 MOST_BODY = 2_000_000  # how much of an answer is kept, in bytes
 MOST_REQUESTS = 2000
+MOST_UPLOAD = 50_000_000  # the most one file sent in a body can weigh, in bytes
+MOST_IMPORT = 5_000_000
 AGENT_BODY = 6000  # how much of an answer an agent is given
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]*")  # a request's or a collection's name, which is also a file's
 VARIABLE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}")
@@ -249,6 +251,38 @@ def check_time(check, answer):
 CHECKS = {"status": check_status, "contains": check_contains, "json": check_json, "time": check_time}
 
 
+def parts_of(project, text):
+    """The parts of a form that can carry files, from its lines: name=value for a value, and name=@path for a file of
+    the project. A file is only ever taken from inside the project."""
+    top = Path(project.path).resolve()
+    fields, files = {}, []
+
+    for line in (line.strip() for line in text.splitlines()):
+        name, equals, value = line.partition("=")
+
+        if not line or not equals or not name.strip():
+            continue
+
+        if not value.startswith("@"):
+            fields[name.strip()] = value
+            continue
+
+        file = (top / value[1:].strip().replace("\\", "/")).resolve()
+
+        if not file.is_relative_to(top) or not file.is_file():
+            raise Refused(f"{value[1:].strip()} is not a file in this project.")
+
+        if file.stat().st_size > MOST_UPLOAD:
+            raise Refused(f"{file.name} is too big to send from here.")
+
+        files.append((name.strip(), (file.name, file.read_bytes())))
+
+    if not fields and not files:
+        raise Refused("The form has nothing in it. Write name=value on a line, or name=@file for a file of the project.")
+
+    return fields or None, files or None
+
+
 def send(project, request, environment=None):
     """Sends a request, with its {{values}} filled from an environment, and returns the answer with how each check went."""
     request = tidy(request)
@@ -283,11 +317,16 @@ def send(project, request, environment=None):
         content = "&".join(line.strip() for line in body.splitlines() if line.strip()).encode("utf-8")
         headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
+    fields, files = None, None
+
+    if request["body"]["kind"] == "multipart":
+        fields, files = parts_of(project, body)
+
     started = time.monotonic()
 
     try:
         with httpx.Client(timeout=SEND_SECONDS, follow_redirects=True) as client:
-            with client.stream(request["method"], url, params=query or None, headers=headers, content=content) as response:
+            with client.stream(request["method"], url, params=query or None, headers=headers, content=content, data=fields, files=files) as response:
                 taken, size = [], 0
 
                 for piece in response.iter_bytes():
@@ -317,6 +356,113 @@ def send(project, request, environment=None):
         answer["checks"].append({**check, "held": held, "found": found})
 
     return answer
+
+
+def run_all(project, collection=None, environment=None):
+    """Sends every saved request, or every one in a collection, one after another, and says how each went."""
+    results = []
+
+    for saved in listing(project)["requests"]:
+        if collection is not None and saved["collection"] != collection:
+            continue
+
+        try:
+            answer = send(project, read(project, saved["path"]), environment)
+            failed = [check for check in answer["checks"] if not check["held"]]
+            results.append({"path": saved["path"], "method": saved["method"], "status": answer["status"], "ms": answer["ms"], "checks": len(answer["checks"]), "failed": [f"{check['kind']} {check['path']} {check['value']}: {check['found']}".replace("  ", " ") for check in failed], "error": ""})
+        except Refused as error:
+            results.append({"path": saved["path"], "method": saved["method"], "status": None, "ms": None, "checks": 0, "failed": [], "error": str(error)})
+
+    return results
+
+
+def plain(name, otherwise):
+    """A name from somewhere else, made into one a request or a collection can have here."""
+    made = re.sub(r"[^A-Za-z0-9 _.()-]+", " ", str(name or "")).strip(" .")
+    made = re.sub(r"\s+", " ", made)[:80].strip()
+
+    return made if made and NAME.fullmatch(made) else otherwise
+
+
+def from_postman(item):
+    """One request of a Postman collection, as a request is kept here."""
+    asked = item.get("request") or {}
+
+    if isinstance(asked, str):
+        asked = {"url": asked}
+
+    url = asked.get("url") or ""
+    pairs = lambda found: [{"name": str(pair.get("key", "")), "value": str(pair.get("value") or ""), "on": not pair.get("disabled")} for pair in found or [] if isinstance(pair, dict)]
+    query = pairs(url.get("query")) if isinstance(url, dict) else []
+    address = (url.get("raw") or "") if isinstance(url, dict) else str(url)
+    headers = pairs(asked.get("header") if isinstance(asked.get("header"), list) else [])
+    held = asked.get("body") or {}
+    body = {"kind": "none", "text": ""}
+
+    if held.get("mode") == "raw" and held.get("raw"):
+        is_json = ((held.get("options") or {}).get("raw") or {}).get("language") == "json" or any(pair["name"].lower() == "content-type" and "json" in pair["value"] for pair in headers)
+        body = {"kind": "json" if is_json else "text", "text": held["raw"]}
+    elif held.get("mode") == "urlencoded":
+        body = {"kind": "form", "text": "\n".join(f"{pair['name']}={pair['value']}" for pair in pairs(held.get("urlencoded")) if pair["on"])}
+    elif held.get("mode") == "formdata":
+        body = {"kind": "multipart", "text": "\n".join(f"{part.get('key', '')}=@{part.get('src') or ''}" if part.get("type") == "file" else f"{part.get('key', '')}={part.get('value') or ''}" for part in held.get("formdata") or [] if isinstance(part, dict) and not part.get("disabled"))}
+
+    auth = asked.get("auth") or {}
+
+    if auth.get("type") == "bearer":
+        token = next((part.get("value") for part in auth.get("bearer") or [] if isinstance(part, dict) and part.get("key") == "token"), "{{token}}")
+        headers.append({"name": "Authorization", "value": f"Bearer {token}", "on": True})
+
+    return tidy({"method": asked.get("method") or "GET", "url": address.split("?")[0] if query else address, "query": query, "headers": headers, "body": body})
+
+
+def import_postman(project, text):
+    """Brings a Postman collection in as request files, its folders as collections, and its own variables as an
+    environment of its name. Returns how many requests were brought in."""
+    if len(text) > MOST_IMPORT:
+        raise Refused("That file is too big to be a collection.")
+
+    try:
+        collection = json.loads(text)
+        items = collection["item"]
+        title = plain((collection.get("info") or {}).get("name"), "Imported")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refused("That is not a Postman collection. Export one from Postman as Collection v2.1 and choose that file.")
+
+    made = 0
+
+    def walk(items, folders):
+        nonlocal made
+
+        for number, item in enumerate(items if isinstance(items, list) else [], 1):
+            if not isinstance(item, dict):
+                continue
+
+            if isinstance(item.get("item"), list):
+                walk(item["item"], [*folders, plain(item.get("name"), f"Folder {number}")])
+            elif "request" in item:
+                # A request is kept at most two folders deep here. Folders further in are joined into one name
+                inside = [title, " - ".join(folders)[:80].strip(" .-")] if folders else [title]
+                name, taken = plain(item.get("name"), f"Request {number}"), 1
+
+                while file_of(project, "/".join([*inside, name if taken == 1 else f"{name} ({taken})"])).is_file():
+                    taken += 1
+
+                save(project, "/".join([*inside, name if taken == 1 else f"{name} ({taken})"]), from_postman(item))
+                made += 1
+
+    walk(items, [])
+
+    values = {str(one.get("key")): {"value": str(one.get("value") or ""), "private": False} for one in collection.get("variable") or [] if isinstance(one, dict) and VARIABLE.fullmatch("{{" + str(one.get("key")) + "}}")}
+
+    if values:
+        had = environments(project)
+        set_environments(project, {**{name: {key: {**entry, "value": HIDDEN if entry["private"] else entry["value"]} for key, entry in found.items()} for name, found in had.items()}, title: {**values, **{key: {**entry, "value": HIDDEN if entry["private"] else entry["value"]} for key, entry in had.get(title, {}).items()}}})
+
+    if not made:
+        raise Refused("That collection has no requests in it.")
+
+    return made
 
 
 def example(schema, every, depth=0):

@@ -1215,6 +1215,11 @@ export const saveApiRequest = (id: string, path: string, request: ApiRequest) =>
 export const removeApiRequest = (id: string, path: string) => requests<ApiRequests>(id, '/remove', 'POST', { path }, 'Could not delete that request');
 export const setApiEnvironments = (id: string, environments: Record<string, Record<string, ApiValue>>) => requests<ApiRequests>(id, '/environments', 'PUT', { environments }, 'Could not save those values');
 export const sendApiRequest = (id: string, request: ApiRequest, environment: string | null) => requests<ApiAnswer>(id, '/send', 'POST', { request, environment }, 'Could not send that');
+export type ApiRunResult = { path: string; method: string; status: number | null; ms: number | null; checks: number; failed: string[]; error: string };
+// Sends every saved request, or one collection of them, and says how each went
+export const runApiRequests = (id: string, collection: string | null, environment: string | null) => requests<ApiRunResult[]>(id, '/run', 'POST', { collection, environment }, 'Could not run those');
+// Brings a Postman collection in as request files
+export const importApiRequests = (id: string, text: string) => requests<ApiRequests & { made: number }>(id, '/import', 'POST', { text }, 'Could not bring that in');
 export const getApiRoutes = (id: string) => requests<ApiRoute[]>(id, '/routes', 'GET', undefined, 'Could not look for routes');
 
 // The debugger. A frame is one call on the stack where the program is stopped; mine says its file is in the project

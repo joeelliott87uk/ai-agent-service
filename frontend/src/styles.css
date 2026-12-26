@@ -7849,3 +7849,53 @@ textarea.sqlBox{
     align-items: center;
     gap: 0.5rem;
 }
+
+.apiHeadWays{
+    display: flex;
+    gap: 0.125rem;
+}
+
+.apiCollection{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.apiImport{
+    align-self: flex-start;
+    padding: 0;
+    font-size: 0.75rem;
+    font-weight: 400;
+    cursor: pointer;
+}
+
+.apiRan{
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.apiRanList{
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.apiRanList li{
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 1.625rem;
+}
+
+.apiRanWhy{
+    grid-column: 2 / -1;
+    padding-bottom: 0.25rem;
+    color: #c62828;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
