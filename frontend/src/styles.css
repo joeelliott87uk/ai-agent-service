@@ -7833,3 +7833,19 @@ textarea.sqlBox{
     align-items: center;
     gap: 0.25rem;
 }
+
+.dbFresh td{
+    padding: 0.125rem 0.25rem;
+    background: var(--ide-hover);
+}
+
+.dbGrid .dbFresh input{
+    width: 100%;
+    min-width: 5rem;
+}
+
+.dbAddWays{
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}

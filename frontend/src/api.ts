@@ -1271,6 +1271,8 @@ export const getDbTables = (id: string, key: string) => database<DbTable[]>(id, 
 export const getDbRows = (id: string, key: string, ask: RowsAsk) => database<DbRows>(id, '/rows', 'POST', { key, ...ask }, 'Could not read that table');
 // Runs one query. One that changes something throws NeedsSure until sure is set
 export const runDbQuery = (id: string, key: string, sql: string, sure = false, limit?: number) => database<DbAnswer>(id, '/query', 'POST', { key, sql, sure, ...(limit ? { limit } : {}) }, 'Could not run that query');
+// Adds one row. A column left out gets the table's own default
+export const addDbRow = (id: string, key: string, table: string, values: Record<string, DbCell>) => database<{ changed: number }>(id, '/row/add', 'POST', { key, table, values, sure: true }, 'Could not add that row');
 // Changes one row, named by its key, or deletes it when no values are given
 export const changeDbRow = (id: string, key: string, table: string, where: Record<string, DbCell>, values: Record<string, DbCell> | null) => database<{ changed: number }>(id, '/row', 'POST', { key, table, where, ...(values ? { values } : {}), sure: true }, 'Could not change that row');
 

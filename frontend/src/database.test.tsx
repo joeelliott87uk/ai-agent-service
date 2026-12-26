@@ -6,7 +6,7 @@ import * as api from './api';
 
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof import('./api')>()),
-  getDatabases: vi.fn(), setOwnDatabases: vi.fn(), setSavedQueries: vi.fn(), getDbTables: vi.fn(), getDbRows: vi.fn(), runDbQuery: vi.fn(), changeDbRow: vi.fn(),
+  getDatabases: vi.fn(), setOwnDatabases: vi.fn(), setSavedQueries: vi.fn(), getDbTables: vi.fn(), getDbRows: vi.fn(), runDbQuery: vi.fn(), changeDbRow: vi.fn(), addDbRow: vi.fn(),
 }));
 
 const found = {
@@ -129,6 +129,26 @@ describe('the database workbench', () => {
 
     await user.click(screen.getByRole('button', { name: 'Delete row 2' }));
     expect(api.changeDbRow).toHaveBeenLastCalledWith('p-1', 'file:shop.db', 'customers', { id: 2 }, null);
+  });
+
+  it('adds a row on a second press, leaving out the columns that were left empty', async () => {
+    vi.mocked(api.addDbRow).mockResolvedValue({ changed: 1 });
+    const user = userEvent.setup();
+    render(view());
+
+    await openCustomers(user);
+    await user.click(screen.getByRole('button', { name: 'Add a row' }));
+
+    expect(screen.getByRole('textbox', { name: 'id of the new row' })).toHaveAttribute('placeholder', 'integer');
+
+    await user.type(screen.getByRole('textbox', { name: 'name of the new row' }), 'Dougal');
+    await user.click(screen.getByRole('button', { name: 'Add this row' }));
+    expect(api.addDbRow).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Yes, add it' }));
+
+    expect(api.addDbRow).toHaveBeenCalledWith('p-1', 'file:shop.db', 'customers', { name: 'Dougal' });
+    await vi.waitFor(() => expect(screen.queryByRole('textbox', { name: 'name of the new row' })).not.toBeInTheDocument());
   });
 
   it('does not offer to change the rows of a table that has no key', async () => {

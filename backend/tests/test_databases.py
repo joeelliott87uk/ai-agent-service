@@ -139,6 +139,18 @@ def test_one_row_is_changed_or_deleted_by_its_key_on_the_second_press(client, pr
     assert "not columns of customers" in client.post(f"/projects/{project.id}/databases/row", json={"key": key, "table": "customers", "where": {"id": 1}, "values": {"nope": 1}, "sure": True}).json()["detail"]
 
 
+def test_a_row_is_added_on_the_second_press_and_a_column_left_out_gets_the_tables_own_value(client, project):
+    key = "env:backend:DATABASE_URL"
+    row = {"key": key, "table": "customers", "values": {"name": "Dougal", "town": "Mallaig"}}
+
+    assert client.post(f"/projects/{project.id}/databases/row/add", json=row).status_code == 409
+    assert client.post(f"/projects/{project.id}/databases/row/add", json={**row, "sure": True}).json() == {"changed": 1}
+    assert client.post(f"/projects/{project.id}/databases/query", json={"key": key, "sql": "SELECT id, name, town FROM customers WHERE name = 'Dougal'"}).json()["rows"] == [[4, "Dougal", "Mallaig"]]  # its number was given to it
+
+    assert "not columns of customers" in client.post(f"/projects/{project.id}/databases/row/add", json={"key": key, "table": "customers", "values": {"nope": 1}, "sure": True}).json()["detail"]
+    assert "NOT NULL" in client.post(f"/projects/{project.id}/databases/row/add", json={"key": key, "table": "customers", "values": {"town": "x"}, "sure": True}).json()["detail"]  # the database's own words
+
+
 def test_the_owner_connects_a_database_by_its_address_and_its_password_never_comes_back(client, project, session):
     saved = client.put(f"/projects/{project.id}/databases/own", json={"connections": [{"name": "Live", "url": "mysql://joe:s3cret-word@db.example.com:3306/shop"}]}).json()
     live = saved["databases"][-1]
