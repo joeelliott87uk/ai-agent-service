@@ -127,6 +127,9 @@ export default function DebugView({ projectId, debug, file, onOpen }: DebugViewP
                     Debug {debug.debugs(file) ? name : 'the open file'}
                 </button>
             )}
+            {!live && (state.servers ?? []).map(server => (
+                <button key={server.key} type="button" className="secondaryButton gitHubWide" title="Starts this server under the debugger, in place of the one that is running. It runs without reloading on save while it is debugged" onClick={() => debug.startServer(server.key)}>Debug the {server.name} server</button>
+            ))}
             {status && <p className="debugStatus" role="status">{status}</p>}
             {debug.error && <div className="agentError" role="alert">{debug.error}</div>}
             <label className="debugStops">Stop on<select aria-label="Stop on" value={debug.onError} title="Takes effect the next time debugging starts" onChange={e => debug.setOnError(e.target.value)}>{STOPS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -199,7 +202,7 @@ export default function DebugView({ projectId, debug, file, onOpen }: DebugViewP
             <section aria-label="Debug console">
                 <div className="jobSection">Console</div>
                 <pre className="debugSaid" aria-label="What the program printed">
-                    {said.length === 0 && <span className="debugQuiet">What the program prints shows here.</span>}
+                    {said.length === 0 && <span className="debugQuiet">The program prints in its own terminal tab, where it can be typed into. What you work out below shows here.</span>}
                     {said.map((line, index) => <span key={index} className={line.kind}>{line.kind === 'asked' ? `> ${line.text}\n` : line.kind === 'answer' ? `${line.text}\n` : line.text}</span>)}
                     <div ref={end} />
                 </pre>

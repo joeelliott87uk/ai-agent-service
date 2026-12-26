@@ -240,7 +240,8 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     const watched = changes.jobs.find(job => job.working) ?? changes.jobs[0] ?? null;  // the job whose commands show in the terminal panel: the one at work, or else the last
     const diffFile = diff && (changes.jobs.find(job => job.id === diff.jobId)?.files.find(file => file.path === diff.path) ?? null);
     const opens = useRef<(path: string, line?: number) => void>(() => {});
-    const debug = useDebug(project.id, (path, line) => { opens.current(path, line); reshape({ side: 'debug', lastSide: 'debug' }); });  // where it stops is shown, with the debugger beside it
+    const shows = useRef<(id: string) => void>(() => {});
+    const debug = useDebug(project.id, (path, line) => { opens.current(path, line); reshape({ side: 'debug', lastSide: 'debug' }); }, id => shows.current(id));  // where it stops is shown, with the debugger beside it, and its terminal when it starts
     const stoppedAt = debug.state.status === 'stopped' ? debug.state.frames?.find(frame => frame.mine) ?? null : null;
     const look = useRef({ theme: 'vs', fontSize: 14 });  // how the editor is set, for the side-by-side view to match
     const files = useProjectFiles(project, onChange, more, [
@@ -414,6 +415,7 @@ export default function CodeWindow({ project, agents, error, onChange, onClose }
     debugging.current = debug;
     looking.current = files.looking?.path ?? null;
     opens.current = (path, line) => { files.open(path, line); };
+    shows.current = showTerminal;
 
     const side = SIDES.find(found => found.id === shape.side);
     const size = (which: Size) => (wanted: number) => reshape({ [which]: within(which, wanted) });

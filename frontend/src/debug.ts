@@ -21,7 +21,7 @@ function keep(name: string, value: unknown) {
 
 // The debugger as the Code window holds it: what is being debugged and where it is stopped, the breakpoints (kept on
 // this computer, by project), and what the program has printed. onStopped is told each new place it stops
-export function useDebug(projectId: string, onStopped: (path: string, line: number) => void) {
+export function useDebug(projectId: string, onStopped: (path: string, line: number) => void, onTerminal?: (id: string) => void) {
   const [state, setState] = useState<DebugState>({ status: 'none', files: [] });
   const [points, setPoints] = useState<Points>(() => kept(`breakpoints ${projectId}`, {}));
   const [onError, setOnErrorNow] = useState<string>(() => kept(`debug-errors ${projectId}`, 'uncaught'));
@@ -30,8 +30,11 @@ export function useDebug(projectId: string, onStopped: (path: string, line: numb
   const at = useRef(0);  // how much of what it printed has been read
   const last = useRef('');  // the place it was last seen stopped, so the editor is only taken there once
   const told = useRef(onStopped);
+  const shows = useRef(onTerminal);
+  const shown = useRef('');  // the terminal already brought forward, so it is only done once for each run
 
   told.current = onStopped;
+  shows.current = onTerminal;
 
   const live = state.status === 'starting' || state.status === 'running' || state.status === 'stopped';
 
@@ -45,6 +48,11 @@ export function useDebug(projectId: string, onStopped: (path: string, line: numb
     const place = top ? `${top.id} ${top.path} ${top.line}` : '';
 
     if (place && place !== last.current) told.current(top!.path, top!.line);
+
+    if (next.terminal && next.terminal !== shown.current && next.status !== 'ended') {
+      shown.current = next.terminal;
+      shows.current?.(next.terminal);
+    }
 
     last.current = place;
     setState(next);
@@ -71,7 +79,7 @@ export function useDebug(projectId: string, onStopped: (path: string, line: numb
     }
   }
 
-  function begin(what: { file: string } | { tests: string; test: string }) {
+  function begin(what: { file: string } | { tests: string; test: string } | { server: string }) {
     at.current = 0;
     last.current = '';
     setSaid([]);
@@ -94,6 +102,7 @@ export function useDebug(projectId: string, onStopped: (path: string, line: numb
     state, live, points, said, error, onError,
     start: (file: string) => begin({ file }),
     startTest: (tests: string, test: string) => begin({ tests, test }),
+    startServer: (server: string) => begin({ server }),
     go: (what: 'continue' | 'over' | 'into' | 'out' | 'pause' | 'stop') => act(() => debugDo(projectId, what)),
     toggle: (path: string, line: number) => setFile(path, (points[path] ?? []).some(point => point.line === line) ? (points[path] ?? []).filter(point => point.line !== line) : [...(points[path] ?? []), { line }].sort((a, b) => a.line - b.line)),
     condition: (path: string, line: number, condition: string) => setFile(path, (points[path] ?? []).map(point => (point.line === line ? { line, ...(condition.trim() ? { condition: condition.trim() } : {}) } : point))),

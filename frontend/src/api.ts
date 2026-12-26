@@ -1230,6 +1230,8 @@ export type DebugState = {
   name?: string; code?: number | null; reason?: string; text?: string; frames?: DebugFrame[];
   output?: { kind: 'out' | 'error'; text: string }[]; output_at?: number;  // what it printed since the place asked from, and the place to ask from next
   breakpoints?: Record<string, { line: number; verified: boolean; message: string }[]>;
+  terminal?: string | null;  // the terminal tab the program runs in, where it prints and can be typed into
+  servers?: { key: string; name: string }[];  // the project's servers that can be started under the debugger
 };
 export type DebugValue = { name: string; value: string; type: string; ref: number };  // ref is not 0 when it has parts to open
 
@@ -1240,7 +1242,7 @@ async function debugging<T>(id: string, what: string, body?: unknown): Promise<T
 }
 
 export const getDebug = (id: string, since = 0) => debugging<DebugState>(id, `?since=${since}`);
-export const startDebug = (id: string, what: { file: string } | { tests: string; test: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
+export const startDebug = (id: string, what: { file: string } | { tests: string; test: string } | { server: string }, breakpoints: Record<string, DebugPoint[]>, onError: string) => debugging<DebugState>(id, '/start', { ...what, breakpoints, on_error: onError });
 export const debugDo = (id: string, what: 'continue' | 'over' | 'into' | 'out' | 'pause' | 'stop') => debugging<DebugState>(id, '/do', { what });
 export const setDebugBreakpoints = (id: string, path: string, breakpoints: DebugPoint[]) => debugging<DebugState>(id, '/breakpoints', { path, breakpoints });
 export const getDebugScopes = (id: string, frame: number) => debugging<{ name: string; ref: number; expensive: boolean }[]>(id, `/scopes?frame=${frame}`);

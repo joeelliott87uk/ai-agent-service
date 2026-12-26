@@ -19,9 +19,10 @@ const stopped: DebugState = {
 };
 const onStopped = vi.fn();
 const onOpen = vi.fn();
+const onTerminal = vi.fn();
 
 function Page({ file = 'sums.py' as string | null }) {
-  const debug = useDebug('p-1', onStopped);
+  const debug = useDebug('p-1', onStopped, onTerminal);
 
   return <><DebugView projectId="p-1" debug={debug} file={file} onOpen={onOpen} /><button type="button" onClick={() => debug.toggle('sums.py', 5)}>toggle 5</button></>;
 }
@@ -30,6 +31,7 @@ beforeEach(() => {
   window.localStorage.clear();
   onStopped.mockReset();
   onOpen.mockReset();
+  onTerminal.mockReset();
   vi.mocked(api.getDebug).mockReset().mockResolvedValue(none);
   vi.mocked(api.startDebug).mockReset().mockResolvedValue({ ...stopped, status: 'running', frames: [], output: [] });
   vi.mocked(api.debugDo).mockReset().mockResolvedValue({ ...stopped, output: [] });
@@ -71,7 +73,6 @@ describe('the debugger', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('Stopped in total, sums.py:5 (breakpoint)');
     expect(onStopped).toHaveBeenCalledWith('sums.py', 5);
-    expect(screen.getByLabelText('What the program printed')).toHaveTextContent('starting');
 
     const locals = within(await screen.findByRole('region', { name: 'Locals' }));
 
@@ -146,5 +147,19 @@ describe('the debugger', () => {
     await user.click(await screen.findByRole('button', { name: 'Debug sums.py' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('The Python debugger is not installed');
+  });
+
+  it('starts a server under the debugger, and brings its terminal forward once', async () => {
+    vi.mocked(api.getDebug).mockResolvedValue({ ...none, servers: [{ key: 'FastAPI:backend', name: 'FastAPI (backend)' }] });
+    vi.mocked(api.startDebug).mockResolvedValue({ ...stopped, status: 'running', frames: [], output: [], terminal: 't-9' });
+    const user = userEvent.setup();
+    render(<Page file={null} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Debug the FastAPI (backend) server' }));
+
+    expect(api.startDebug).toHaveBeenCalledWith('p-1', { server: 'FastAPI:backend' }, {}, 'uncaught');
+    await vi.waitFor(() => expect(onTerminal).toHaveBeenCalledWith('t-9'));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('What the program printed')).toHaveTextContent('prints in its own terminal tab');
   });
 });
